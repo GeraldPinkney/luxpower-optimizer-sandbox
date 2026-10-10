@@ -12,6 +12,10 @@ __pycache__/
 
 # Backup files
 *.bak*
+backups/
+
+# Runtime Logs & History
+logs/
 
 # Node modules / WhatsApp bridge
 node_modules/

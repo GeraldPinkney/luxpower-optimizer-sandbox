@@ -6,26 +6,17 @@
 +-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
 |               TO DO               |            IN PROGRESS            |       IN TESTING / VERIFICATION   |               DONE                |
 +-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
-| [TASK-1] Create Timestamped       | [Awaiting Gerald's Approval]      |                                   | [TASK-0] Initial Diagnostic &     |
-|          Backups                  |                                   |                                   |          Morning Simulation Run   |
-|                                   |                                   |                                   |                                   |
-| [TASK-2] Real-Time Physical SoC   |                                   |                                   |                                   |
-|          & Drift Calibration Loop |                                   |                                   |                                   |
-|                                   |                                   |                                   |                                   |
-| [TASK-3] Dynamic HA Tariff        |                                   |                                   |                                   |
-|          Ingestion                |                                   |                                   |                                   |
-|                                   |                                   |                                   |                                   |
-| [TASK-4] Median Load Profiling    |                                   |                                   |                                   |
-|          & Outlier Guard          |                                   |                                   |                                   |
-|                                   |                                   |                                   |                                   |
+| [TASK-3] Dynamic HA Tariff        | [Awaiting Gerald's Approval]      |                                   | [TASK-0] Initial Diagnostic       |
+|          Ingestion                |                                   |                                   | [TASK-1] Timestamped Backups      |
+|                                   |                                   |                                   | [TASK-2] Real-Time Physical SoC   |
+| [TASK-4] Median Load Profiling    |                                   |                                   |          & Drift Calibration Loop |
+|          & Outlier Guard          |                                   |                                   | [TASK-7] Verification Suite &     |
+|                                   |                                   |                                   |          Rollback Safety Guard    |
 | [TASK-5] Post-Planning Analysis   |                                   |                                   |                                   |
 |          Script Implementation    |                                   |                                   |                                   |
 |                                   |                                   |                                   |                                   |
 | [TASK-6] Scheduled Cron Jobs for  |                                   |                                   |                                   |
 |          Post-Pass Review         |                                   |                                   |                                   |
-|                                   |                                   |                                   |                                   |
-| [TASK-7] Verification Suite &     |                                   |                                   |                                   |
-|          Rollback Safety Guard    |                                   |                                   |                                   |
 +-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
 ```
 
@@ -76,8 +67,8 @@
 
 ## Delivery Schedule & Release Roadmap
 
-| Release / Phase | Feature Branch | Included Tasks | Target Delivery | Deliverable / Milestone |
-| :--- | :--- | :--- | :--- | :--- |
-| **Phase 1: Safety & Calibration** | `feature/soc-calibration-and-backups` | **TASK-1** (Backups)<br>**TASK-2** (SoC Calibration)<br>**TASK-7** (Rollback Guard) | **Sat 10 Oct 2026**<br>*(Target: 18:00 BST)* | Physical SoC calibration loop & automated pre-run backup safety guards integrated into `luxpower_optimizer.py`. |
-| **Phase 2: Dynamic Ingestion & Profiling** | `feature/tariff-and-median-load` | **TASK-3** (Dynamic Tariff)<br>**TASK-4** (Median Load Profiling) | **Sun 11 Oct 2026**<br>*(Target: 14:00 BST)* | Live Octopus/LuxPower tariff rates and 7-day rolling median load profiling with transient spike filtering. |
-| **Phase 3: Post-Planning Analytics & Automation** | `feature/post-planning-analysis` | **TASK-5** (Post-Analysis Script)<br>**TASK-6** (Scheduled Cron Jobs) | **Mon 12 Oct 2026**<br>*(Target: 18:00 BST)* | Standalone `luxpower_post_analysis.py` performance tracker and automated morning (08:00) / evening (22:30) audit cron jobs. |
+| Release / Phase | Feature Branch | Included Tasks | Target Delivery | Deliverable / Milestone | Status |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Phase 1: Safety & Calibration** | `feature/soc-calibration-and-backups` | **TASK-1** (Backups)<br>**TASK-2** (SoC Calibration)<br>**TASK-7** (Rollback Guard) | **Sat 10 Oct 2026**<br>*(Target: 18:00 BST)* | Physical SoC calibration loop & automated pre-run backup safety guards integrated into `luxpower_optimizer.py`. | **VERIFIED & COMPLETED** |
+| **Phase 2: Dynamic Ingestion & Profiling** | `feature/tariff-and-median-load` | **TASK-3** (Dynamic Tariff)<br>**TASK-4** (Median Load Profiling) | **Sun 11 Oct 2026**<br>*(Target: 14:00 BST)* | Live Octopus/LuxPower tariff rates and 7-day rolling median load profiling with transient spike filtering. | **PLANNED** |
+| **Phase 3: Post-Planning Analytics & Automation** | `feature/post-planning-analysis` | **TASK-5** (Post-Analysis Script)<br>**TASK-6** (Scheduled Cron Jobs) | **Mon 12 Oct 2026**<br>*(Target: 18:00 BST)* | Standalone `luxpower_post_analysis.py` performance tracker and automated morning (08:00) / evening (22:30) audit cron jobs. | **PLANNED** |

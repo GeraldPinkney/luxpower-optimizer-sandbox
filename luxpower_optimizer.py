@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""LuxPower Inverter & Home Assistant Battery Optimization Engine (v2.0).
+"""LuxPower Inverter & Home Assistant Battery Optimization Engine (v2.1).
 
 Automates morning off-peak battery grid charging and evening peak grid export based on:
 1. Hourly solar yield forecasts from Forecast.Solar.
 2. Self-learning historical household load profiling from Home Assistant history.
 3. Inverter round-trip losses (eta_RTL) and economic arbitrage profit gates.
-4. CSV execution history persistence and live Home Assistant sensor updates.
+4. Real-time physical battery SoC drift calibration loop (> 5.0% threshold).
+5. Automated timestamped backup generation and safety rollback guards.
+6. CSV execution history persistence and live Home Assistant sensor updates.
 """
 
 import asyncio
@@ -44,6 +46,29 @@ DEFAULT_HOURLY_LOAD_KWH = {
 }
 
 VIRTUAL_STATE_FILE = "/opt/data/scripts/.virtual_battery_state.json"
+BACKUP_DIR = "/opt/data/scripts/backups"
+
+def create_timestamped_backup():
+    """Creates a verified timestamped backup copy of luxpower_optimizer.py in BACKUP_DIR."""
+    try:
+        os.makedirs(BACKUP_DIR, exist_ok=True)
+        timestamp = datetime.datetime.now().strftime("%Y%m%dT%H%M%S")
+        script_path = os.path.abspath(__file__)
+        backup_filename = f"luxpower_optimizer.py.bak.{timestamp}"
+        backup_path = os.path.join(BACKUP_DIR, backup_filename)
+        
+        with open(script_path, "rb") as src, open(backup_path, "wb") as dst:
+            content = src.read()
+            dst.write(content)
+            
+        if os.path.exists(backup_path) and os.path.getsize(backup_path) == os.path.getsize(script_path):
+            return backup_path
+        else:
+            raise IOError("Backup file size mismatch or missing after copy")
+    except Exception as e:
+        print(f"Warning: Failed to create timestamped backup: {e}", file=sys.stderr)
+        return None
+
 
 def load_virtual_state():
     if os.path.exists(VIRTUAL_STATE_FILE):
@@ -239,18 +264,21 @@ def log_execution_csv(record):
         "timestamp", "execution_pass", "physical_soc", "virtual_soc",
         "solar_forecast_today_kwh", "target_cutoff_soc", "ac_charge_action",
         "exportable_surplus_kwh", "export_target_watts", "arbitrage_viable",
-        "estimated_savings_gbp", "status"
+        "estimated_savings_gbp", "status", "soc_drift_percent", "calibration_event"
     ]
     with open(CSV_LOG_FILE, "a", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=headers)
+        writer = csv.DictWriter(f, fieldnames=headers, extrasaction="ignore")
         if write_header:
             writer.writeheader()
         writer.writerow(record)
 
+
 def run_optimization(mode="PASS_1_MORNING", dry_run=True):
+    create_timestamped_backup()
     ha_env = load_ha_env()
     timestamp = datetime.datetime.now(datetime.timezone.utc).isoformat()
     virtual_state = load_virtual_state()
+
     
     try:
         # Fetch physical SoC from HA sensor
@@ -344,8 +372,18 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True):
         }
         
     else: # PASS_2_EVENING
-        # In dry run mode, use Digital Twin Virtual SoC at 15:30 PM
-        eval_soc = virtual_state.get("virtual_soc_1530", physical_soc) if dry_run else physical_soc
+        # Compare Digital Twin Virtual SoC at 15:30 with Live Physical SoC
+        virtual_soc_1530 = virtual_state.get("virtual_soc_1530", physical_soc)
+        drift_percent = round(abs(physical_soc - virtual_soc_1530), 1)
+        calibration_event = False
+        
+        if drift_percent > 5.0:
+            calibration_event = True
+            print(f"CALIBRATION LOOP TRIGGERED: Virtual SoC ({virtual_soc_1530}%) vs Physical SoC ({physical_soc}%) drift is {drift_percent}% (> 5.0%). Recalibrating to Physical SoC.", file=sys.stderr)
+            eval_soc = physical_soc
+        else:
+            eval_soc = virtual_soc_1530 if dry_run else physical_soc
+
         is_profitable = (EXPORT_TARIFF_PEAK_P * ETA_RTL) > IMPORT_TARIFF_OFFPEAK_P
         
         net_demand_16_to_02 = sum(max(0, load_profile.get(h, 0.5) - (solar_forecast.get(h, 0.0) * k_weather)) for h in list(range(16, 24)) + [0, 1])
@@ -359,7 +397,9 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True):
         save_virtual_state({
             "last_update": timestamp,
             "pass": mode,
-            "virtual_soc_end_of_day": round((remaining_kwh / BATTERY_CAPACITY_KWH) * 100.0, 1)
+            "virtual_soc_end_of_day": round((remaining_kwh / BATTERY_CAPACITY_KWH) * 100.0, 1),
+            "last_calibration_drift_percent": drift_percent,
+            "last_calibration_event": calibration_event
         })
         
         record = {
@@ -370,8 +410,11 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True):
             "exportable_surplus_kwh": round(exportable_kwh, 2),
             "export_target_watts": export_watts, "arbitrage_viable": is_profitable,
             "estimated_savings_gbp": round((exportable_kwh * (EXPORT_TARIFF_PEAK_P * ETA_RTL - IMPORT_TARIFF_OFFPEAK_P)) / 100.0, 2),
-            "status": "DRY_RUN_SUCCESS" if dry_run else "EXECUTED_SUCCESS"
+            "status": "CALIBRATED_DRY_RUN_SUCCESS" if (dry_run and calibration_event) else ("DRY_RUN_SUCCESS" if dry_run else "EXECUTED_SUCCESS"),
+            "soc_drift_percent": drift_percent,
+            "calibration_event": calibration_event
         }
+
 
     log_execution_csv(record)
     update_ha_sensor(ha_env, "sensor.luxpower_optimizer_target_soc", record["target_cutoff_soc"], {
