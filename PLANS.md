@@ -1,5 +1,21 @@
 # LuxPower Optimizer v2.1 Optimization & Post-Planning Analysis Plan
 
+## Core Optimization Policy & Priority Hierarchy
+
+The optimization engine prioritizes **Minimizing Grid Spend** above **Maximizing Export Payout**:
+
+1. **Primary Constraint — Minimal Spend (Peak Import Avoidance & Self-Consumption):**
+   - Reserve sufficient battery SoC ($E_{\text{reserve}}$) to cover 100% of projected household consumption ($L_h$) during peak and post-peak rate windows (16:00 to 02:00) plus a 15% safety reserve floor ($E_{\text{min\_buffer}}$):
+     $$E_{\text{reserve}} = \frac{\sum_{h=16}^{1} \max(0, L_h - S_h \cdot k_{\text{weather}})}{\eta_{\text{discharge}}} + E_{\text{min\_buffer}}$$
+   - **Rule:** Never allow battery discharge for grid export if it reduces battery SoC below $E_{\text{reserve}}$, preventing costly peak rate grid imports.
+
+2. **Secondary Constraint — Maximum Payout (Grid Export Arbitrage):**
+   - Only export energy when genuine surplus exists ($E_{\text{battery}} > E_{\text{reserve}}$) AND export arbitrage is net profitable considering round-trip efficiency ($\eta_{\text{RTL}} = \eta_{\text{charge}} \times \eta_{\text{discharge}} \approx 86.5\%$):
+     $$\text{Profitability Gate}: (T_{\text{export\_peak}} \cdot \eta_{\text{RTL}}) > T_{\text{import\_offpeak}}$$
+
+3. **Hierarchy Principle:**
+   - **Spend Minimization > Export Payout:** Avoiding peak import spend (saving ~35p–40p/kWh) yields higher net financial benefit than exporting battery energy for payout (25p/kWh) when accounting for round-trip efficiency losses.
+
 ## Kanban Board
 
 ```
