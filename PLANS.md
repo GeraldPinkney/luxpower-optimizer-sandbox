@@ -17,6 +17,12 @@
 |                                   |                                   |                                   |                                   |
 | [TASK-6] Scheduled Cron Jobs for  |                                   |                                   |                                   |
 |          Post-Pass Review         |                                   |                                   |                                   |
+|                                   |                                   |                                   |                                   |
+| [TASK-8] Automated WebDAV Chart   |                                   |                                   |                                   |
+|          Sync Hook                |                                   |                                   |                                   |
+|                                   |                                   |                                   |                                   |
+| [TASK-9] Architecture Review &    |                                   |                                   |                                   |
+|          Refactoring Assessment   |                                   |                                   |                                   |
 +-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
 ```
 
@@ -52,6 +58,20 @@
 - Schedule Morning Post-Pass Review: `0 8 * * *` (`luxpower_post_analysis.py --pass MORNING`).
 - Schedule Evening Post-Pass Review: `30 22 * * *` (`luxpower_post_analysis.py --pass EVENING`).
 
+### Task 8: Automated WebDAV Chart Sync Hook
+- Add an automated post-run trigger in `luxpower_optimizer.py` to execute `/opt/hermes/.venv/bin/python3 /opt/data/scripts/generate_solar_charts.py` via non-blocking subprocess or module import upon completing `PASS_1_MORNING` or `PASS_2_EVENING`.
+- **Timing / Justification:** Fits best into **Phase 3 (Post-Planning Analytics & Automation)**. Executing chart regeneration immediately after optimizer runs guarantees Nextcloud WebDAV dashboard stays synchronously updated with live model outputs.
+
+### Task 9: Overall Architecture Review & Refactoring Assessment
+- Perform an architectural review evaluating whether to refactor the codebase from root scripts into a structured Python package (`luxpower_optimizer/`).
+- **Architectural Patterns & Techniques to Evaluate:**
+  - **Modular Package Structure & Separation of Concerns:** Split monolithic scripts into distinct modules (`config`, `clients/ha`, `models/battery`, `simulators`, `exporters/webdav`, `cli`).
+  - **Domain-Driven Design (DDD):** Separate core domain models (Battery State, Solar Forecast, Tariff Engine) from infrastructure adapters (HA REST API, Nextcloud WebDAV, SQLite/JSON history logs).
+  - **Dependency Injection & Interface Abstraction:** Abstract live HA API and WebDAV calls behind protocol interfaces/abstract base classes to enable unit testing without live network services.
+  - **Configuration Management:** Centralize config via `pydantic-settings` or `dataclass` loading from `.env` / environment variables.
+  - **Telemetry & Unified Data Store:** Replace ad-hoc JSON files (`.virtual_battery_state.json`) and CSV appending with a unified SQLite database or structured data access layer.
+- **Timing / Justification:** Fits best into **Phase 4 (Architectural Consolidation & Refactoring)** immediately following Phase 2 & Phase 3 feature additions to prevent compounding technical debt.
+
 ## Testing & Rollback Plan
 
 ### Testing Plan
@@ -71,4 +91,5 @@
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Phase 1: Safety & Calibration** | `feature/soc-calibration-and-backups` | **TASK-1** (Backups)<br>**TASK-2** (SoC Calibration)<br>**TASK-7** (Rollback Guard) | **Sat 10 Oct 2026**<br>*(Target: 18:00 BST)* | Physical SoC calibration loop & automated pre-run backup safety guards integrated into `luxpower_optimizer.py`. | **VERIFIED & COMPLETED** |
 | **Phase 2: Dynamic Ingestion & Profiling** | `feature/tariff-and-median-load` | **TASK-3** (Dynamic Tariff)<br>**TASK-4** (Median Load Profiling) | **Sun 11 Oct 2026**<br>*(Target: 14:00 BST)* | Live Octopus/LuxPower tariff rates and 7-day rolling median load profiling with transient spike filtering. | **PLANNED** |
-| **Phase 3: Post-Planning Analytics & Automation** | `feature/post-planning-analysis` | **TASK-5** (Post-Analysis Script)<br>**TASK-6** (Scheduled Cron Jobs) | **Mon 12 Oct 2026**<br>*(Target: 18:00 BST)* | Standalone `luxpower_post_analysis.py` performance tracker and automated morning (08:00) / evening (22:30) audit cron jobs. | **PLANNED** |
+| **Phase 3: Post-Planning Analytics & Automation** | `feature/post-planning-analysis` | **TASK-5** (Post-Analysis Script)<br>**TASK-6** (Scheduled Cron Jobs)<br>**TASK-8** (WebDAV Chart Sync Hook) | **Mon 12 Oct 2026**<br>*(Target: 18:00 BST)* | Standalone `luxpower_post_analysis.py` performance tracker, automated morning/evening audit cron jobs, and post-run WebDAV chart sync trigger. | **PLANNED** |
+| **Phase 4: Architectural Consolidation & Refactoring** | `refactor/architecture-review` | **TASK-9** (Architecture & Refactoring Review) | **Tue 13 Oct 2026**<br>*(Target: 18:00 BST)* | Formal architectural review document & refactoring roadmap (evaluating modular packaging, DDD adapters, dependency injection, and unified config/DB store). | **PLANNED** |
