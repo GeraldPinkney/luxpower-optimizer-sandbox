@@ -54,7 +54,13 @@ The optimization engine prioritizes **Minimizing Grid Spend** above **Maximizing
 
 ### Task 3: Dynamic Tariff Ingestion
 - Attempt fetching state from `sensor.octopus_import_tariff` and `sensor.octopus_export_tariff` or `sensor.luxpower_import_rate` via HA REST API.
-- Fall back gracefully to `IMPORT_TARIFF_OFFPEAK_P = 15.0` and `EXPORT_TARIFF_PEAK_P = 25.0` if unavailable or invalid.
+- **Octopus Flux Tariff Schedule (Verified from PDF `price-change-summary.pdf`):**
+  - **Until 18 Oct 2026:** Off-Peak Import = `14.608 p/kWh`, Peak Export = `29.005 p/kWh`, Peak Import = `34.076 p/kWh`.
+  - **From 19 Oct 2026:** Off-Peak Import = `16.088 p/kWh`, Peak Export = `30.164 p/kWh`, Peak Import = `37.203 p/kWh`.
+- **Arbitrage Economics Post-Oct 19:**
+  - Net Arbitrage Profit: $(30.164 \text{ p/kWh} \cdot 0.865) - 16.088 \text{ p/kWh} = 10.00 \text{ p/kWh}$.
+  - Peak Avoidance Value: $37.203 \text{ p/kWh} - 16.088 \text{ p/kWh} = 21.115 \text{ p/kWh}$.
+- Fall back gracefully to `IMPORT_TARIFF_OFFPEAK_P = 16.09` and `EXPORT_TARIFF_PEAK_P = 30.16` if HA sensors are unavailable.
 
 ### Task 4: Robust Median Load Profiling
 - Update `get_historical_load_profile()` to compute hourly **median** values instead of simple mean over rolling 7 days.
