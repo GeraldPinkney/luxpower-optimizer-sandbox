@@ -22,21 +22,15 @@ The optimization engine prioritizes **Minimizing Grid Spend** above **Maximizing
 +-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
 |               TO DO               |            IN PROGRESS            |       IN TESTING / VERIFICATION   |               DONE                |
 +-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
-| [TASK-3] Dynamic HA Tariff        | [Awaiting Gerald's Approval]      |                                   | [TASK-0] Initial Diagnostic       |
-|          Ingestion                |                                   |                                   | [TASK-1] Timestamped Backups      |
+| [TASK-5] Post-Planning Analysis   |                                   |                                   | [TASK-0] Initial Diagnostic       |
+|          Script Implementation    |                                   |                                   | [TASK-1] Timestamped Backups      |
 |                                   |                                   |                                   | [TASK-2] Real-Time Physical SoC   |
-| [TASK-4] Median Load Profiling    |                                   |                                   |          & Drift Calibration Loop |
-|          & Outlier Guard          |                                   |                                   | [TASK-7] Verification Suite &     |
+| [TASK-6] Scheduled Cron Jobs for  |                                   |                                   |          & Drift Calibration Loop |
+|          Post-Pass Review         |                                   |                                   | [TASK-3] Date-Aware Tariff Engine |
+|                                   |                                   |                                   | [TASK-4] Median Load Profiling    |
+| [TASK-8] Automated WebDAV Chart   |                                   |                                   |          & Outlier Guard          |
+|          Sync Hook                |                                   |                                   | [TASK-7] Verification Suite &     |
 |                                   |                                   |                                   |          Rollback Safety Guard    |
-| [TASK-5] Post-Planning Analysis   |                                   |                                   |                                   |
-|          Script Implementation    |                                   |                                   |                                   |
-|                                   |                                   |                                   |                                   |
-| [TASK-6] Scheduled Cron Jobs for  |                                   |                                   |                                   |
-|          Post-Pass Review         |                                   |                                   |                                   |
-|                                   |                                   |                                   |                                   |
-| [TASK-8] Automated WebDAV Chart   |                                   |                                   |                                   |
-|          Sync Hook                |                                   |                                   |                                   |
-|                                   |                                   |                                   |                                   |
 | [TASK-9] Architecture Review &    |                                   |                                   |                                   |
 |          Refactoring Assessment   |                                   |                                   |                                   |
 +-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
@@ -112,6 +106,6 @@ The optimization engine prioritizes **Minimizing Grid Spend** above **Maximizing
 | Release / Phase | Feature Branch | Included Tasks | Target Delivery | Deliverable / Milestone | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Phase 1: Safety & Calibration** | `feature/soc-calibration-and-backups` | **TASK-1** (Backups)<br>**TASK-2** (SoC Calibration)<br>**TASK-7** (Rollback Guard) | **Sat 10 Oct 2026**<br>*(Target: 18:00 BST)* | Physical SoC calibration loop & automated pre-run backup safety guards integrated into `luxpower_optimizer.py`. | **VERIFIED & COMPLETED** |
-| **Phase 2: Dynamic Ingestion & Profiling** | `feature/tariff-and-median-load` | **TASK-3** (Dynamic Tariff)<br>**TASK-4** (Median Load Profiling) | **Sun 11 Oct 2026**<br>*(Target: 14:00 BST)* | Live Octopus/LuxPower tariff rates and 7-day rolling median load profiling with transient spike filtering. | **PLANNED** |
+| **Phase 2: Dynamic Ingestion & Profiling** | `feature/tariff-and-median-load` | **TASK-3** (Date-Aware Tariff Engine)<br>**TASK-4** (Median Load Profiling) | **Sun 11 Oct 2026**<br>*(Target: 14:00 BST)* | Live Octopus Flux date-aware tariff schedule and 7-day rolling median load profiling with transient spike filtering. | **VERIFIED & COMPLETED** |
 | **Phase 3: Post-Planning Analytics & Automation** | `feature/post-planning-analysis` | **TASK-5** (Post-Analysis Script)<br>**TASK-6** (Scheduled Cron Jobs)<br>**TASK-8** (WebDAV Chart Sync Hook) | **Mon 12 Oct 2026**<br>*(Target: 18:00 BST)* | Standalone `luxpower_post_analysis.py` performance tracker, automated morning/evening audit cron jobs, and post-run WebDAV chart sync trigger. | **PLANNED** |
 | **Phase 4: Architectural Consolidation & Refactoring** | `refactor/architecture-review` | **TASK-9** (Architecture & Refactoring Review) | **Tue 13 Oct 2026**<br>*(Target: 18:00 BST)* | Formal architectural review document & refactoring roadmap (evaluating modular packaging, DDD adapters, dependency injection, and unified config/DB store). | **PLANNED** |

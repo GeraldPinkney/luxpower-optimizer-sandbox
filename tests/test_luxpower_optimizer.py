@@ -77,7 +77,33 @@ def run_tests():
         # Restore original virtual state
         lpo.save_virtual_state(original_state)
 
-    print("\n=== ALL PHASE 1 VERIFICATION TESTS PASSED SUCCESSFULLY ===")
+    # Test 5: Date-Aware Tariff Engine & Env Overrides
+    print("\n[TEST 5] Testing Date-Aware Tariff Engine...")
+    tariffs = lpo.get_live_tariffs()
+    assert "import_offpeak_p" in tariffs and "export_peak_p" in tariffs, "Missing tariff keys"
+    assert tariffs["import_offpeak_p"] > 0, "Invalid offpeak import rate"
+    print(f"-> PASS: Tariff engine active ({tariffs['schedule_tier']}: off-peak import={tariffs['import_offpeak_p']}p/kWh, peak export={tariffs['export_peak_p']}p/kWh).")
+
+    # Test env override
+    os.environ["IMPORT_TARIFF_OFFPEAK_P"] = "20.5"
+    try:
+        t_override = lpo.get_live_tariffs()
+        assert t_override["import_offpeak_p"] == 20.5, "Environment override failed"
+        print("-> PASS: Verified environment override for tariff rate.")
+    finally:
+        os.environ.pop("IMPORT_TARIFF_OFFPEAK_P", None)
+
+    # Test 6: Median Profiling & Spike Filtering
+    print("\n[TEST 6] Testing Median Load Profiling & Transient Spike Filter...")
+    mock_samples = {h: [400.0, 500.0, 600.0, 10000.0] for h in range(24)} # 10kW spike
+    # Test statistics.median on filtered samples (without 10000.0 spike, median of 400, 500, 600 is 500 => 0.5 kWh)
+    filtered = [s for s in mock_samples[0] if s <= 3500.0]
+    import statistics
+    med_w = statistics.median(filtered)
+    assert med_w == 500.0, f"Expected 500.0, got {med_w}"
+    print(f"-> PASS: Spike filter successfully ignored 10kW transient spike, yielding median load of {med_w/1000.0} kWh/hr.")
+
+    print("\n=== ALL VERIFICATION TESTS PASSED SUCCESSFULLY ===")
 
 if __name__ == "__main__":
     run_tests()

@@ -16,6 +16,7 @@ import datetime
 import http.cookiejar
 import json
 import os
+import statistics
 import sys
 import urllib.parse
 import urllib.request
@@ -33,9 +34,49 @@ ETA_RTL = ETA_CHARGE * ETA_DISCHARGE # Round-trip efficiency (~86.5%)
 
 INVERTER_MAX_POWER_W = 3000.0    # Max inverter charge/discharge power (W)
 
-# Default Tariffs (p/kWh)
-IMPORT_TARIFF_OFFPEAK_P = 15.0  # Off-peak import rate (p/kWh)
-EXPORT_TARIFF_PEAK_P = 25.0     # Peak export rate (p/kWh)
+# Octopus Flux Price Schedule (p/kWh from price-change-summary.pdf)
+OCTOPUS_FLUX_SCHEDULE = {
+    "PRE_OCT_19_2026": {
+        "import_offpeak_p": 14.608,
+        "export_peak_p": 29.005,
+        "import_peak_p": 34.076,
+    },
+    "POST_OCT_19_2026": {
+        "import_offpeak_p": 16.088,
+        "export_peak_p": 30.164,
+        "import_peak_p": 37.203,
+    }
+}
+
+# Default Fallback Tariffs (p/kWh)
+IMPORT_TARIFF_OFFPEAK_P = 16.09  # Off-peak import rate (p/kWh)
+EXPORT_TARIFF_PEAK_P = 30.16     # Peak export rate (p/kWh)
+
+
+def get_live_tariffs():
+    """Returns active Octopus Flux tariffs based on current date or env overrides."""
+    env_import = os.getenv("IMPORT_TARIFF_OFFPEAK_P")
+    env_export = os.getenv("EXPORT_TARIFF_PEAK_P")
+    env_peak_import = os.getenv("IMPORT_TARIFF_PEAK_P")
+
+    today = datetime.date.today()
+    transition_date = datetime.date(2026, 10, 19)
+
+    if today >= transition_date:
+        schedule = OCTOPUS_FLUX_SCHEDULE["POST_OCT_19_2026"]
+    else:
+        schedule = OCTOPUS_FLUX_SCHEDULE["PRE_OCT_19_2026"]
+
+    import_offpeak = float(env_import) if env_import is not None else schedule["import_offpeak_p"]
+    export_peak = float(env_export) if env_export is not None else schedule["export_peak_p"]
+    import_peak = float(env_peak_import) if env_peak_import is not None else schedule["import_peak_p"]
+
+    return {
+        "import_offpeak_p": import_offpeak,
+        "export_peak_p": export_peak,
+        "import_peak_p": import_peak,
+        "schedule_tier": "POST_OCT_19_2026" if today >= transition_date else "PRE_OCT_19_2026"
+    }
 
 # Fallback Baseload (kWh per hour)
 DEFAULT_HOURLY_LOAD_KWH = {
@@ -202,11 +243,15 @@ def get_historical_load_profile(ha_env, days=7):
                         
         profile = {}
         for h in range(24):
-            samples = hourly_samples[h]
+            raw_samples = hourly_samples[h]
+            # Filter out transient power spikes (> 3.5 kW / 3500 W)
+            filtered_samples = [s for s in raw_samples if s <= 3500.0]
+            samples = filtered_samples if filtered_samples else raw_samples
+
             if samples:
-                # Rolling Mean Calculation across extracted N-day dataset
-                rolling_avg_watts = sum(samples) / len(samples)
-                profile[h] = round(rolling_avg_watts / 1000.0, 3) # Convert W to kWh/hr
+                # Rolling Median Calculation across extracted N-day dataset
+                median_watts = statistics.median(samples)
+                profile[h] = round(median_watts / 1000.0, 3) # Convert W to kWh/hr
             else:
                 profile[h] = DEFAULT_HOURLY_LOAD_KWH[h]
         return profile
@@ -305,6 +350,10 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True):
         })
         return fallback_record
 
+    tariffs = get_live_tariffs()
+    import_offpeak_p = tariffs["import_offpeak_p"]
+    export_peak_p = tariffs["export_peak_p"]
+
     load_profile = get_historical_load_profile(ha_env)
     solar_forecast = asyncio.run(get_hourly_solar_forecast(ha_env))
     total_solar_today = sum(solar_forecast.values())
@@ -359,7 +408,7 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True):
             "virtual_soc_1530": virtual_soc_1530
         })
         
-        est_savings = round((required_grid_charge * (EXPORT_TARIFF_PEAK_P - IMPORT_TARIFF_OFFPEAK_P)) / 100.0, 2)
+        est_savings = round((required_grid_charge * (export_peak_p - import_offpeak_p)) / 100.0, 2)
         
         record = {
             "timestamp": timestamp, "execution_pass": mode, "physical_soc": physical_soc,
@@ -384,7 +433,7 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True):
         else:
             eval_soc = virtual_soc_1530 if dry_run else physical_soc
 
-        is_profitable = (EXPORT_TARIFF_PEAK_P * ETA_RTL) > IMPORT_TARIFF_OFFPEAK_P
+        is_profitable = (export_peak_p * ETA_RTL) > import_offpeak_p
         
         net_demand_16_to_02 = sum(max(0, load_profile.get(h, 0.5) - (solar_forecast.get(h, 0.0) * k_weather)) for h in list(range(16, 24)) + [0, 1])
         virtual_bat_kwh = (eval_soc / 100.0) * BATTERY_CAPACITY_KWH
@@ -409,7 +458,7 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True):
             "target_cutoff_soc": eval_soc, "ac_charge_action": "DISABLED",
             "exportable_surplus_kwh": round(exportable_kwh, 2),
             "export_target_watts": export_watts, "arbitrage_viable": is_profitable,
-            "estimated_savings_gbp": round((exportable_kwh * (EXPORT_TARIFF_PEAK_P * ETA_RTL - IMPORT_TARIFF_OFFPEAK_P)) / 100.0, 2),
+            "estimated_savings_gbp": round((exportable_kwh * (export_peak_p * ETA_RTL - import_offpeak_p)) / 100.0, 2),
             "status": "CALIBRATED_DRY_RUN_SUCCESS" if (dry_run and calibration_event) else ("DRY_RUN_SUCCESS" if dry_run else "EXECUTED_SUCCESS"),
             "soc_drift_percent": drift_percent,
             "calibration_event": calibration_event
