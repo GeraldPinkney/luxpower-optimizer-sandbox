@@ -25,20 +25,21 @@ import sys
 import urllib.parse
 import urllib.request
 
+sys.path.insert(0, "/opt/data/scripts")
+import luxpower_common as lpc  # noqa: E402
+
 HA_ENV_FILE = "/opt/data/.homeassistant.env"
 OPT_HISTORY_CSV = "/opt/data/scripts/logs/luxpower_optimizer_history.csv"
 TRIAL_CSV = "/opt/data/scripts/logs/luxpower_optimizer_trial.csv"
 
-TRIAL_FLOOR_PERCENT = 20.0          # agreed safety floor for the 17-23 Oct trial
-PEAK_WINDOW = (16, 19)              # evening export/peak window (hours, local)
-DAY_START_HOUR = 2                  # operating day starts with the 02:00 charge pass
-
-# Octopus Flux tariffs (p/kWh) - mirrors the optimizer's date-aware schedule.
-FLUX_SCHEDULE = {
-    "PRE_OCT_19_2026": {"import_offpeak_p": 14.608, "export_peak_p": 29.005},
-    "POST_OCT_19_2026": {"import_offpeak_p": 16.088, "export_peak_p": 30.164},
-}
-TARIFF_CHANGE_DATE = datetime.date(2026, 10, 19)
+# Trial parameters. GATE_DAYS is the block of days the Stage 1 exit gate is
+# judged over (Gerald: the 18-21 Oct window), applied to the most recent
+# complete operating days.
+TRIAL_FLOOR_PERCENT = lpc.DEFAULT_SAFETY_FLOOR_PERCENT
+PEAK_WINDOW = lpc.PEAK_WINDOW
+DAY_START_HOUR = lpc.DAY_START_HOUR
+GATE_DAYS = 4
+GATE_MAX_SOC_ERR_PTS = 5.0
 
 ENTITY_SOC = "sensor.luxpower_battery_soc"
 ENTITY_SOLAR = "sensor.luxpower_solar_power"
@@ -53,107 +54,27 @@ FIELDS = [
     "actual_export_total_kwh", "export_outside_peak_kwh",
     "expected_savings_gbp", "actual_cash_gbp", "cash_err_gbp",
     "peak_import_kwh", "min_soc_evening", "floor_breach",
-    "ac_charge_action_expected", "forecast_ok", "notes",
+    "ac_charge_action_expected", "forecast_ok", "forecast_parser_version",
+    "stage1_gate", "notes",
 ]
 
-MAX_SAMPLE_GAP_S = 900              # gaps longer than 15 min are counted as data holes
+MAX_SAMPLE_GAP_S = lpc.MAX_SAMPLE_GAP_S
 
 
 def load_ha_env():
-    env = {"HA_URL": "", "HA_TOKEN": ""}
-    if os.path.exists(HA_ENV_FILE):
-        with open(HA_ENV_FILE) as f:
-            for line in f:
-                line = line.strip()
-                if line and not line.startswith("#") and "=" in line:
-                    k, v = line.split("=", 1)
-                    env[k.strip()] = v.strip()
-    return env
+    """Re-exported from luxpower_common (single source of truth)."""
+    return lpc.load_ha_env(HA_ENV_FILE)
 
 
-def ha_get(env, path, timeout=25):
-    req = urllib.request.Request(
-        f"{env['HA_URL'].rstrip('/')}{path}",
-        headers={"Authorization": "Bearer " + env["HA_TOKEN"]},
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as res:
-        return json.loads(res.read().decode())
-
-
-def fetch_history(env, entity, start, end):
-    """Returns [(datetime_utc, float_value)] for entity between start and end."""
-    q = urllib.parse.urlencode({
-        "filter_entity_id": entity,
-        "end_time": end.astimezone(datetime.timezone.utc).isoformat(),
-        "minimal_response": "",
-    })
-    start_iso = start.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S+00:00")
-    data = ha_get(env, f"/api/history/period/{start_iso}?{q}")
-    out = []
-    if not data or not isinstance(data, list):
-        return out
-    for series in data:
-        for entry in series:
-            raw = entry.get("state")
-            ts_raw = entry.get("last_updated") or entry.get("last_changed")
-            if raw in (None, "", "unknown", "unavailable") or not ts_raw:
-                continue
-            try:
-                ts = datetime.datetime.fromisoformat(ts_raw.replace("Z", "+00:00"))
-                out.append((ts.astimezone(datetime.timezone.utc), float(raw)))
-            except (ValueError, TypeError):
-                continue
-    out.sort(key=lambda x: x[0])
-    return out
-
-
-def integrate_kwh(samples, start, end):
-    """Zero-order-hold integrate a W sensor over [start, end) -> (kWh, held_seconds).
-
-    The HA recorder only stores a row when a state *changes*, so a long gap means
-    the value held constant, not that data is missing. We therefore hold the last
-    known value forward and report the total held duration for audit.
-    """
-    total_wh = 0.0
-    held_s = 0.0
-    if not samples:
-        return 0.0, (end - start).total_seconds()
-    prev = None
-    for ts, val in samples:
-        if prev is not None:
-            dt = (ts - prev[0]).total_seconds()
-            if dt > MAX_SAMPLE_GAP_S:
-                held_s += dt
-            total_wh += prev[1] * dt / 3600.0
-        prev = (ts, val)
-    if prev is not None:
-        tail = (end - prev[0]).total_seconds()
-        if tail > 0:
-            if tail > MAX_SAMPLE_GAP_S:
-                held_s += tail
-            total_wh += prev[1] * tail / 3600.0
-    return round(total_wh / 1000.0, 3), round(held_s, 1)
-
-
-def value_at(samples, when):
-    """Last value at or before `when` (None if nothing precedes it)."""
-    hit = None
-    for ts, val in samples:
-        if ts <= when:
-            hit = val
-        else:
-            break
-    return hit
-
-
-def min_value_between(samples, start, end):
-    vals = [v for ts, v in samples if start <= ts <= end]
-    return min(vals) if vals else None
-
-
-def tariff_for(day):
-    key = "POST_OCT_19_2026" if day >= TARIFF_CHANGE_DATE else "PRE_OCT_19_2026"
-    return FLUX_SCHEDULE[key]
+# Home Assistant access, energy integration, lookups and tariffs all live in
+# luxpower_common now; these re-exports keep this module's public API stable.
+ha_get = lpc.ha_get
+fetch_history = lpc.fetch_history
+integrate_kwh = lpc.integrate_kwh
+value_at = lpc.value_at
+min_value_between = lpc.min_value_between
+tariff_for = lpc.tariff_for
+default_operating_day = lpc.default_operating_day
 
 
 def read_expectations(day):
@@ -174,6 +95,37 @@ def read_expectations(day):
             elif row.get("execution_pass") == "PASS_2_EVENING":
                 p2 = row
     return p1, p2
+
+
+def stage1_gate(rows=None, days=GATE_DAYS, max_err=GATE_MAX_SOC_ERR_PTS):
+    """Stage 1 exit gate over the most recent complete operating days.
+
+    A day counts only if its row came from the current forecast parser and its
+    SoC@15:30 error is within `max_err` points. Judged over a fixed block of
+    `days` (the 18-21 Oct window once those days exist).
+    """
+    if rows is None:
+        rows = []
+        if os.path.exists(TRIAL_CSV):
+            with open(TRIAL_CSV, newline="") as f:
+                rows = list(csv.DictReader(f))
+    # Strict parser-version gate: legacy rows predate the fix and must not count
+    # towards the exit gate.
+    usable = [r for r in rows
+              if r.get("soc_err_pts") not in (None, "")
+              and (r.get("forecast_parser_version") or "").strip() in ("2", "2.0")]
+    usable = usable[-days:]
+    ok = 0
+    detail = []
+    for r in usable:
+        try:
+            err = abs(float(r["soc_err_pts"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+        passed = err <= max_err
+        ok += 1 if passed else 0
+        detail.append(f"{r.get('operating_day')}: {'ok' if passed else 'FAIL'} ({err:.1f} pts)")
+    return ok, len(usable), detail
 
 
 def fnum(row, key, default=None):
@@ -300,6 +252,7 @@ def evaluate(env, day, force=False):
         "floor_breach": (min_soc_evening is not None and min_soc_evening < TRIAL_FLOOR_PERCENT),
         "ac_charge_action_expected": charge_action,
         "forecast_ok": forecast_ok,
+        "forecast_parser_version": (p1 or {}).get("forecast_parser_version") or "",
         "notes": "; ".join(notes),
     }
     append_row(row)
@@ -321,20 +274,14 @@ def report(row, day, actual_cons):
           f"(delta GBP{row['cash_err_gbp']}); peak-window import {row['peak_import_kwh']} kWh")
     print(f"Evening SoC floor: min {row['min_soc_evening']}% vs floor {TRIAL_FLOOR_PERCENT}% "
           f"-> {'BREACH' if row['floor_breach'] else 'ok'}")
+    if not row.get("forecast_parser_version"):
+        print("NOTE: this day's forecast came from the pre-fix parser (v1); its "
+              "forecast numbers are not comparable with later days.")
+    ok, considered, detail = stage1_gate()
+    print(f"stage1_gate: {ok}/{GATE_DAYS} days within {GATE_MAX_SOC_ERR_PTS:.0f} pts "
+          f"(considering {considered}: {'; '.join(detail) if detail else 'no parser-v2 days yet'})")
     if row["notes"]:
         print(f"Notes: {row['notes']}")
-
-
-def default_operating_day(now=None):
-    """Most recently *completed* operating day.
-
-    Operating day D runs 02:00 D -> 02:00 D+1, so before 02:00 the current day's
-    window is still open and the last completed day is two days back.
-    """
-    now = now or datetime.datetime.now().astimezone()
-    if now.hour < DAY_START_HOUR:
-        return (now - datetime.timedelta(days=2)).date()
-    return (now - datetime.timedelta(days=1)).date()
 
 
 def main():

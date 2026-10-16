@@ -16,14 +16,27 @@ import datetime
 import http.cookiejar
 import json
 import os
-import statistics
 import sys
 import urllib.parse
 import urllib.request
 import websockets
 
+import luxpower_common as lpc
+
 HA_ENV_FILE = "/opt/data/.homeassistant.env"
 CSV_LOG_FILE = "/opt/data/scripts/logs/luxpower_optimizer_history.csv"
+PLAN_FILE = "/opt/data/scripts/logs/luxpower_optimizer_plan.json"
+
+# Parser version stamped on every history row. Calibration only trusts rows
+# whose forecast came from the current parser: version 1 collapsed today's,
+# tomorrow's and a stalled entry's stamps together and repeatedly used a
+# four-day-old curve, so its forecast column is not calibration data.
+FORECAST_PARSER_VERSION = 2
+
+SOLAR_FACTOR_CLAMP = (0.6, 1.8)
+SOLAR_FACTOR_MIN_DAYS = 3
+SOLAR_FACTOR_MAX_DAYS = 14
+MAX_PLAUSIBLE_LOAD_W = 15000.0    # higher = sensor glitch, dropped not clamped
 
 # Hardware & System Constants
 BATTERY_CAPACITY_KWH = 10.0      # Usable battery capacity (kWh)
@@ -129,15 +142,7 @@ def save_virtual_state(state):
         print(f"Warning: Failed to save virtual state: {e}", file=sys.stderr)
 
 def load_ha_env():
-    env = {"HA_URL": "http://192.168.178.84", "HA_TOKEN": ""}
-    if os.path.exists(HA_ENV_FILE):
-        with open(HA_ENV_FILE) as f:
-            for line in f:
-                line = line.strip()
-                if line and not line.startswith("#") and "=" in line:
-                    k, v = line.split("=", 1)
-                    env[k.strip()] = v.strip()
-    return env
+    return lpc.load_ha_env(HA_ENV_FILE)
 
 def publish_mqtt_sensor(ha_env, object_id, state_val, config_attrs):
     base_url = ha_env['HA_URL'].rstrip('/')
@@ -217,90 +222,197 @@ def update_ha_sensor(ha_env, entity_id, state_val, attributes=None):
         return False
 
 def get_historical_load_profile(ha_env, days=7):
-    """Query HA history for sensor.luxpower_home_consumption over rolling N days
-    and calculate the rolling 24-hour average load profile vector L_h (kWh)."""
-    now = datetime.datetime.now(datetime.timezone.utc)
-    start_time = now - datetime.timedelta(days=days)
-    iso_start = start_time.strftime("%Y-%m-%dT%H:%M:%S+00:00")
-    
-    url = f"{ha_env['HA_URL'].rstrip('/')}/api/history/period/{iso_start}?filter_entity_id=sensor.luxpower_home_consumption"
-    req = urllib.request.Request(url, headers={"Authorization": "Bearer " + ha_env["HA_TOKEN"]})
-    
-    hourly_samples = {h: [] for h in range(24)}
-    try:
-        with urllib.request.urlopen(req, timeout=15) as res:
-            data = json.loads(res.read().decode())
-            if data and isinstance(data, list) and len(data) > 0:
-                for entry in data[0]:
-                    try:
-                        val_w = float(entry.get("state", 0))
-                        ts_str = entry.get("last_updated")
-                        if ts_str:
-                            ts = datetime.datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
-                            hourly_samples[ts.hour].append(val_w)
-                    except (ValueError, TypeError):
-                        continue
-                        
-        profile = {}
-        for h in range(24):
-            raw_samples = hourly_samples[h]
-            # Filter out transient power spikes (> 3.5 kW / 3500 W)
-            filtered_samples = [s for s in raw_samples if s <= 3500.0]
-            samples = filtered_samples if filtered_samples else raw_samples
+    """Rolling per-hour household energy (kWh) from measured consumption power.
 
-            if samples:
-                # Rolling Median Calculation across extracted N-day dataset
-                median_watts = statistics.median(samples)
-                profile[h] = round(median_watts / 1000.0, 3) # Convert W to kWh/hr
-            else:
-                profile[h] = DEFAULT_HOURLY_LOAD_KWH[h]
-        return profile
+    Time-weighted integration, not the median of instantaneous watts: a 3 kW
+    kettle running for two minutes contributes 0.05 kWh to its hour, not 3.0.
+    Each hour of each of the last `days` is integrated separately and the
+    per-hour median across days is taken, so one unusual day cannot skew it.
+
+    Samples above MAX_PLAUSIBLE_LOAD_W are treated as sensor glitches and dropped;
+    nothing else is discarded, because dropping real load biases the profile low.
+    """
+    local_tz = datetime.datetime.now().astimezone().tzinfo
+    now = datetime.datetime.now(datetime.timezone.utc)
+    start = now - datetime.timedelta(days=days)
+    try:
+        samples = lpc.fetch_history(ha_env, "sensor.luxpower_home_consumption", start, now)
     except Exception as e:
         print(f"Warning: HA History API query failed ({e}). Falling back to default profile.", file=sys.stderr)
-        return DEFAULT_HOURLY_LOAD_KWH
+        return dict(DEFAULT_HOURLY_LOAD_KWH)
 
-async def get_hourly_solar_forecast(ha_env):
-    """Query Forecast.Solar WebSocket API for hourly watts curve."""
+    samples = [(ts, v) for ts, v in samples if v <= MAX_PLAUSIBLE_LOAD_W]
+    if not samples:
+        print("Warning: no consumption history available; using default profile.", file=sys.stderr)
+        return dict(DEFAULT_HOURLY_LOAD_KWH)
+
+    today = now.astimezone(local_tz).date()
+    per_hour = {h: [] for h in range(24)}
+    for day_offset in range(1, days + 1):
+        d = today - datetime.timedelta(days=day_offset)
+        for h in range(24):
+            w_start, w_end = lpc.window_bounds(d, h, h + 1, tz=local_tz)
+            in_window = [(ts, v) for ts, v in samples if w_start <= ts.astimezone(local_tz) < w_end]
+            if len(in_window) < 2:
+                continue
+            kwh, _ = lpc.integrate_kwh(in_window, w_start, w_end)
+            per_hour[h].append(kwh)
+
+    profile = {}
+    for h in range(24):
+        vals = per_hour[h]
+        med = lpc.median(vals)
+        profile[h] = round(med, 3) if med is not None else DEFAULT_HOURLY_LOAD_KWH[h]
+    return profile
+
+async def _forecast_entries(ha_env):
+    """Raw per-entry forecast responses from Home Assistant (read-only)."""
     ws_url = ha_env["HA_URL"].replace("http://", "ws://").replace("https://", "wss://").rstrip("/") + "/api/websocket"
-    try:
-        async with websockets.connect(ws_url) as ws:
-            await ws.recv()
-            await ws.send(json.dumps({"type": "auth", "access_token": ha_env["HA_TOKEN"]}))
-            auth_res = json.loads(await ws.recv())
-            if auth_res.get("type") != "auth_ok":
-                raise RuntimeError("WebSocket Auth Failed")
-                
-            # Fetch config entries
-            await ws.send(json.dumps({"id": 1, "type": "config_entries/get"}))
-            res1 = json.loads(await ws.recv())
-            entries = [e for e in res1.get("result", []) if e.get("domain") == "forecast_solar"]
-            
-            combined_watts = {}
-            for idx, entry in enumerate(entries, 2):
-                call_msg = {
-                    "id": idx,
-                    "type": "call_service",
-                    "domain": "forecast_solar",
-                    "service": "get_forecast",
-                    "service_data": {"config_entry": entry["entry_id"], "resolution": "hourly"},
-                    "return_response": True
-                }
-                await ws.send(json.dumps(call_msg))
+    async with websockets.connect(ws_url) as ws:
+        await ws.recv()
+        await ws.send(json.dumps({"type": "auth", "access_token": ha_env["HA_TOKEN"]}))
+        auth_res = json.loads(await ws.recv())
+        if auth_res.get("type") != "auth_ok":
+            raise RuntimeError("WebSocket Auth Failed")
+
+        msg_id = 0
+        results = []
+
+        async def call(msg):
+            nonlocal msg_id
+            msg_id += 1
+            msg["id"] = msg_id
+            await ws.send(json.dumps(msg))
+            while True:
                 res = json.loads(await ws.recv())
-                watts = res.get("result", {}).get("response", {}).get("watts", {})
-                for ts, w in watts.items():
-                    combined_watts[ts] = combined_watts.get(ts, 0.0) + float(w)
-                    
-            # Parse into hour -> kWh
-            hourly_solar = {}
-            for ts, w in combined_watts.items():
-                dt = datetime.datetime.fromisoformat(ts)
-                # Map to hour of day
-                hourly_solar[dt.hour] = round(w / 1000.0, 3)
-            return hourly_solar
+                if res.get("id") == msg_id:
+                    return res
+
+        entries = [e for e in (await call({"type": "config_entries/get"})).get("result", [])
+                   if e.get("domain") == "forecast_solar"]
+        for entry in entries:
+            res = await call({
+                "type": "call_service",
+                "domain": "forecast_solar",
+                "service": "get_forecast",
+                "service_data": {"config_entry": entry["entry_id"], "resolution": "hourly"},
+                "return_response": True,
+            })
+            results.append((entry["entry_id"], res.get("result", {}).get("response", {})))
+        return results
+
+
+def fetch_forecast_entries(ha_env):
+    """Sync seam over the async HA fetch (tests patch this, not asyncio.run)."""
+    return asyncio.run(_forecast_entries(ha_env))
+
+
+def get_hourly_solar_forecast(ha_env, day=None, return_detail=False):
+    """Hourly solar energy forecast (kWh) for `day` (default today, local).
+
+    The Forecast.Solar service returns today *and* tomorrow, and a stalled
+    config entry can return days from the past. The previous implementation
+    accumulated every stamp into a by-hour dict and then *overwrote* each hour
+    while collapsing, so the last entry processed silently discarded the live
+    one - in practice the planner ran for days on a four-day-old 8.66 kWh curve
+    that was never today's forecast at all. This version:
+
+    1. filters stamps to `day` before anything else,
+    2. accumulates (never overwrites) per hour across entries,
+    3. prefers wh_period (integrated Wh) over watts (average power),
+    4. reports which entries contributed and which were filtered out.
+    """
+    day = day or datetime.datetime.now().astimezone().date()
+    hourly = {}
+    detail = {"day": str(day), "entries": {}}
+    try:
+        for entry_id, resp in fetch_forecast_entries(ha_env):
+            wh = resp.get("wh_period", {}) or {}
+            watts = resp.get("watts", {}) or {}
+            stamps = sorted(set(list(wh.keys()) + list(watts.keys())))
+            dates = sorted({lpc.local_date(ts).isoformat() for ts in stamps})
+            used = 0
+            total_kwh = 0.0
+            for ts in stamps:
+                if lpc.local_date(ts) != day:
+                    continue
+                # wh_period is integrated Wh for the hour; watts is average power (W),
+                # which over a one-hour bucket is numerically the same energy figure.
+                raw_wh = float(wh[ts]) if ts in wh else float(watts.get(ts, 0.0))
+                kwh = raw_wh / 1000.0
+                h = lpc.local_hour(ts)
+                hourly[h] = hourly.get(h, 0.0) + kwh
+                used += 1
+                total_kwh += kwh
+            detail["entries"][entry_id[:12]] = {
+                "stamps": len(stamps), "dates_seen": dates, "stamps_used_for_day": used,
+                "total_kwh_this_day": round(total_kwh, 3),
+                "stale": bool(dates) and day.isoformat() not in dates,
+            }
     except Exception as e:
         print(f"Warning: Forecast.Solar WebSocket query failed ({e}).", file=sys.stderr)
-        return {}
+        return ({}, detail) if return_detail else {}
+
+    hourly = {h: round(v, 3) for h, v in hourly.items()}
+    return (hourly, detail) if return_detail else hourly
+
+
+
+
+def solar_calibration_factor(min_days=SOLAR_FACTOR_MIN_DAYS, max_days=SOLAR_FACTOR_MAX_DAYS,
+                             clamp=SOLAR_FACTOR_CLAMP, trial_csv=None):
+    """Scale factor from observed yield vs forecast, learned from the trial log.
+
+    Returns (factor, n_days_used, source). Only rows written by the current
+    parser version are trusted: version 1 rows recorded a stale curve, so their
+    ratio is meaningless as calibration data. Defaults to 1.0 until min_days
+    usable days exist, and clamps to `clamp` so one anomalous day cannot drive
+    the planner to something unsafe.
+    """
+    path = trial_csv or "/opt/data/scripts/logs/luxpower_optimizer_trial.csv"
+    ratios = []
+    try:
+        with open(path, newline="") as f:
+            for row in csv.DictReader(f):
+                # Strict: only rows explicitly stamped with the current parser
+                # version count. Legacy rows have no column at all (None), and
+                # treating them as usable re-admits the stale-forecast data this
+                # filter exists to exclude.
+                version = (row.get("forecast_parser_version") or "").strip()
+                if version not in (str(FORECAST_PARSER_VERSION), f"{FORECAST_PARSER_VERSION}.0"):
+                    continue
+                if "NO_PASS1_ROW" in (row.get("notes") or ""):
+                    continue
+                try:
+                    expected = float(row["expected_solar_kwh"])
+                    actual = float(row["actual_solar_kwh"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if expected <= 0.5:      # near-zero forecasts make the ratio meaningless
+                    continue
+                ratios.append(actual / expected)
+    except OSError:
+        return 1.0, 0, "no_trial_log"
+
+    ratios = ratios[-max_days:]
+    if len(ratios) < min_days:
+        return 1.0, len(ratios), "insufficient_days"
+    factor = lpc.median(ratios)
+    factor = max(clamp[0], min(clamp[1], factor))
+    return round(factor, 3), len(ratios), "trial_log"
+
+
+def write_plan_artifact(plan):
+    """Persist the machine-readable plan Stage 2 executes and Stage 0 scores."""
+    try:
+        os.makedirs(os.path.dirname(PLAN_FILE), exist_ok=True)
+        with open(PLAN_FILE, "w") as f:
+            json.dump(plan, f, indent=2)
+        return PLAN_FILE
+    except OSError as e:
+        print(f"Warning: failed to write plan artifact: {e}", file=sys.stderr)
+        return None
+
 
 def log_execution_csv(record):
     os.makedirs(os.path.dirname(CSV_LOG_FILE), exist_ok=True)
@@ -309,13 +421,25 @@ def log_execution_csv(record):
         "timestamp", "execution_pass", "physical_soc", "virtual_soc",
         "solar_forecast_today_kwh", "target_cutoff_soc", "ac_charge_action",
         "exportable_surplus_kwh", "export_target_watts", "arbitrage_viable",
-        "estimated_savings_gbp", "status", "soc_drift_percent", "calibration_event"
+        "estimated_savings_gbp", "status", "soc_drift_percent", "calibration_event",
+        "forecast_parser_version", "anchor_soc", "anchor_source",
+        "solar_calibration_factor", "calibration_days", "feasible",
     ]
     with open(CSV_LOG_FILE, "a", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=headers, extrasaction="ignore")
         if write_header:
             writer.writeheader()
         writer.writerow(record)
+
+
+def fetch_physical_soc(ha_env):
+    """Observed battery SoC from Home Assistant (single read point, testable)."""
+    soc_req = urllib.request.Request(
+        f"{ha_env['HA_URL'].rstrip('/')}/api/states/sensor.luxpower_battery_soc",
+        headers={"Authorization": "Bearer " + ha_env["HA_TOKEN"]}
+    )
+    with urllib.request.urlopen(soc_req, timeout=10) as res:
+        return float(json.loads(res.read().decode()).get("state", 10.0))
 
 
 def run_optimization(mode="PASS_1_MORNING", dry_run=True):
@@ -326,14 +450,7 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True):
 
     
     try:
-        # Fetch physical SoC from HA sensor
-        soc_req = urllib.request.Request(
-            f"{ha_env['HA_URL'].rstrip('/')}/api/states/sensor.luxpower_battery_soc",
-            headers={"Authorization": "Bearer " + ha_env["HA_TOKEN"]}
-        )
-        with urllib.request.urlopen(soc_req, timeout=10) as res:
-            soc_data = json.loads(res.read().decode())
-            physical_soc = float(soc_data.get("state", 10.0))
+        physical_soc = fetch_physical_soc(ha_env)
     except Exception as e:
         print(f"API TIMEOUT / FALLBACK TRIGGERED: Failed to fetch physical SoC ({e})", file=sys.stderr)
         fallback_record = {
@@ -355,15 +472,22 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True):
     export_peak_p = tariffs["export_peak_p"]
 
     load_profile = get_historical_load_profile(ha_env)
-    solar_forecast = asyncio.run(get_hourly_solar_forecast(ha_env))
-    total_solar_today = sum(solar_forecast.values())
+    solar_forecast, forecast_detail = get_hourly_solar_forecast(ha_env, return_detail=True)
+    raw_forecast_kwh = round(sum(solar_forecast.values()), 2)
+    solar_factor, calibration_days, calibration_source = solar_calibration_factor()
+    total_solar_today = round(raw_forecast_kwh * solar_factor, 2)
     min_buffer_kwh = (MIN_BUFFER_PERCENT / 100.0) * BATTERY_CAPACITY_KWH
-    k_weather = 0.95
+    k_solar = solar_factor
+    anchor_source = "physical"
+    previous_virtual_end_of_day = virtual_state.get("virtual_soc_end_of_day")
     
     if mode == "PASS_1_MORNING":
-        # In dry run mode, evaluate starting from physical_soc at 02:00 AM
-        start_soc = physical_soc if not dry_run else virtual_state.get("virtual_soc_end_of_day", physical_soc)
+        # Anchor on the observed physical SoC in both modes. Dry-run previously
+        # re-anchored each morning to the previous evening's *simulation*, so the
+        # drift metric measured compounded state error instead of forecast skill.
+        start_soc = physical_soc
         required_grid_charge = 0.0
+        feasible = False
         
         for target_charge in [x * 0.1 for x in range(0, int(BATTERY_CAPACITY_KWH * 10))]:
             e_bat = (start_soc / 100.0) * BATTERY_CAPACITY_KWH + (target_charge * ETA_CHARGE)
@@ -371,7 +495,7 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True):
             
             valid = True
             for h in range(2, 22):
-                s = solar_forecast.get(h, 0.0) * k_weather
+                s = solar_forecast.get(h, 0.0) * k_solar
                 l = load_profile.get(h, 0.5)
                 net = s - l
                 if net >= 0:
@@ -383,15 +507,33 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True):
                     break
             if valid:
                 required_grid_charge = target_charge
+                feasible = True
                 break
                 
-        target_cutoff_soc = min(100.0, round(start_soc + (required_grid_charge / BATTERY_CAPACITY_KWH) * 100.0, 1))
-        ac_action = "ENABLED" if target_cutoff_soc > start_soc else "DISABLED"
+        if not feasible:
+            # No charge level kept the reserve intact through the day: the forecast
+            # cannot support any plan. Previously required_grid_charge stayed 0.0 and
+            # the pass silently planned to do nothing, which in live mode would mean
+            # no off-peak charge and peak-rate evening import.
+            required_grid_charge = max(
+                0.0, (BATTERY_CAPACITY_KWH - (start_soc / 100.0) * BATTERY_CAPACITY_KWH) / ETA_CHARGE)
+            target_cutoff_soc = 100.0
+            ac_action = "ENABLED"
+            print(f"INFEASIBLE FORECAST: no charge target kept {min_buffer_kwh} kWh reserve. "
+                  f"Requesting full charge to {target_cutoff_soc}%.", file=sys.stderr)
+        else:
+            target_cutoff_soc = min(100.0, round(start_soc + (required_grid_charge / BATTERY_CAPACITY_KWH) * 100.0, 1))
+            ac_action = "ENABLED" if target_cutoff_soc > start_soc else "DISABLED"
+
+        if not feasible:
+            pass_status = ("INFEASIBLE_FORECAST_DRY_RUN" if dry_run else "INFEASIBLE_FORECAST")
+        else:
+            pass_status = "DRY_RUN_SUCCESS" if dry_run else "EXECUTED_SUCCESS"
         
         # Simulate Virtual Battery Trajectory forward to 15:30 PM (Hour 15)
         v_bat = (target_cutoff_soc / 100.0) * BATTERY_CAPACITY_KWH
         for h in range(5, 16):
-            s = solar_forecast.get(h, 0.0) * k_weather
+            s = solar_forecast.get(h, 0.0) * k_solar
             l = load_profile.get(h, 0.5)
             net = s - l
             if net >= 0:
@@ -413,11 +555,34 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True):
         record = {
             "timestamp": timestamp, "execution_pass": mode, "physical_soc": physical_soc,
             "virtual_soc": target_cutoff_soc if dry_run else physical_soc,
-            "solar_forecast_today_kwh": round(total_solar_today, 2),
+            "solar_forecast_today_kwh": total_solar_today,
             "target_cutoff_soc": target_cutoff_soc, "ac_charge_action": ac_action,
             "exportable_surplus_kwh": 0.0, "export_target_watts": 0,
             "arbitrage_viable": True, "estimated_savings_gbp": est_savings,
-            "status": "DRY_RUN_SUCCESS" if dry_run else "EXECUTED_SUCCESS"
+            "status": pass_status,
+            "forecast_parser_version": FORECAST_PARSER_VERSION,
+            "anchor_soc": start_soc, "anchor_source": anchor_source,
+            "solar_calibration_factor": solar_factor, "calibration_days": calibration_days,
+            "feasible": feasible,
+        }
+        plan = {
+            "operating_day": datetime.datetime.now().astimezone().date().isoformat(),
+            "generated_at": timestamp, "mode": mode, "dry_run": dry_run,
+            "anchor_soc": start_soc, "anchor_source": anchor_source,
+            "previous_virtual_end_of_day": previous_virtual_end_of_day,
+            "solar_forecast_kwh_raw": raw_forecast_kwh,
+            "solar_calibration_factor": solar_factor,
+            "solar_calibration_days": calibration_days,
+            "solar_calibration_source": calibration_source,
+            "solar_forecast_kwh_calibrated": total_solar_today,
+            "forecast_entries": forecast_detail["entries"],
+            "target_cutoff_soc": target_cutoff_soc,
+            "charge_window": {"start": f"{lpc.OFFPEAK_WINDOW[0]:02d}:00", "end": f"{lpc.OFFPEAK_WINDOW[1]:02d}:00"},
+            "expected_soc_1530": virtual_soc_1530,
+            "exportable_surplus_kwh": None, "export_window": None,
+            "safety_floor_percent": MIN_BUFFER_PERCENT, "feasible": feasible,
+            "allowlist": ["ac_charge_enable", "ac_charge_window"],
+            "status": pass_status,
         }
         
     else: # PASS_2_EVENING
@@ -435,7 +600,7 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True):
 
         is_profitable = (export_peak_p * ETA_RTL) > import_offpeak_p
         
-        net_demand_16_to_02 = sum(max(0, load_profile.get(h, 0.5) - (solar_forecast.get(h, 0.0) * k_weather)) for h in list(range(16, 24)) + [0, 1])
+        net_demand_16_to_02 = sum(max(0, load_profile.get(h, 0.5) - (solar_forecast.get(h, 0.0) * k_solar)) for h in list(range(16, 24)) + [0, 1])
         virtual_bat_kwh = (eval_soc / 100.0) * BATTERY_CAPACITY_KWH
         
         exportable_kwh = max(0.0, virtual_bat_kwh - (net_demand_16_to_02 / ETA_DISCHARGE) - min_buffer_kwh)
@@ -461,10 +626,35 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True):
             "estimated_savings_gbp": round((exportable_kwh * (export_peak_p * ETA_RTL - import_offpeak_p)) / 100.0, 2),
             "status": "CALIBRATED_DRY_RUN_SUCCESS" if (dry_run and calibration_event) else ("DRY_RUN_SUCCESS" if dry_run else "EXECUTED_SUCCESS"),
             "soc_drift_percent": drift_percent,
-            "calibration_event": calibration_event
+            "calibration_event": calibration_event,
+            "forecast_parser_version": FORECAST_PARSER_VERSION,
+            "anchor_soc": physical_soc, "anchor_source": anchor_source,
+            "solar_calibration_factor": solar_factor, "calibration_days": calibration_days,
+            "feasible": True,
+        }
+        plan = {
+            "operating_day": datetime.datetime.now().astimezone().date().isoformat(),
+            "generated_at": timestamp, "mode": mode, "dry_run": dry_run,
+            "anchor_soc": physical_soc, "anchor_source": anchor_source,
+            "solar_forecast_kwh_raw": raw_forecast_kwh,
+            "solar_calibration_factor": solar_factor,
+            "solar_calibration_days": calibration_days,
+            "solar_calibration_source": calibration_source,
+            "solar_forecast_kwh_calibrated": total_solar_today,
+            "forecast_entries": forecast_detail["entries"],
+            "target_cutoff_soc": eval_soc,
+            "charge_window": None,
+            "expected_soc_1530": virtual_soc_1530,
+            "observed_soc_1530": physical_soc,
+            "exportable_surplus_kwh": round(exportable_kwh, 2),
+            "export_window": {"start": f"{lpc.PEAK_WINDOW[0]:02d}:00", "end": f"{lpc.PEAK_WINDOW[1]:02d}:00"},
+            "safety_floor_percent": MIN_BUFFER_PERCENT, "feasible": True,
+            "allowlist": ["ac_charge_enable", "ac_charge_window"],
+            "status": record["status"],
         }
 
 
+    write_plan_artifact(plan)
     log_execution_csv(record)
     update_ha_sensor(ha_env, "sensor.luxpower_optimizer_target_soc", record["target_cutoff_soc"], {
         "friendly_name": "LuxPower Optimizer Target Cutoff SoC",
@@ -492,6 +682,6 @@ if __name__ == "__main__":
     pass_mode = sys.argv[1] if len(sys.argv) > 1 else "PASS_1_MORNING"
     dry_run_flag = "--execute" not in sys.argv
     
-    print(f"=== LuxPower Optimizer Engine v2.0 ({pass_mode} | Dry Run: {dry_run_flag}) ===")
+    print(f"=== LuxPower Optimizer Engine v2.2 ({pass_mode} | Dry Run: {dry_run_flag}) ===")
     res = run_optimization(mode=pass_mode, dry_run=dry_run_flag)
     print(json.dumps(res, indent=2))
