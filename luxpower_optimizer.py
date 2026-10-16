@@ -27,7 +27,7 @@ CSV_LOG_FILE = "/opt/data/scripts/logs/luxpower_optimizer_history.csv"
 
 # Hardware & System Constants
 BATTERY_CAPACITY_KWH = 10.0      # Usable battery capacity (kWh)
-MIN_BUFFER_PERCENT = 15.0         # Minimum safety reserve floor (%)
+MIN_BUFFER_PERCENT = 20.0         # Minimum safety reserve floor (%) - agreed for 17-23 Oct trial
 ETA_CHARGE = 0.94                # Battery charge efficiency
 ETA_DISCHARGE = 0.92             # Battery discharge efficiency
 ETA_RTL = ETA_CHARGE * ETA_DISCHARGE # Round-trip efficiency (~86.5%)

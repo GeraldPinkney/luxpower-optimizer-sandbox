@@ -38,6 +38,15 @@ def run_tests():
         
     import luxpower_optimizer as lpo
 
+    # SANDBOX: this suite exercises the live pipeline, so it must not append
+    # production history rows, mutate the live virtual-battery state, or publish
+    # test values to Home Assistant sensors.
+    sandbox = tempfile.mkdtemp(prefix="lpo_test_")
+    lpo.CSV_LOG_FILE = os.path.join(sandbox, "history.csv")
+    lpo.VIRTUAL_STATE_FILE = os.path.join(sandbox, "virtual_state.json")
+    lpo.update_ha_sensor = lambda *a, **k: True
+    lpo.publish_mqtt_sensor = lambda *a, **k: True
+
     # Test 2: Backup Creation
     print("\n[TEST 2] Testing timestamped backup creation...")
     backup_file = lpo.create_timestamped_backup()
@@ -102,6 +111,13 @@ def run_tests():
     med_w = statistics.median(filtered)
     assert med_w == 500.0, f"Expected 500.0, got {med_w}"
     print(f"-> PASS: Spike filter successfully ignored 10kW transient spike, yielding median load of {med_w/1000.0} kWh/hr.")
+
+    # Test 7: Trial Safety Floor (20% agreed for the 17-23 Oct live window)
+    print("\n[TEST 7] Testing trial safety floor of 20%...")
+    assert lpo.MIN_BUFFER_PERCENT == 20.0, f"Expected 20.0% floor, got {lpo.MIN_BUFFER_PERCENT}"
+    min_buffer_kwh = (lpo.MIN_BUFFER_PERCENT / 100.0) * lpo.BATTERY_CAPACITY_KWH
+    assert min_buffer_kwh == 2.0, f"Expected 2.0 kWh reserve, got {min_buffer_kwh}"
+    print(f"-> PASS: Floor enforced at {lpo.MIN_BUFFER_PERCENT}% ({min_buffer_kwh} kWh reserve).")
 
     print("\n=== ALL VERIFICATION TESTS PASSED SUCCESSFULLY ===")
 
