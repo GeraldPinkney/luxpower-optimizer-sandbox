@@ -58,10 +58,15 @@ The optimization engine prioritizes **Minimizing Grid Spend** above **Maximizing
 |     Consolidation                 |                                   |                                   |                                   |
 | [TASK-27] R7 Code-Version         |                                   |                                   |                                   |
 |     Stamping in Artifacts         |                                   |                                   |                                   |
-| [TASK-30] Trial harness:          |                                   |                                   |                                   |
-|     attribute peak-window export  |                                   |                                   |                                   |
-|     to the inverter's own forced  |                                   |                                   |                                   |
-|     discharge (PROPOSED, needs    |                                   |                                   |                                   |
+| [TASK-30] Forced-Discharge        |                                   |                                   |                                   |
+|     Controller: sell peak surplus |                                   |                                   |                                   |
+|     when it pays AND the reserve  |                                   |                                   |                                   |
+|     covers demand to 02:00 above  |                                   |                                   |                                   |
+|     the 20% floor; plus           |                                   |                                   |                                   |
+|     attribution of the inverter's |                                   |                                   |                                   |
+|     own 16:00-19:00 schedule      |                                   |                                   |                                   |
+|     (scope approved 17 Oct;       |                                   |                                   |                                   |
+|     allowlist extension pending   |                                   |                                   |                                   |
 |     owner)                        |                                   |                                   |                                   |
 +-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
 ```
