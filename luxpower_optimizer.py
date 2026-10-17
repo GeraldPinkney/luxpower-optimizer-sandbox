@@ -167,86 +167,11 @@ def save_virtual_state(state):
 def load_ha_env():
     return lpc.load_ha_env(HA_ENV_FILE)
 
-def publish_mqtt_sensor(ha_env, object_id, state_val, config_attrs):
-    """Publish one sensor to HA over MQTT: discovery config first, then live state.
-    """
-    base_url = ha_env['HA_URL'].rstrip('/')
-    token = ha_env['HA_TOKEN']
-    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+# One implementation, in luxpower_common: these were near-verbatim copies in
+# three modules. Call shape is unchanged.
+publish_mqtt_sensor = lpc.publish_mqtt_sensor
+update_ha_sensor = lpc.update_ha_sensor
 
-    unique_id = f"{object_id}_2232005016"
-    disc_topic = f"homeassistant/sensor/{object_id}/config"
-    state_topic = f"homeassistant/sensor/{object_id}/state"
-
-    disc_payload = {
-        "topic": disc_topic,
-        "payload": json.dumps({
-            "name": config_attrs.get("friendly_name", object_id),
-            "unique_id": unique_id,
-            "state_topic": state_topic,
-            "unit_of_measurement": config_attrs.get("unit_of_measurement"),
-            "device_class": config_attrs.get("device_class"),
-            "state_class": config_attrs.get("state_class"),
-            "icon": config_attrs.get("icon"),
-            "device": {
-                "identifiers": ["luxpower_inverter_2232005016"],
-                "name": "LuxPower Inverter",
-                "manufacturer": "LuxPowerTek",
-                "model": "Hybrid Solar Inverter",
-                "serial_number": "2232005016"
-            }
-        }),
-        "retain": True
-    }
-
-    try:
-        req_disc = urllib.request.Request(f"{base_url}/api/services/mqtt/publish",
-                                           data=json.dumps(disc_payload).encode(),
-                                           headers=headers, method="POST")
-        with urllib.request.urlopen(req_disc, timeout=10) as res:
-            pass
-    except Exception as e:
-        print(f"Warning: Failed MQTT discovery for {object_id}: {e}", file=sys.stderr)
-
-    state_payload = {
-        "topic": state_topic,
-        "payload": str(state_val),
-        "retain": True
-    }
-    try:
-        req_state = urllib.request.Request(f"{base_url}/api/services/mqtt/publish",
-                                            data=json.dumps(state_payload).encode(),
-                                            headers=headers, method="POST")
-        with urllib.request.urlopen(req_state, timeout=10) as res:
-            pass
-    except Exception as e:
-        print(f"Warning: Failed MQTT state publish for {object_id}: {e}", file=sys.stderr)
-
-def update_ha_sensor(ha_env, entity_id, state_val, attributes=None):
-    """Set a Home Assistant entity's state and attributes over the REST API.
-    """
-    attrs = attributes or {}
-    object_id = entity_id.split(".")[-1]
-    attrs["unique_id"] = f"{object_id}_2232005016"
-
-    publish_mqtt_sensor(ha_env, object_id, state_val, attrs)
-
-    url = f"{ha_env['HA_URL'].rstrip('/')}/api/states/{entity_id}"
-    payload = json.dumps({
-        "state": str(state_val),
-        "attributes": attrs
-    }).encode('utf-8')
-    headers = {
-        "Authorization": f"Bearer {ha_env['HA_TOKEN']}",
-        "Content-Type": "application/json"
-    }
-    req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=10) as res:
-            return res.status in (200, 201)
-    except Exception as e:
-        print(f"Failed to update HA entity {entity_id}: {e}", file=sys.stderr)
-        return False
 
 def get_historical_load_profile(ha_env, days=7):
     """Rolling per-hour household energy (kWh) from measured consumption power.

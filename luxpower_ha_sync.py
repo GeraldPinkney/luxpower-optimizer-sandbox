@@ -12,6 +12,8 @@ import sys
 import urllib.parse
 import urllib.request
 
+import luxpower_common as lpc
+
 HA_ENV_FILE = "/opt/data/.homeassistant.env"
 
 LOGIN_URL = "https://eu.luxpowertek.com/WManage/web/login"
@@ -46,92 +48,11 @@ def post_lux(opener, url, data):
     with opener.open(req, timeout=15) as resp:
         return json.loads(resp.read().decode())
 
-def publish_mqtt_sensor(ha_config, object_id, state_val, config_attrs):
-    """Publish one sensor to HA over MQTT: discovery config first, then live state.
-    """
-    base_url = ha_config['url'].rstrip('/')
-    token = ha_config['token']
-    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+# Shared with luxpower_optimizer.py and generate_solar_charts.py (luxpower_common).
+# ha_endpoint() accepts this module's {'url','token'} shape as well as HA_URL/HA_TOKEN.
+publish_mqtt_sensor = lpc.publish_mqtt_sensor
+update_ha_sensor = lpc.update_ha_sensor
 
-    # 1. Register MQTT Discovery Config
-    unique_id = f"{object_id}_2232005016"
-    disc_topic = f"homeassistant/sensor/{object_id}/config"
-    state_topic = f"homeassistant/sensor/{object_id}/state"
-
-    disc_payload = {
-        "topic": disc_topic,
-        "payload": json.dumps({
-            "name": config_attrs.get("friendly_name", object_id),
-            "unique_id": unique_id,
-            "state_topic": state_topic,
-            "unit_of_measurement": config_attrs.get("unit_of_measurement"),
-            "device_class": config_attrs.get("device_class"),
-            "state_class": config_attrs.get("state_class"),
-            "icon": config_attrs.get("icon"),
-            "device": {
-                "identifiers": ["luxpower_inverter_2232005016"],
-                "name": "LuxPower Inverter",
-                "manufacturer": "LuxPowerTek",
-                "model": "Hybrid Solar Inverter",
-                "serial_number": "2232005016"
-            }
-        }),
-        "retain": True
-    }
-
-    try:
-        req_disc = urllib.request.Request(f"{base_url}/api/services/mqtt/publish",
-                                           data=json.dumps(disc_payload).encode(),
-                                           headers=headers, method="POST")
-        with urllib.request.urlopen(req_disc, timeout=10) as res:
-            pass
-    except Exception as e:
-        print(f"Warning: Failed MQTT discovery for {object_id}: {e}", file=sys.stderr)
-
-    # 2. Publish Live State
-    state_payload = {
-        "topic": state_topic,
-        "payload": str(state_val),
-        "retain": True
-    }
-    try:
-        req_state = urllib.request.Request(f"{base_url}/api/services/mqtt/publish",
-                                            data=json.dumps(state_payload).encode(),
-                                            headers=headers, method="POST")
-        with urllib.request.urlopen(req_state, timeout=10) as res:
-            pass
-    except Exception as e:
-        print(f"Warning: Failed MQTT state publish for {object_id}: {e}", file=sys.stderr)
-
-def update_ha_sensor(ha_config, entity_id, state_val, attributes=None):
-    # 1. Update REST API state object with unique_id in attributes
-    """Set a Home Assistant entity's state and attributes over the REST API.
-    """
-    attrs = attributes or {}
-    object_id = entity_id.split(".")[-1]
-    attrs["unique_id"] = f"{object_id}_2232005016"
-
-    # 2. Publish MQTT Auto-Discovery
-    publish_mqtt_sensor(ha_config, object_id, state_val, attrs)
-
-    url = f"{ha_config['url'].rstrip('/')}/api/states/{entity_id}"
-    payload = json.dumps({
-        "state": str(state_val),
-        "attributes": attrs
-    }).encode('utf-8')
-
-    headers = {
-        "Authorization": f"Bearer {ha_config['token']}",
-        "Content-Type": "application/json"
-    }
-
-    req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=10) as res:
-            return res.status in (200, 201)
-    except Exception as e:
-        print(f"Failed to update HA entity {entity_id}: {e}", file=sys.stderr)
-        return False
 
 def sync_luxpower():
     """Poll the inverter's event log and mirror its telemetry into HA as sensors.

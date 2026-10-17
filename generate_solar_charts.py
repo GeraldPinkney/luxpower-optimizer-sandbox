@@ -20,18 +20,19 @@ HA_ENV_FILE = "/opt/data/.homeassistant.env"
 HTML_OUTPUT_FILE = "/opt/data/scripts/logs/luxpower_dashboard.html"
 
 def load_ha_env():
-    env = {"HA_URL": "http://192.168.178.84", "HA_TOKEN": ""}
-    if os.path.exists(HA_ENV_FILE):
-        with open(HA_ENV_FILE) as f:
-            for line in f:
-                line = line.strip()
-                if line and not line.startswith("#") and "=" in line:
-                    k, v = line.split("=", 1)
-                    env[k.strip()] = v.strip()
-    return env
+    """HA_URL/HA_TOKEN from the env file, defaulting the URL as before."""
+    env = lpc.load_ha_env(HA_ENV_FILE)
+    return {"HA_URL": env.get("HA_URL") or "http://192.168.178.84",
+            "HA_TOKEN": env.get("HA_TOKEN", "")}
 
-sys.path.insert(0, "/opt/data/scripts")
-from luxpower_optimizer import get_hourly_solar_forecast, get_historical_load_profile
+
+# Import from THIS checkout, not /opt/data/scripts: run from a git worktree, the
+# hardcoded path silently pulled the live tree's functions instead of the branch's.
+REPO_ROOT = os.path.dirname(os.path.abspath(__file__))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+import luxpower_common as lpc  # noqa: E402
+from luxpower_optimizer import get_hourly_solar_forecast, get_historical_load_profile  # noqa: E402
 
 def fetch_data():
     """Collect forecast, actual, load and SoC series from HA for the dashboard.
