@@ -178,6 +178,30 @@ define `audit`/`analyze_logs`. Either consolidate into one module with a format 
 clearly in each module docstring what it is for and why both exist. `nextcloud_log_review.py` also
 has an unused `sys` import — a sign it was copied from the other file.
 
+### 3.6 Seven live scripts are not tracked by git at all
+
+`git status` in the live checkout lists **8 untracked entries**:
+
+```
+container_update_check.py   github_device_auth_poll.py   ha.py
+nextcloud_calendar.py       nextcloud_log_review.py
+sync_nextcloud_log.py       sync_nextcloud_log_loop.py   whatsapp-bridge/
+```
+
+These are live tools — `nextcloud_calendar.py` is the documented CalDAV helper, `ha.py` wraps Home
+Assistant, `container_update_check.py` is a monitoring script — with **no version history, no diffs,
+and no backup beyond whatever the filesystem gives them**. They are excluded from every review,
+including this one's duplication analysis (the `generate_report`/`load_a` overlaps above are worse
+than reported because `nextcloud_log_review.py` and `nextcloud_calendar.py` are untracked copies of
+patterns that also exist in tracked files). They are also invisible to the branch/worktree safety
+argument in §2.1: a `git checkout` neither breaks nor protects them.
+
+**Proposed:** add them to git (one commit, no logic change), decide deliberately whether
+`whatsapp-bridge/` belongs in the repo or in `.gitignore`, and add a `.gitignore` for the true
+runtime artefacts (`logs/`, `.virtual_battery_state.json`, `backups/`, `__pycache__`) so
+`git status` is meaningful again — right now a genuine new untracked file is indistinguishable from
+the permanent noise.
+
 ---
 
 ## 4. P3 — polish (cheap, do in one pass)
