@@ -20,21 +20,59 @@ The optimization engine prioritizes **Minimizing Grid Spend** above **Maximizing
 
 ```
 +-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
-|               TO DO               |            IN PROGRESS            |       IN TESTING / VERIFICATION   |               DONE                |
+| TO DO                             | IN PROGRESS                      | IN TESTING / VERIFICATION         | DONE                              |
 +-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
-| [TASK-5] Post-Planning Analysis   |                                   |                                   | [TASK-0] Initial Diagnostic       |
-|          Script Implementation    |                                   |                                   | [TASK-1] Timestamped Backups      |
-|                                   |                                   |                                   | [TASK-2] Real-Time Physical SoC   |
-| [TASK-6] Scheduled Cron Jobs for  |                                   |                                   |          & Drift Calibration Loop |
-|          Post-Pass Review         |                                   |                                   | [TASK-3] Date-Aware Tariff Engine |
-|                                   |                                   |                                   | [TASK-4] Median Load Profiling    |
-| [TASK-8] Automated WebDAV Chart   |                                   |                                   |          & Outlier Guard          |
-|          Sync Hook                |                                   |                                   | [TASK-7] Verification Suite &     |
-|                                   |                                   |                                   |          Rollback Safety Guard    |
-| [TASK-9] Architecture Review &    |                                   | [TASK-11] Stage 1 Twin Accuracy   | [TASK-10] Stage 0 Expectation-vs- |
-|          Refactoring Assessment   |                                   |           (forecast parser fix,   |           Actual Trial Harness    |
-|                                   |                                   |           calibration, anchor,    |           (read-only, daily log)  |
-|                                   |                                   |           plan artifact)          |                                   |
+| [TASK-5] Post-Planning Analysis   |                                   | [TASK-13] Stage 2 Control-Path    | [TASK-0] Initial Diagnostic       |
+|    Script Implementation          |                                   |    Determination (doc, PR         |                                   |
+|                                   |                                   |    pending)                       | [TASK-1] Timestamped Backups      |
+| [TASK-6] Scheduled Cron Jobs for  |                                   |                                   |                                   |
+|    Post-Pass Review               |                                   |                                   | [TASK-2] Real-Time Physical SoC & |
+|                                   |                                   |                                   |    Drift Calibration Loop         |
+| [TASK-8] Automated WebDAV Chart   |                                   |                                   |                                   |
+|    Sync Hook                      |                                   |                                   | [TASK-3] Date-Aware Tariff Engine |
+|                                   |                                   |                                   |                                   |
+| [TASK-14] Credential Relocation to|                                   |                                   | [TASK-4] Median Load Profiling &  |
+|    env file                       |                                   |                                   |    Outlier Guard                  |
+|                                   |                                   |                                   |                                   |
+| [TASK-15] Read-Only LuxPower      |                                   |                                   | [TASK-7] Verification Suite &     |
+|    Client + Fixtures              |                                   |                                   |    Rollback Safety Guard          |
+|                                   |                                   |                                   |                                   |
+| [TASK-16] Dry-Run Executor (plan  |                                   |                                   | [TASK-9] Architecture Review      |
+|    -> change set)                 |                                   |                                   |    (readability review 17 Oct;    |
+|                                   |                                   |                                   |    follow-up TASK-21-27)          |
+| [TASK-17] Interlocks & Safety     |                                   |                                   |                                   |
+|    Rails                          |                                   |                                   | [TASK-10] Stage 0                 |
+|                                   |                                   |                                   |    Expectation-vs-Actual Trial    |
+| [TASK-18] Snapshot, Auto-Revert & |                                   |                                   |    Harness (merged)               |
+|    Rollback Drill                 |                                   |                                   |                                   |
+|                                   |                                   |                                   | [TASK-11] Stage 1 Twin Accuracy   |
+| [TASK-19] Supervised First Live   |                                   |                                   |    (merged)                       |
+|    Write                          |                                   |                                   |                                   |
+|                                   |                                   |                                   | [TASK-12] Stage 2 Kanban Cards &  |
+| [TASK-20] 7-Day Live Trial &      |                                   |                                   |    Secrets Audit                  |
+|    Scored Comparison              |                                   |                                   |                                   |
+|                                   |                                   |                                   |                                   |
+| [TASK-21] R1 Polish Pass (imports,|                                   |                                   |                                   |
+|    whitespace, docstrings)        |                                   |                                   |                                   |
+|                                   |                                   |                                   |                                   |
+| [TASK-22] R2 Named Thresholds &   |                                   |                                   |                                   |
+|    Infeasibility Merge            |                                   |                                   |                                   |
+|                                   |                                   |                                   |                                   |
+| [TASK-23] R3 De-duplicate HA      |                                   |                                   |                                   |
+|    Primitives                     |                                   |                                   |                                   |
+|                                   |                                   |                                   |                                   |
+| [TASK-24] R4 Decompose            |                                   |                                   |                                   |
+|    run_optimization,              |                                   |                                   |                                   |
+|    single-source schema           |                                   |                                   |                                   |
+|                                   |                                   |                                   |                                   |
+| [TASK-25] R5 Dashboard Template   |                                   |                                   |                                   |
+|    Extraction                     |                                   |                                   |                                   |
+|                                   |                                   |                                   |                                   |
+| [TASK-26] R6 Nextcloud Report     |                                   |                                   |                                   |
+|    Consolidation                  |                                   |                                   |                                   |
+|                                   |                                   |                                   |                                   |
+| [TASK-27] R7 Code-Version Stamping|                                   |                                   |                                   |
+|    in Artifacts                   |                                   |                                   |                                   |
 +-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
 ```
 
@@ -115,6 +153,75 @@ overwrote the live one. The planner ran for days on a four-day-old 8.66 kWh curv
 **Gate to open the live window:** `stage1_gate: 4/4 days` within 5 SoC points (the 18-21 Oct block),
 measured only on parser-v2 days. Backtest (`tests/backtest_twin_accuracy.py`): OLD MAE 61.3 pts vs
 ORACLE 3.1 pts - structure sound, forecast data was the error.
+
+## Stage 2: Live Inverter Control (TASK-12 - TASK-20)
+
+Full plan: `~/.hermes/plans/2026-10-17_033000-luxpower-optimizer-stage2-live-control.md`.
+Approved 17 Oct 2026: read-only phases (S2.0-S2.6) may proceed in parallel with the Stage 1 gate;
+write phases (S2.7-S2.8) are gated on `stage1_gate: 4/4`.
+
+**Scope:** execute `logs/luxpower_optimizer_plan.json` on the inverter, changing **only**
+`ac_charge_enable` and `ac_charge_window`. Export power limits, discharge limits, export window and
+SoC cutoffs are explicitly not approved. Safety floor 20% for the trial window.
+
+**Control path is undetermined** (TASK-13). Surveyed 17 Oct: Home Assistant has no `luxpower`
+config entry, no custom component and no charge/export/inverter services; the only LuxPower device
+is `LuxPower Inverter` via the MQTT bridge this suite publishes (identifier
+`["mqtt", "luxpower_inverter_2232005016"]`). Candidates: local Modbus TCP/RS485 to the dongle
+(preferred - no cloud, no shared account), HACS `ant0nkr/luxpower-ha-integration` (new HA
+dependency), or cloud WManage write endpoints (already authenticated read-only, but shared with the
+phone app and undocumented for writes).
+
+**Mandatory safety mechanics for every write:** settings snapshot before the change; change set
+checked against the allowlist in code; independent read-back after the change; auto-revert to the
+snapshot if read-back disagrees, with both states recorded; kill switch
+`/opt/data/scripts/.luxpower_execute_disabled` halts all writes; write-once-per-window idempotency;
+no write below the 20% floor, outside 02:00-05:00, with a stale/infeasible plan, or while the Stage 1
+gate is unmet.
+
+**Secrets audit (TASK-12, 17 Oct):** the inverter account password appears as a **plaintext default
+in two files** - `luxpower_watch.py` (lines 31-32) and `luxpower_ha_sync.py` (lines 22-23) - both
+`os.environ.get("LUX_USER"/"LUX_PASS", "<literal>")`. TASK-14 relocates both to
+`/opt/data/.luxpower.env` (mode 600) and removes the literals. Recommended: rotate the password
+once relocated, since it has been in source. No other live secrets found outside env files;
+`generate_solar_charts.py` and `nextcloud_calendar.py` load credentials from env files correctly.
+
+## Refactoring Backlog (TASK-21 - TASK-27)
+
+Source: `docs/refactoring-review.md` (PR #3) — an AST-metric review of the live revision with a manual
+read of the largest units. Answers TASK-9; the work below is its implementation half.
+
+**Hard rule for every step:** behaviour-preserving. The planner's golden output for a fixed input
+(record + plan artifact) is captured before and must be reproduced byte-identically after, on top of
+the four existing suites staying green. A step that cannot reproduce it does not merge.
+
+| Card | Step | Content | Risk | Effort |
+| :--- | :--- | :--- | :--- | :--- |
+| TASK-21 | R1 | Unused imports, 59 whitespace-only blank lines, 83 long lines in library code, missing docstrings, one-name-per-concept | none | ~1h |
+| TASK-22 | R2 | Name the safety-relevant literals (drift 5.0, charge step 0.1, default load 0.5, min exportable 0.5, spread 3.0, sim windows) and merge the two split infeasibility branches | low | ~1h |
+| TASK-23 | R3 | Move `load_ha_env` / `update_ha_sensor` / `publish_mqtt_sensor` into `luxpower_common.py`, delete the duplicates in `luxpower_optimizer.py`, `luxpower_ha_sync.py`, `generate_solar_charts.py` | medium | ~1.5h |
+| TASK-24 | R4 | Decompose `run_optimization` (235 lines, six jobs); single-source the record/plan/CSV schema so a missing key becomes a construction error | medium-high | ~3h |
+| TASK-25 | R5 | Extract the 231-line dashboard HTML/CSS from `generate_html_dashboard` into a template | low | ~1.5h |
+| TASK-26 | R6 | Consolidate the two Nextcloud log report generators | low | ~1.5h |
+| TASK-27 | R7 | Stamp branch + short commit into the plan artifact, the history CSV and the trial log | low | ~0.5h |
+
+**Ordering:** R2/R3/R4 touch the live planner. With the golden-output check in place they are safe
+during the 17-23 Oct trial window, but the golden fixture must be captured from the *merged main*
+revision first, so any divergence is attributable. R4 should land before TASK-16 (Stage 2 dry-run
+executor), because the plan artifact schema is R4's output and Stage 2 consumes it.
+
+**Housekeeping in the same pass (review section 3.6):** seven live scripts were untracked
+(`container_update_check.py`, `github_device_auth_poll.py`, `ha.py`, `nextcloud_calendar.py`,
+`nextcloud_log_review.py`, `sync_nextcloud_log.py`, `sync_nextcloud_log_loop.py`) — no history, no
+diffs, invisible to review. Now tracked. `.gitignore` added for runtime artefacts (`logs/`,
+`backups/`, `.virtual_battery_state.json`, `cache/`, `__pycache__/`) so `git status` is meaningful.
+
+**Production incident that motivated R7 (17 Oct):** cron executes the *working tree*, not a commit.
+A `git checkout -b <branch> main` silently reverted the live planner to the pre-Stage-1 version and
+removed three files the 08:00 job needs. Detected on re-read, restored and verified byte-identical.
+Fix: the main checkout now stays on `main`, all other branches are git worktrees, and R7 makes every
+logged row name the code that produced it.
+
 
 ## Testing & Rollback Plan
 
