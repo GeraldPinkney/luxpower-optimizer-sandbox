@@ -1,0 +1,324 @@
+# Stage 2 — Control Path Capability Assessment (TASK-13)
+
+Read-only investigation, 17 Oct 2026. No inverter was contacted and nothing was written.
+
+**Question:** how can the optimizer's plan be executed on the inverter, changing only
+`ac_charge_enable` and `ac_charge_window`?
+
+**Answer:** the local dongle interface (TCP/8000, LuxPower proprietary framing) is the only path
+that is independent, documented, and under our control. The cloud API is write-capable but shares
+an account and is undocumented for writes. The HACS integration is a wrapper around the same local
+dongle path and adds a dependency inside Home Assistant.
+
+---
+
+## What exists in Home Assistant today (probed)
+
+| Check | Result |
+| :--- | :--- |
+| `luxpower` config entry | **none** |
+| LuxPower custom component | **none** (device manufacturers list has no integration) |
+| Services matching charge / export / inverter / modbus | **none** |
+| LuxPower device present | `LuxPower Inverter` (Hybrid Solar Inverter), identifiers `[["mqtt","luxpower_inverter_2232005016"]]` |
+| What that device is | the MQTT bridge published by our own `luxpower_ha_sync.py` — **telemetry only, no control** |
+
+Conclusion: there is no working control path in HA today. Anything that assumes HA can command the
+inverter is wrong until an integration is installed or we drive the dongle ourselves.
+
+---
+
+## Candidate 1 — Local dongle, TCP/8000 (recommended)
+
+The inverter's WiFi dongle listens on **TCP port 8000** on the LAN. It is *not* standard Modbus TCP:
+it is a LuxPower framing envelope wrapping a modified Modbus RTU frame.
+
+**Wire format** (from the documented protocol, cross-checked against two implementations):
+
+```
+LuxPower TCP envelope:
+  prefix(2)=A1 1A | protocol(u16 LE) | frame_length(u16 LE) | reserved(1)=01 |
+  tcp_function(1) | dongle_serial(10) | data_length(u16 LE) | data_frame(N) | crc16(u16 LE)
+
+  frame_length = total_len - 6
+  data_length  = len(data_frame) + 2
+  crc16        = standard Modbus CRC (poly 0xA001, init 0xFFFF) over data_frame, little-endian
+
+inner data frame:
+  action(1) | device_function(1) | inverter_serial(10) | register(u16 LE) | value
+```
+
+The inner frame carrying a **value** is the write form; read requests carry a register and a count.
+Read/write request builders and a bounds-checked value encoder exist in `totaldebug/luxmodbus`
+(dependency-free, HA-free) and in `hoang-rio/lux-web-viewer`, which explicitly "can read and write
+inverter registers over the Modbus protocol through the existing dongle connection".
+
+**Registers relevant to the approved allowlist** (official LuxPower hold-register map):
+
+| Item | Register | Notes |
+| :--- | :--- | :--- |
+| AC charge enable | `H_FUNCTION_ENABLE_1 = 21`, **bit 7** `ACChargeEn` | **packed bitfield** |
+| AC charge mode | `H_SYSTEM_ENABLE_2 = 120`, **bits 1-3** `ACChargeType` (0=disabled, 1=by time), **bit 0** `HalfHourACChrStartEn` | **packed bitfield** |
+| Charge window | `H_AC_CHARGE_START_TIME = 68`, `H_AC_CHARGE_END_TIME = 69` | hour and minute packed into one register; period variants at 70-73 |
+| Target SoC | `H_AC_CHARGE_SOC_LIMIT = 67` | **not on the approved allowlist — see gap below** |
+| Charge power | `H_AC_CHARGE_POWER_CMD = 66` | not on the approved allowlist |
+| End-of-discharge SOC | `H_EOD_SOC = 105` | not on the approved allowlist |
+
+**Why register 21 is the riskiest thing in this project.** It is one 16-bit word holding, among
+others: EPS/off-grid enable (bit 0), anti-islanding enable (bit 4), neutral detection (bit 5),
+**AC charge enable (bit 7)**, standby/power-on (bit 9), forced discharge enable (bit 10), GFCI (bit 13)
+and **grid export enable (bit 15)**. A naive write of "the" value could disable grid export or put
+the inverter in standby. Any write to 21 or 120 must therefore be a read-modify-write that asserts
+*target bit changed* and *every other bit identical*, verified by read-back.
+
+**Advantages:** no cloud, no shared account, no third-party HA dependency, lowest latency (relevant
+inside a 3-hour off-peak window), works if the internet is down, register semantics publicly
+documented.
+
+**Requirements, not yet satisfied:**
+1. **Dongle IP address on the LAN** — not discoverable from this container (`/proc/net/arp` only
+   shows the Docker network, 172.20.x). Needs the router's client list, the LuxPower app, or Gerald.
+2. **Dongle serial (10 bytes)** — required by the envelope. Obtainable from the cloud device list or
+   the app; the inverter serial is already known (`2232005016`).
+3. **Firmware/register-map confirmation** — read the two registers and confirm the decoded values
+   match what the inverter/app currently shows, before any write.
+4. **Server-mode behaviour** — the dongle can be configured into different reporting modes; if it is
+   already claimed by the cloud or the app, the local socket may need the dongle in "SERVER" mode.
+   To be verified in S2.3, read-only.
+
+**Implementation choice:** implement the framing in the standard library (sockets + CRC16, ~150 lines)
+and take register meanings from the official map, validating against captured packet bytes stored as
+test fixtures. `luxmodbus` is worth using as a *reference and cross-check*, not as a runtime
+dependency (it is a 1-star, recently created library; the framing is small enough to own).
+
+---
+
+## UPDATE 17 Oct 2026 — cloud read access verified against the live inverter, and it is now the
+### recommended primary path
+
+A read-only probe against the live account (no writes) settles several open questions and corrects an
+error in the sections below.
+
+**The error, corrected.** The register table further down mixes two different numbering systems. The
+local dongle exposes **Modbus hold registers** (reg 21 = packed function-enable bitfield, reg 67 = AC
+charge SOC limit, regs 68/69 = charge window). The **cloud API does not use register numbers at all**
+- it uses named parameters, and its parameter IDs are unrelated to the local register numbers. The
+published "parameter ID 21 = System Charge SOC Limit" is a cloud parameter ID and has nothing to do
+with Modbus reg 21. This matters because the two paths must not be cross-referenced: a write built from
+the wrong table would set an entirely different setting.
+
+**Cloud read access works.** `POST /WManage/web/maintain/remoteRead/read` with
+`inverterSn`/`startRegister`/`pointNumber`/`autoRetry` returned **191 parameters** for inverter
+`2232005016`. Two things were needed to get there:
+
+1. **The cluster host.** Login against `eu.luxpowertek.com` succeeds but returns
+   `needReloginCluster: true` with `reloginClusterUrl` pointing at `server.luxpowertek.com`. Plant data
+   is served by the cluster host; the regional host returns HTTP 400 for data endpoints. Sessions must
+   be re-established against the cluster.
+2. **Correct body shape.** The pylxpweb API document is written from the EG4 side and its documented
+   bodies (`serialNum` + `paramIds`) are rejected with HTTP 400. The working shape is
+   `inverterSn` + `startRegister` + `pointNumber` + `autoRetry`. The endpoint exists either way - 400
+   rather than 404 is the tell.
+
+**Write endpoints are documented and mapped, in the library's working implementation**
+(`pylxpweb/endpoints/control.py`, verified against EU LuxPower):
+
+| Need | Call |
+| :--- | :--- |
+| AC charge enable/disable | `POST /WManage/web/maintain/remoteSet/functionControl` (or the bit parameter route) |
+| Charge window | `POST /WManage/web/maintain/remoteSet/write` with `HOLD_AC_CHARGE_{START,END}_{HOUR,MINUTE}` |
+| Charge mode | `POST /WManage/web/maintain/remoteSet/bitParamControl` with `BIT_AC_CHARGE_TYPE` |
+| Target SoC | `POST /WManage/web/maintain/remoteSet/write` with `HOLD_AC_CHARGE_SOC_LIMIT` |
+| Time-based schedules | `POST /WManage/web/maintain/remoteSet/writeTime` |
+
+**The cloud path therefore covers the entire approved allowlist**, using **named parameters instead of
+packed bitfields**. That removes the single largest risk in the local path - the read-modify-write of
+Modbus reg 21, whose bit 15 is grid export enable. On the cloud path there is no bitfield to corrupt.
+
+**Current state of the inverter, read from the cloud (17 Oct 04:13 local):**
+
+| Parameter | Value | Meaning |
+| :--- | :--- | :--- |
+| `FUNC_AC_CHARGE` | `True` | AC charge already enabled |
+| `BIT_AC_CHARGE_TYPE` | `0` | charge by time |
+| `HOLD_AC_CHARGE_START_HOUR` / `_MINUTE` | `02` / `00` | window start |
+| `HOLD_AC_CHARGE_END_HOUR` / `_MINUTE` | `05` / `00` | window end |
+| `HOLD_AC_CHARGE_SOC_LIMIT` | `100` | charges to full |
+| `HOLD_AC_CHARGE_POWER_CMD` | `100` | 100% charge power |
+| `HOLD_DISCHG_CUT_OFF_SOC_EOD` | `10` | **inverter's own discharge floor is 10%** |
+| `FUNC_FORCED_DISCHG_EN` | `True` | forced discharge **already active** |
+| `HOLD_FORCED_DISCHARGE_START_HOUR` / `END_HOUR` | `16` / `19` | 16:00-19:00, `SOC_LIMIT` 70 |
+| `FUNC_FEED_IN_GRID_EN` | `True` | export allowed, `FEED_IN_GRID_POWER_PERCENT` 100 |
+| `HOLD_TIME` vs `inverterRuntimeDeviceTime` | 04:13 vs 04:09 | device clock matches local wall clock |
+
+**Three consequences for the trial design:**
+
+1. **The charge window is already 02:00-05:00**, exactly what the planner assumes. So "enable + window"
+   as the *only* allowlisted levers would mean the executor has almost nothing to change on day one -
+   the schedule already matches. The lever that actually modulates behaviour is
+   `HOLD_AC_CHARGE_SOC_LIMIT` (currently 100, i.e. charge to full every night). **Without reg 67's cloud
+   equivalent on the allowlist, the trial cannot test the strategy.** This strengthens the case for
+   extending the allowlist by exactly one named parameter.
+2. **The inverter already runs its own peak-window strategy**: forced discharge 16:00-19:00 down to 70%.
+   The planner's Pass 2 export logic duplicates that intent without knowing it exists. Either the trial
+   must account for it, or the two must be reconciled - otherwise the optimiser will be scoring itself
+   on a behaviour the inverter was already performing independently.
+3. **The real discharge floor is 10%, not 20%.** Our 20% is a *policy* figure the optimiser plans
+   against; nothing in the inverter enforces it. A bad live plan would discharge to 10% before the
+   inverter objects. For the trial this is the single most important safety fact found today.
+
+**Dongle serial obtained** (for the local path, if ever needed): `datalogSn = BA12232354` (10 bytes,
+exactly what the framing requires), alongside inverter SN `2232005016`, plant `23681`, model
+`LXP 3.6K`, `allowExport2Grid: true`, `batParallelNum: 3`, firmware 32 / slave 36.
+
+**Candidate dongle LAN address: `192.168.178.59`.** Found by probing TCP/8000 (the dongle's documented
+local interface) across `192.168.178.0/24`: `.59` was the only host with the port open, and the hit
+survived a confirming 3-second re-probe.
+
+Method caveat, recorded because it affects how much weight to put on this: **LAN sweeps from the
+Hermes container produce false negatives.** The container sits behind Docker NAT and its ARP cache
+holds only the gateway, so first-contact resolution to a new host regularly outlasts a short probe
+timeout. A control host known to be reachable (the Home Assistant box at `.84`, which answers directly
+on every attempt) was missed by the same sweeps that found `.59`, at 0.4s, 0.6s, 0.7s and 2.0s
+timeouts alike. So a **positive** result is meaningful and a **negative** one is not: `.59` may not be
+the only port-8000 host. Confirming it needs either the Fritz!Box host list or a read-only handshake
+against the dongle using exact framing constants - deliberately not attempted here, because the
+action and device_function bytes distinguish a read from a **write**, and a wrong guess could be
+interpreted as a register write.
+
+**Account caveat:** the login response reports `role: VIEWER`. Writes may be refused on a viewer role
+regardless of the endpoints being correct. The read above worked; the write path must be proven with a
+single supervised no-op-equivalent write before any trial, and that is now the first thing S2.7 must do.
+
+## Candidate 2 — Cloud WManage API (viable fallback)
+
+Evidence: `joyfulhouse/pylxpweb` states **"Control Operations: Read and write inverter parameters,
+enable quick charge, set SOC limits"** against the LuxPower web monitoring API, and lists
+`https://eu.luxpowertek.com` as the European endpoint — the same host our `luxpower_watch.py` already
+authenticates against read-only (`/WManage/web/login`, `/WManage/api/analyze/event/list`).
+
+So cloud writes are real, not hypothetical. Against it:
+
+- The account is **shared with the phone app**; concurrent-session and rate-limit behaviour is
+  undocumented, and a silently expired session is exactly the failure mode that turns a scheduled
+  write into a no-op.
+- No published endpoint contract — we would be reverse-engineering, or adopting `pylxpweb`
+  (aiohttp + pydantic, async) as a dependency.
+- Adds an internet dependency inside the 02:00-05:00 window.
+
+**Verdict:** kept as the fallback if the local dongle cannot be reached or proves unsupported, and as
+a useful cross-check during S2.3 (the cloud reports the *effective* schedule, which is independent
+evidence that a local write actually applied).
+
+---
+
+## Candidate 3 — HACS `ant0nkr/luxpower-ha-integration` (reference, not primary)
+
+Connects **directly to the dongle over Modbus TCP** (config: `host`, `port 8000`, `dongle_serial`,
+`inverter_serial`, `poll_interval`, `rated_power`, `entity_prefix`), exposes hold registers including
+the AC-charge set, and ships automation blueprints for off-peak charge windows. Our probe confirms it
+is **not installed**.
+
+Against it as the primary path: it is someone else's abstraction inside HA, which we would be
+debugging blind inside the 3-hour window; it duplicates a control loop we already have (the planner);
+and it makes the executor depend on HA being up, healthy and integrated correctly.
+
+**Verdict:** rejected as primary. Its register constants file is a **valuable reference** (it is the
+source of the register table above) and worth cross-checking our map against.
+
+---
+
+## Capability matrix
+
+| | Local dongle TCP/8000 | Cloud WManage | HACS integration |
+| :--- | :--- | :--- | :--- |
+| Writes supported | yes (frame carries value) | yes (per pylxpweb) | yes (via dongle) |
+| Independent of cloud account | **yes** | no — shared with phone app | yes (dials dongle directly) |
+| Works if internet down | **yes** | no | yes |
+| New dependency | none (stdlib framing) | pylxpweb or reverse-engineering | HA custom component |
+| Register semantics documented | **yes** (official map) | no | yes (constants file) |
+| Latency | lowest | internet round-trip | low (but proxied through HA) |
+| Extra failure mode | dongle mode / IP discovery | session expiry, rate limits | HA restart / integration health |
+| Verifiable independently | local read-back **and** cloud/app cross-check | app only | HA state + app |
+
+## Recommendation
+
+1. **Primary: local dongle TCP/8000**, stdlib implementation, register map taken from the official
+   specification and cross-checked against `ant0nkr`'s constants and `luxmodbus`.
+2. **Fallback: cloud WManage API**, used only if the dongle path fails S2.3's read-only verification.
+3. **Reference only: the HACS integration** for register semantics and automation patterns.
+4. Both paths get **read-back verification**, and where possible a **second, independent** view
+   (cloud/app) that the write actually applied.
+
+## Blockers before any write code can be written
+
+1. **Dongle IP and dongle serial.** Not obtainable from this container. Needed from the router's
+   client list, the LuxPower app, or Gerald.
+2. **Allowlist gap — target SoC.** The planner's output is a *target SoC* (e.g. 38%), but the register
+   that expresses it, `H_AC_CHARGE_SOC_LIMIT = 67`, is **not** on the approved allowlist, and neither
+   is charge power (`66`). "Enable + window" alone charges to whatever SOC limit is already configured
+   in the inverter. Two options:
+   - **(a)** extend the allowlist by exactly one register, 67, so the executor can set the target SoC;
+   - **(b)** keep the allowlist as-is and set the AC-charge SOC limit once, by hand, to a fixed
+     ceiling (e.g. 40%), accepting that the executor cannot vary it per day.
+   Recommendation: **(a)**, with 67 written only as a pair with the window and enable bits, because
+   otherwise the plan's central output is unused and the trial cannot test the actual strategy.
+   This needs Gerald's explicit approval before S2.4.
+3. **Packed-register hazard acknowledged in code.** Registers 21 and 120 require bit-level
+   read-modify-write with all-other-bits-unchanged assertions; register 21 bit 15 is grid export
+   enable, so the assertion is not theoretical.
+
+
+## Allowlist — as approved on 17 Oct
+
+The write allowlist is now three settings. The mapping from the approved *intent* to the parameter the
+cloud actually exposes is recorded because these names are what a write is addressed by, and getting
+one wrong silently changes a different setting:
+
+| approved intent | cloud parameter | current value |
+| --- | --- | --- |
+| `ac_charge_enable` | `FUNC_AC_CHARGE` | `True` |
+| `ac_charge_window` | `HOLD_AC_CHARGE_{START,END}_{HOUR,MINUTE}` | `02:00`–`05:00` |
+| `ac_charge_soc_limit` | `HOLD_AC_CHARGE_SOC_LIMIT` | `100` |
+
+`ac_charge_soc_limit` was added at the owner's instruction, and S2.1's own evidence is why: the charge
+window is **already** 02:00–05:00, so the first two entries would have changed nothing on day one. The
+SOC limit is also the lowest-risk write in the set - it can only affect grid charging overnight, and
+cannot discharge the battery under any value.
+
+### Two things the register read revealed that the plan did not anticipate
+
+- **The inverter has three AC charge windows**: `HOLD_AC_CHARGE_START_HOUR` plus `_1` and `_2` variants,
+  with the latter two currently parked at `00:00`–`00:00` (unused). A future executor could take a spare
+  slot instead of overwriting the existing schedule - strictly safer, and worth considering before the
+  window lever is ever used for real.
+- **`HOLD_AC_CHARGE_START_BATTERY_SOC` is not in the 0-127 register range** this client reads. The
+  reference client writes it (as the pair to the SOC limit) with a silent default of `0` when absent, so
+  a write to that parameter could not be read back and verified with the current read call. Only the SOC
+  limit is verifiable today; the start-SOC parameter must not be written until it can be.
+
+## S2.7 first action — result (17 Oct, 11:25)
+
+**The write call is accepted: `HTTP 200`, `{"success": true}`, and the `VIEWER` account role did not
+block it at the endpoint level.**
+
+What was sent: `POST /WManage/web/maintain/remoteSet/write` with
+`{inverterSn, holdParam=HOLD_AC_CHARGE_SOC_LIMIT, valueText=100, clientType=WEB, remoteSetType=NORMAL}` -
+the parameter set to the value it already held, so the delivered configuration is unchanged. Run at
+11:25, outside the 02:00-05:00 charge window, so the parameter could not have affected behaviour even
+had it moved. A full 196-parameter snapshot was taken beforehand
+(`logs/luxpower_param_snapshot.json`, the revert source) and the whole 0-127 range was diffed afterwards:
+**nothing changed anywhere.**
+
+**What this does *not* prove, and the next test.** The response body is a bare `{"success": true}` - no
+task id, no message - and the value was unchanged by design, so acceptance is confirmed but *propagation*
+is not. The reference client's own docstring warns that a malformed write body is "rejected as a no-op"
+by the server, i.e. this API can report success and change nothing. A success response therefore cannot
+be trusted as evidence that a write reached the inverter.
+
+The decisive test is a change-and-revert: write a different value (e.g. `99`), confirm by read-back that
+it moved, then restore `100` and confirm again. Ideally aimed at one of the *unused* charge-window slots,
+which would prove propagation while touching nothing operational. **Not yet performed — it is a real
+value change and needs explicit approval, unlike the same-value probe.**
+
+Audit trail: every attempt appends a JSON line to `logs/luxpower_write_audit.log`, so the first write
+this system ever made is recorded with its before/after values and raw response.
