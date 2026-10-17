@@ -92,6 +92,88 @@ dependency (it is a 1-star, recently created library; the framing is small enoug
 
 ---
 
+## UPDATE 17 Oct 2026 — cloud read access verified against the live inverter, and it is now the
+### recommended primary path
+
+A read-only probe against the live account (no writes) settles several open questions and corrects an
+error in the sections below.
+
+**The error, corrected.** The register table further down mixes two different numbering systems. The
+local dongle exposes **Modbus hold registers** (reg 21 = packed function-enable bitfield, reg 67 = AC
+charge SOC limit, regs 68/69 = charge window). The **cloud API does not use register numbers at all**
+- it uses named parameters, and its parameter IDs are unrelated to the local register numbers. The
+published "parameter ID 21 = System Charge SOC Limit" is a cloud parameter ID and has nothing to do
+with Modbus reg 21. This matters because the two paths must not be cross-referenced: a write built from
+the wrong table would set an entirely different setting.
+
+**Cloud read access works.** `POST /WManage/web/maintain/remoteRead/read` with
+`inverterSn`/`startRegister`/`pointNumber`/`autoRetry` returned **191 parameters** for inverter
+`2232005016`. Two things were needed to get there:
+
+1. **The cluster host.** Login against `eu.luxpowertek.com` succeeds but returns
+   `needReloginCluster: true` with `reloginClusterUrl` pointing at `server.luxpowertek.com`. Plant data
+   is served by the cluster host; the regional host returns HTTP 400 for data endpoints. Sessions must
+   be re-established against the cluster.
+2. **Correct body shape.** The pylxpweb API document is written from the EG4 side and its documented
+   bodies (`serialNum` + `paramIds`) are rejected with HTTP 400. The working shape is
+   `inverterSn` + `startRegister` + `pointNumber` + `autoRetry`. The endpoint exists either way - 400
+   rather than 404 is the tell.
+
+**Write endpoints are documented and mapped, in the library's working implementation**
+(`pylxpweb/endpoints/control.py`, verified against EU LuxPower):
+
+| Need | Call |
+| :--- | :--- |
+| AC charge enable/disable | `POST /WManage/web/maintain/remoteSet/functionControl` (or the bit parameter route) |
+| Charge window | `POST /WManage/web/maintain/remoteSet/write` with `HOLD_AC_CHARGE_{START,END}_{HOUR,MINUTE}` |
+| Charge mode | `POST /WManage/web/maintain/remoteSet/bitParamControl` with `BIT_AC_CHARGE_TYPE` |
+| Target SoC | `POST /WManage/web/maintain/remoteSet/write` with `HOLD_AC_CHARGE_SOC_LIMIT` |
+| Time-based schedules | `POST /WManage/web/maintain/remoteSet/writeTime` |
+
+**The cloud path therefore covers the entire approved allowlist**, using **named parameters instead of
+packed bitfields**. That removes the single largest risk in the local path - the read-modify-write of
+Modbus reg 21, whose bit 15 is grid export enable. On the cloud path there is no bitfield to corrupt.
+
+**Current state of the inverter, read from the cloud (17 Oct 04:13 local):**
+
+| Parameter | Value | Meaning |
+| :--- | :--- | :--- |
+| `FUNC_AC_CHARGE` | `True` | AC charge already enabled |
+| `BIT_AC_CHARGE_TYPE` | `0` | charge by time |
+| `HOLD_AC_CHARGE_START_HOUR` / `_MINUTE` | `02` / `00` | window start |
+| `HOLD_AC_CHARGE_END_HOUR` / `_MINUTE` | `05` / `00` | window end |
+| `HOLD_AC_CHARGE_SOC_LIMIT` | `100` | charges to full |
+| `HOLD_AC_CHARGE_POWER_CMD` | `100` | 100% charge power |
+| `HOLD_DISCHG_CUT_OFF_SOC_EOD` | `10` | **inverter's own discharge floor is 10%** |
+| `FUNC_FORCED_DISCHG_EN` | `True` | forced discharge **already active** |
+| `HOLD_FORCED_DISCHARGE_START_HOUR` / `END_HOUR` | `16` / `19` | 16:00-19:00, `SOC_LIMIT` 70 |
+| `FUNC_FEED_IN_GRID_EN` | `True` | export allowed, `FEED_IN_GRID_POWER_PERCENT` 100 |
+| `HOLD_TIME` vs `inverterRuntimeDeviceTime` | 04:13 vs 04:09 | device clock matches local wall clock |
+
+**Three consequences for the trial design:**
+
+1. **The charge window is already 02:00-05:00**, exactly what the planner assumes. So "enable + window"
+   as the *only* allowlisted levers would mean the executor has almost nothing to change on day one -
+   the schedule already matches. The lever that actually modulates behaviour is
+   `HOLD_AC_CHARGE_SOC_LIMIT` (currently 100, i.e. charge to full every night). **Without reg 67's cloud
+   equivalent on the allowlist, the trial cannot test the strategy.** This strengthens the case for
+   extending the allowlist by exactly one named parameter.
+2. **The inverter already runs its own peak-window strategy**: forced discharge 16:00-19:00 down to 70%.
+   The planner's Pass 2 export logic duplicates that intent without knowing it exists. Either the trial
+   must account for it, or the two must be reconciled - otherwise the optimiser will be scoring itself
+   on a behaviour the inverter was already performing independently.
+3. **The real discharge floor is 10%, not 20%.** Our 20% is a *policy* figure the optimiser plans
+   against; nothing in the inverter enforces it. A bad live plan would discharge to 10% before the
+   inverter objects. For the trial this is the single most important safety fact found today.
+
+**Dongle serial obtained** (for the local path, if ever needed): `datalogSn = BA12232354` (10 bytes,
+exactly what the framing requires), alongside inverter SN `2232005016`, plant `23681`, model
+`LXP 3.6K`, `allowExport2Grid: true`, `batParallelNum: 3`, firmware 32 / slave 36.
+
+**Account caveat:** the login response reports `role: VIEWER`. Writes may be refused on a viewer role
+regardless of the endpoints being correct. The read above worked; the write path must be proven with a
+single supervised no-op-equivalent write before any trial, and that is now the first thing S2.7 must do.
+
 ## Candidate 2 — Cloud WManage API (viable fallback)
 
 Evidence: `joyfulhouse/pylxpweb` states **"Control Operations: Read and write inverter parameters,
