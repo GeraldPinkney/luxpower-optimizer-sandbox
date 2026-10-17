@@ -1,21 +1,8 @@
-# Environment & Credentials
-.env
-*.env
-*.key
-*.pem
-
-# Local cache & virtual state
-.virtual_battery_state.json
-.container_updates_state.json
 __pycache__/
 *.pyc
-
-# Backup files
-*.bak*
-backups/
-
-# Runtime Logs & History
+*.pyo
 logs/
-
-# Node modules / WhatsApp bridge
-node_modules/
+backups/
+cache/
+.virtual_battery_state.json
+*.bak.*
