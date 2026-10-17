@@ -156,7 +156,9 @@ def run_tests():
                 "solar_calibration_factor", "target_cutoff_soc", "charge_window",
                 "safety_floor_percent", "feasible", "allowlist", "forecast_entries"):
         assert key in plan, f"Plan artifact missing {key}"
-    assert plan["allowlist"] == ["ac_charge_enable", "ac_charge_window", "ac_charge_soc_limit"], \
+    assert plan["allowlist"] == ["ac_charge_enable", "ac_charge_window", "ac_charge_soc_limit",
+                                 "forced_discharge_enable", "forced_discharge_soc_limit",
+                                 "forced_discharge_window"], \
         f"Allowlist must be limited to the approved parameters, got {plan['allowlist']}"
     # The artifact must carry the module constant, not a private copy of it: a
     # literal duplicated per call site is how an unapproved key gets written by
@@ -181,6 +183,35 @@ def run_tests():
     print(f"-> PASS: factor {rec_cal['solar_calibration_factor']} over "
           f"{rec_cal['calibration_days']} days, calibrated total "
           f"{rec_cal['solar_forecast_today_kwh']} kWh, parser v{rec_cal['forecast_parser_version']}.")
+
+    print("\n[TEST 12] Forced-discharge reserve (TASK-30)...")
+    # Flat 0.5 kWh/h load, no solar: 19:00->02:00 is SEVEN hours (02:00 exclusive)
+    # = 3.5 kWh demanded, /0.92 discharge efficiency = 3.804, + 2.5 kWh floor
+    # (25% of 10) = 6.304 -> 63.0%. (A first draft of this test said 6 hours; the
+    # function was right and the test was wrong, which is the point of the test.)
+    flat = {h: 0.5 for h in range(24)}
+    got = lpo.forced_discharge_reserve_soc(flat, {}, 1.0)
+    assert abs(got - 63.0) < 0.05, f"reserve for flat load should be 63.0, got {got}"
+    print(f"-> PASS: reserve for flat 0.5 kW load, no solar = {got}%.")
+    # No demand at all -> the floor itself, never lower.
+    got = lpo.forced_discharge_reserve_soc({h: 0.0 for h in range(24)}, {}, 1.0)
+    assert got == 25.0, f"zero demand must clamp at the 25% floor, got {got}"
+    print("-> PASS: zero demand clamps at the commanded floor 25%.")
+    # An evening that cannot be covered clamps at 100, not a fantasy number.
+    heavy = {h: 50.0 for h in range(24)}
+    got = lpo.forced_discharge_reserve_soc(heavy, {}, 1.0)
+    assert got == 100.0, f"unservable evening must clamp at 100, got {got}"
+    print("-> PASS: unservable evening clamps at 100%.")
+    # Solar after 19:00 offsets demand; the hour range must wrap 19..23,0,1.
+    solar = {h: 5.0 for h in range(20, 24)}
+    got = lpo.forced_discharge_reserve_soc(flat, solar, 1.0)
+    assert got < 63.0, f"evening solar must reduce the reserve (hours wrap 19..23,0,1), got {got}"
+    print(f"-> PASS: evening solar reduces the reserve to {got}% (hours wrap 19..23,0,1).")
+    # The clamp is a policy floor: even arithmetic below it is refused.
+    got = lpo.forced_discharge_reserve_soc({h: 0.0 for h in range(24)}, {}, 1.0, floor_percent=25.0)
+    assert got == 25.0, f"custom floor must still clamp at the floor, got {got}"
+    assert lpo.FORCED_DISCHARGE_MIN_SOC_PERCENT == 25.0, "agreed commanded floor is 25"
+    print("-> PASS: commanded floor constant is the agreed 25% (20% trial floor + 5pt margin).")
 
     print("\n=== ALL VERIFICATION TESTS PASSED SUCCESSFULLY ===")
 
