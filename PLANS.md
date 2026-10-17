@@ -65,9 +65,8 @@ The optimization engine prioritizes **Minimizing Grid Spend** above **Maximizing
 |     the 20% floor; plus           |                                   |                                   |                                   |
 |     attribution of the inverter's |                                   |                                   |                                   |
 |     own 16:00-19:00 schedule      |                                   |                                   |                                   |
-|     (scope approved 17 Oct;       |                                   |                                   |                                   |
-|     allowlist extension pending   |                                   |                                   |                                   |
-|     owner)                        |                                   |                                   |                                   |
+|     (approved 17 Oct; allowlist   |                                   |                                   |                                   |
+|     wired in PR #8)               |                                   |                                   |                                   |
 +-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
 ```
 
@@ -155,13 +154,25 @@ Full plan: `~/.hermes/plans/2026-10-17_033000-luxpower-optimizer-stage2-live-con
 Approved 17 Oct 2026: read-only phases (S2.0-S2.6) may proceed in parallel with the Stage 1 gate;
 write phases (S2.7-S2.8) are gated on `stage1_gate: 4/4`.
 
-**Scope (updated 17 Oct):** execute `logs/luxpower_optimizer_plan.json` on the inverter, changing
-**only** the three approved settings — `ac_charge_enable`, `ac_charge_window` and
-`ac_charge_soc_limit` (allowlist extended 17 Oct: the charge window is *already* 02:00-05:00, so
-enable+window alone would have changed nothing, and the SOC limit is the only approved lever that
-modulates charging - and it cannot discharge the battery). Export power limits, discharge limits and
-the export window remain explicitly not approved. Safety floor 20% for the trial window; note the
-inverter's own end-of-discharge floor is 10%, so nothing in hardware enforces 20%.
+**Scope (updated 17 Oct, second extension):** execute `logs/luxpower_optimizer_plan.json` on the
+inverter, changing **only** the six approved settings: `ac_charge_enable`, `ac_charge_window`,
+`ac_charge_soc_limit`, `forced_discharge_enable` (`FUNC_FORCED_DISCHG_EN`),
+`forced_discharge_soc_limit` (`HOLD_FORCED_DISCHG_SOC_LIMIT`) and `forced_discharge_window`
+(reserved - the 16:00-19:00 window is not moved for now). The charge window was *already*
+02:00-05:00, so enable+window alone would have changed nothing; the SOC limits are the levers that
+actually modulate behaviour. Export power limits and the export window remain not approved.
+
+**Forced-discharge controller (TASK-30, approved 17 Oct):** the optimiser may lower the inverter's
+forced-discharge SOC limit - fixed at 70% since before the trial, which caps peak export at ~3.0 kWh
+(16 Oct: 3.247 kWh actual vs 5.53 predicted) - to the computed reserve
+`forced_discharge_reserve_soc` (in the plan artifact), or disable forced discharge entirely when
+there is no surplus worth selling. The commanded limit may NEVER go below
+`FORCED_DISCHARGE_MIN_SOC_PERCENT = 25.0` (trial floor 20% + 5-point forecast-error margin, agreed
+17 Oct; REVIEW once the evening SoC error rate falls under the Stage 1 gate threshold). The
+financial gate is computed per day: export only pays when export_price > offpeak_import /
+roundtrip efficiency. Writes land behind the S2.4-S2.6 interlocks and stage1_gate 4/4, and nothing
+arms while the owner is abroad. Safety floor 20% for the trial window; note the inverter's own
+end-of-discharge floor is 10%, so nothing in hardware enforces 20%.
 
 **Control path: DETERMINED - cloud WManage API** (TASK-13 closed 17 Oct). Evidence: reads verified
 live (196 parameters via the cluster host `server.luxpowertek.com` after `needReloginCluster`), and a
