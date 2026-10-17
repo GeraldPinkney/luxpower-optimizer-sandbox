@@ -19,7 +19,6 @@ Exit codes: 0 = day logged (or already logged), 1 = failure (used by cron alerti
 
 import csv
 import datetime
-import json
 import os
 import sys
 import urllib.parse
@@ -155,6 +154,8 @@ def append_row(row):
 
 
 def evaluate(env, day, force=False):
+    """Score one operating day: the planner's published expectation against what HA recorded.
+    """
     if already_logged(day) and not force:
         print(f"{day} already logged - nothing to do.")
         return None
@@ -261,6 +262,8 @@ def evaluate(env, day, force=False):
 
 
 def report(row, day, actual_cons):
+    """Print the day's human-readable report, then the Stage 1 gate line.
+    """
     print(f"=== LuxPower Optimizer Trial - operating day {day} (READ-ONLY) ===")
     print(f"Solar forecast {row['expected_solar_kwh']} kWh vs actual {row['actual_solar_kwh']} kWh "
           f"({row['solar_err_pct']}% err); consumption {actual_cons} kWh")

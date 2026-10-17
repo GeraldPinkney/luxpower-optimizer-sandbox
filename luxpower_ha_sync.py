@@ -9,7 +9,6 @@ import http.cookiejar
 import json
 import os
 import sys
-import time
 import urllib.parse
 import urllib.request
 
@@ -48,6 +47,8 @@ def post_lux(opener, url, data):
         return json.loads(resp.read().decode())
 
 def publish_mqtt_sensor(ha_config, object_id, state_val, config_attrs):
+    """Publish one sensor to HA over MQTT: discovery config first, then live state.
+    """
     base_url = ha_config['url'].rstrip('/')
     token = ha_config['token']
     headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
@@ -104,6 +105,8 @@ def publish_mqtt_sensor(ha_config, object_id, state_val, config_attrs):
 
 def update_ha_sensor(ha_config, entity_id, state_val, attributes=None):
     # 1. Update REST API state object with unique_id in attributes
+    """Set a Home Assistant entity's state and attributes over the REST API.
+    """
     attrs = attributes or {}
     object_id = entity_id.split(".")[-1]
     attrs["unique_id"] = f"{object_id}_2232005016"
@@ -116,12 +119,12 @@ def update_ha_sensor(ha_config, entity_id, state_val, attributes=None):
         "state": str(state_val),
         "attributes": attrs
     }).encode('utf-8')
-    
+
     headers = {
         "Authorization": f"Bearer {ha_config['token']}",
         "Content-Type": "application/json"
     }
-    
+
     req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
     try:
         with urllib.request.urlopen(req, timeout=10) as res:
@@ -131,6 +134,8 @@ def update_ha_sensor(ha_config, entity_id, state_val, attributes=None):
         return False
 
 def sync_luxpower():
+    """Poll the inverter's event log and mirror its telemetry into HA as sensors.
+    """
     ha_cfg = get_ha_config()
     if not ha_cfg['token']:
         print("ERROR: Missing HA_TOKEN in /opt/data/.homeassistant.env", file=sys.stderr)

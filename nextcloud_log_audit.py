@@ -155,6 +155,8 @@ def in_backup_window(time_str):
 
 
 def fetch_logs(lines):
+    """Read the Nextcloud log, optionally tailing the last N lines.
+    """
     if lines and lines > 0:
         remote = f"sudo tail -n {int(lines)} {LOG_PATH}"
     else:
@@ -177,6 +179,8 @@ def fetch_logs(lines):
 
 
 def audit(lines, since_days, from_file=None):
+    """Bucket log entries by app and normalised message, then classify severity.
+    """
     cutoff = datetime.now(timezone.utc) - timedelta(days=since_days)
     cutoff_iso = cutoff.isoformat()
 
@@ -288,6 +292,8 @@ def suggested_fix(agg):
 
 
 def generate_report(res, top, show_benign=True):
+    """Format an audit result for the terminal or cron stdout.
+    """
     out = []
     totals = res["totals"]
     groups = res["groups"]
@@ -373,6 +379,8 @@ def generate_report(res, top, show_benign=True):
 
 
 def main():
+    """CLI entry point: parse arguments, audit, report, and exit non-zero on real issues.
+    """
     ap = argparse.ArgumentParser(description="Nextcloud log audit (grouped by app/message)")
     ap.add_argument("--days", type=float, default=DEFAULT_SINCE_DAYS, help="look-back window in days")
     ap.add_argument("--lines", type=int, default=0, help="fetch only last N lines (0 = whole log)")
