@@ -9,6 +9,7 @@ Tests:
 5. Automatic Rollback Guard on failure.
 """
 
+import datetime
 import os
 import sys
 import json
@@ -44,6 +45,7 @@ def run_tests():
     sandbox = tempfile.mkdtemp(prefix="lpo_test_")
     lpo.CSV_LOG_FILE = os.path.join(sandbox, "history.csv")
     lpo.VIRTUAL_STATE_FILE = os.path.join(sandbox, "virtual_state.json")
+    lpo.PLAN_FILE = os.path.join(sandbox, "plan.json")
     lpo.update_ha_sensor = lambda *a, **k: True
     lpo.publish_mqtt_sensor = lambda *a, **k: True
 
@@ -118,6 +120,61 @@ def run_tests():
     min_buffer_kwh = (lpo.MIN_BUFFER_PERCENT / 100.0) * lpo.BATTERY_CAPACITY_KWH
     assert min_buffer_kwh == 2.0, f"Expected 2.0 kWh reserve, got {min_buffer_kwh}"
     print(f"-> PASS: Floor enforced at {lpo.MIN_BUFFER_PERCENT}% ({min_buffer_kwh} kWh reserve).")
+
+    # Test 8: Physical anchor (drift must measure forecast skill, not state error)
+    print("\n[TEST 8] Testing physical-SoC anchoring...")
+    lpo.save_virtual_state({"virtual_soc_end_of_day": 36.0, "virtual_soc_1530": 36.0})
+    lpo.fetch_physical_soc = lambda env: 42.0
+    lpo.fetch_forecast_entries = lambda env: [("e1", {"wh_period": {
+        f"{datetime.datetime.now().astimezone().date().isoformat()}T{h:02d}:00:00+01:00": 900.0
+        for h in range(8, 19)}})]
+    lpo.get_historical_load_profile = lambda env, days=7: {h: 0.3 for h in range(24)}
+    rec_anchor = lpo.run_optimization(mode="PASS_1_MORNING", dry_run=True)
+    assert rec_anchor["anchor_soc"] == 42.0, f"Anchor used {rec_anchor['anchor_soc']}, expected the physical 42.0"
+    assert rec_anchor["anchor_source"] == "physical", f"Unexpected anchor source {rec_anchor['anchor_source']}"
+    assert rec_anchor["virtual_soc"] != 36.0, "Twin still re-anchored to the previous simulated value"
+    print(f"-> PASS: anchored on physical SoC 42.0 (previous simulated value 36.0 was not used).")
+
+    # Test 9: Infeasible forecast must not silently plan nothing
+    print("\n[TEST 9] Testing infeasible-forecast fail-safe...")
+    lpo.fetch_forecast_entries = lambda env: [("e1", {})]              # zero solar
+    lpo.get_historical_load_profile = lambda env, days=7: {h: 2.0 for h in range(24)}  # heavy load
+    rec_inf = lpo.run_optimization(mode="PASS_1_MORNING", dry_run=True)
+    assert rec_inf["status"] == "INFEASIBLE_FORECAST_DRY_RUN", f"Unexpected status {rec_inf['status']}"
+    assert rec_inf["target_cutoff_soc"] == 100.0, f"Expected full charge, got {rec_inf['target_cutoff_soc']}"
+    assert rec_inf["ac_charge_action"] == "ENABLED", "Infeasible plan did not enable charging"
+    assert rec_inf["feasible"] is False, "Feasibility flag not recorded"
+    print(f"-> PASS: {rec_inf['status']} with target {rec_inf['target_cutoff_soc']}% and AC charge ENABLED.")
+
+    # Test 10: Plan artifact is written for Stage 2 and Stage 0
+    print("\n[TEST 10] Testing plan artifact...")
+    assert os.path.exists(lpo.PLAN_FILE), "Plan artifact was not written"
+    with open(lpo.PLAN_FILE) as f:
+        plan = json.load(f)
+    for key in ("operating_day", "mode", "dry_run", "anchor_soc", "solar_forecast_kwh_raw",
+                "solar_calibration_factor", "target_cutoff_soc", "charge_window",
+                "safety_floor_percent", "feasible", "allowlist", "forecast_entries"):
+        assert key in plan, f"Plan artifact missing {key}"
+    assert plan["allowlist"] == ["ac_charge_enable", "ac_charge_window"], \
+        f"Allowlist must be limited to the approved parameters, got {plan['allowlist']}"
+    assert plan["safety_floor_percent"] == 20.0, f"Floor in plan is {plan['safety_floor_percent']}"
+    assert plan["feasible"] is False, "Plan should carry the infeasible flag through"
+    print(f"-> PASS: plan artifact written with {len(plan)} fields, allowlist {plan['allowlist']}, "
+          f"floor {plan['safety_floor_percent']}%.")
+
+    # Test 11: Calibration factor is recorded for audit
+    print("\n[TEST 11] Testing calibration-factor recording...")
+    lpo.get_historical_load_profile = lambda env, days=7: {h: 0.3 for h in range(24)}
+    lpo.fetch_forecast_entries = lambda env: [("e1", {"wh_period": {
+        f"{datetime.datetime.now().astimezone().date().isoformat()}T{h:02d}:00:00+01:00": 1200.0
+        for h in range(8, 19)}})]
+    rec_cal = lpo.run_optimization(mode="PASS_1_MORNING", dry_run=True)
+    assert "solar_calibration_factor" in rec_cal, "Calibration factor not recorded"
+    assert rec_cal["forecast_parser_version"] == 2, "Parser version not stamped"
+    assert rec_cal["solar_forecast_today_kwh"] > 0, "Calibrated total missing"
+    print(f"-> PASS: factor {rec_cal['solar_calibration_factor']} over "
+          f"{rec_cal['calibration_days']} days, calibrated total "
+          f"{rec_cal['solar_forecast_today_kwh']} kWh, parser v{rec_cal['forecast_parser_version']}.")
 
     print("\n=== ALL VERIFICATION TESTS PASSED SUCCESSFULLY ===")
 

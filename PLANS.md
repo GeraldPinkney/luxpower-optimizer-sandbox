@@ -5,7 +5,7 @@
 The optimization engine prioritizes **Minimizing Grid Spend** above **Maximizing Export Payout**:
 
 1. **Primary Constraint — Minimal Spend (Peak Import Avoidance & Self-Consumption):**
-   - Reserve sufficient battery SoC ($E_{\text{reserve}}$) to cover 100% of projected household consumption ($L_h$) during peak and post-peak rate windows (16:00 to 02:00) plus a 15% safety reserve floor ($E_{\text{min\_buffer}}$):
+   - Reserve sufficient battery SoC ($E_{\text{reserve}}$) to cover 100% of projected household consumption ($L_h$) during peak and post-peak rate windows (16:00 to 02:00) plus a **20% safety reserve floor** ($E_{\text{min\_buffer}}$) agreed for the 17-23 Oct trial window (was 15%):
      $$E_{\text{reserve}} = \frac{\sum_{h=16}^{1} \max(0, L_h - S_h \cdot k_{\text{weather}})}{\eta_{\text{discharge}}} + E_{\text{min\_buffer}}$$
    - **Rule:** Never allow battery discharge for grid export if it reduces battery SoC below $E_{\text{reserve}}$, preventing costly peak rate grid imports.
 
@@ -31,8 +31,10 @@ The optimization engine prioritizes **Minimizing Grid Spend** above **Maximizing
 | [TASK-8] Automated WebDAV Chart   |                                   |                                   |          & Outlier Guard          |
 |          Sync Hook                |                                   |                                   | [TASK-7] Verification Suite &     |
 |                                   |                                   |                                   |          Rollback Safety Guard    |
-| [TASK-9] Architecture Review &    |                                   |                                   |                                   |
-|          Refactoring Assessment   |                                   |                                   |                                   |
+| [TASK-9] Architecture Review &    |                                   | [TASK-11] Stage 1 Twin Accuracy   | [TASK-10] Stage 0 Expectation-vs- |
+|          Refactoring Assessment   |                                   |           (forecast parser fix,   |           Actual Trial Harness    |
+|                                   |                                   |           calibration, anchor,    |           (read-only, daily log)  |
+|                                   |                                   |           plan artifact)          |                                   |
 +-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
 ```
 
@@ -88,9 +90,38 @@ The optimization engine prioritizes **Minimizing Grid Spend** above **Maximizing
   - **Telemetry & Unified Data Store:** Replace ad-hoc JSON files (`.virtual_battery_state.json`) and CSV appending with a unified SQLite database or structured data access layer.
 - **Timing / Justification:** Fits best into **Phase 4 (Architectural Consolidation & Refactoring)** immediately following Phase 2 & Phase 3 feature additions to prevent compounding technical debt.
 
+## Stage 0 / Stage 1: Trial Instrumentation & Twin Accuracy
+
+### TASK-10 - Expectation-vs-Actual Trial Harness (Stage 0) - DONE
+Read-only harness (`luxpower_optimizer_trial_log.py`, `luxpower_trial_log.sh`) logging one row per
+operating day (02:00 -> 02:00): forecast vs actual solar, predicted vs actual SoC@15:30, peak-window
+export, exported-energy leakage outside 16:00-19:00, evening SoC floor breach, expected vs realised
+cash. Cron job `63a580a194b9` runs daily at 08:00 and prints a `stage1_gate: N/4 days` line.
+
+### TASK-11 - Twin Forecast Accuracy (Stage 1) - IN VERIFICATION
+Root cause of the 60-point afternoon SoC error: the forecast parser collapsed today's, tomorrow's
+and a stalled config entry's stamps by hour-of-day with an *assignment*, so the last entry processed
+overwrote the live one. The planner ran for days on a four-day-old 8.66 kWh curve. Fixes:
+
+- Stamps filtered to the requested day; per-hour values accumulated, never overwritten.
+- `wh_period` (integrated Wh) preferred over `watts`.
+- Stalled entries reported in the plan artifact (`stale: true`) instead of silently contributing.
+- Calibration factor learned from parser-v2 trial rows only, median, clamped [0.6, 1.8].
+- Morning pass anchors on observed physical SoC in dry-run too, so drift measures forecast skill.
+- Infeasible forecast fails loudly (`INFEASIBLE_FORECAST`, full-charge request) instead of idling.
+- Load profile is now time-weighted energy, not the median of instantaneous power.
+- Plan artifact `logs/luxpower_optimizer_plan.json` is the interface Stage 2 will execute.
+
+**Gate to open the live window:** `stage1_gate: 4/4 days` within 5 SoC points (the 18-21 Oct block),
+measured only on parser-v2 days. Backtest (`tests/backtest_twin_accuracy.py`): OLD MAE 61.3 pts vs
+ORACLE 3.1 pts - structure sound, forecast data was the error.
+
 ## Testing & Rollback Plan
 
 ### Testing Plan
+0. **Full suites (always the venv interpreter - system python3 lacks `websockets`):**
+   `tests/test_luxpower_optimizer.py`, `tests/test_luxpower_optimizer_forecast.py`,
+   `tests/test_luxpower_optimizer_trial_log.py`, `tests/backtest_twin_accuracy.py`
 1. **Syntax & Imports:** `/opt/hermes/.venv/bin/python3 -m py_compile /opt/data/scripts/luxpower_optimizer.py`
 2. **Dry Run Pass 1:** `/opt/hermes/.venv/bin/python3 /opt/data/scripts/luxpower_optimizer.py PASS_1_MORNING`
 3. **Dry Run Pass 2:** `/opt/hermes/.venv/bin/python3 /opt/data/scripts/luxpower_optimizer.py PASS_2_EVENING`
