@@ -266,3 +266,59 @@ source of the register table above) and worth cross-checking our map against.
 3. **Packed-register hazard acknowledged in code.** Registers 21 and 120 require bit-level
    read-modify-write with all-other-bits-unchanged assertions; register 21 bit 15 is grid export
    enable, so the assertion is not theoretical.
+
+
+## Allowlist — as approved on 17 Oct
+
+The write allowlist is now three settings. The mapping from the approved *intent* to the parameter the
+cloud actually exposes is recorded because these names are what a write is addressed by, and getting
+one wrong silently changes a different setting:
+
+| approved intent | cloud parameter | current value |
+| --- | --- | --- |
+| `ac_charge_enable` | `FUNC_AC_CHARGE` | `True` |
+| `ac_charge_window` | `HOLD_AC_CHARGE_{START,END}_{HOUR,MINUTE}` | `02:00`–`05:00` |
+| `ac_charge_soc_limit` | `HOLD_AC_CHARGE_SOC_LIMIT` | `100` |
+
+`ac_charge_soc_limit` was added at the owner's instruction, and S2.1's own evidence is why: the charge
+window is **already** 02:00–05:00, so the first two entries would have changed nothing on day one. The
+SOC limit is also the lowest-risk write in the set - it can only affect grid charging overnight, and
+cannot discharge the battery under any value.
+
+### Two things the register read revealed that the plan did not anticipate
+
+- **The inverter has three AC charge windows**: `HOLD_AC_CHARGE_START_HOUR` plus `_1` and `_2` variants,
+  with the latter two currently parked at `00:00`–`00:00` (unused). A future executor could take a spare
+  slot instead of overwriting the existing schedule - strictly safer, and worth considering before the
+  window lever is ever used for real.
+- **`HOLD_AC_CHARGE_START_BATTERY_SOC` is not in the 0-127 register range** this client reads. The
+  reference client writes it (as the pair to the SOC limit) with a silent default of `0` when absent, so
+  a write to that parameter could not be read back and verified with the current read call. Only the SOC
+  limit is verifiable today; the start-SOC parameter must not be written until it can be.
+
+## S2.7 first action — result (17 Oct, 11:25)
+
+**The write call is accepted: `HTTP 200`, `{"success": true}`, and the `VIEWER` account role did not
+block it at the endpoint level.**
+
+What was sent: `POST /WManage/web/maintain/remoteSet/write` with
+`{inverterSn, holdParam=HOLD_AC_CHARGE_SOC_LIMIT, valueText=100, clientType=WEB, remoteSetType=NORMAL}` -
+the parameter set to the value it already held, so the delivered configuration is unchanged. Run at
+11:25, outside the 02:00-05:00 charge window, so the parameter could not have affected behaviour even
+had it moved. A full 196-parameter snapshot was taken beforehand
+(`logs/luxpower_param_snapshot.json`, the revert source) and the whole 0-127 range was diffed afterwards:
+**nothing changed anywhere.**
+
+**What this does *not* prove, and the next test.** The response body is a bare `{"success": true}` - no
+task id, no message - and the value was unchanged by design, so acceptance is confirmed but *propagation*
+is not. The reference client's own docstring warns that a malformed write body is "rejected as a no-op"
+by the server, i.e. this API can report success and change nothing. A success response therefore cannot
+be trusted as evidence that a write reached the inverter.
+
+The decisive test is a change-and-revert: write a different value (e.g. `99`), confirm by read-back that
+it moved, then restore `100` and confirm again. Ideally aimed at one of the *unused* charge-window slots,
+which would prove propagation while touching nothing operational. **Not yet performed — it is a real
+value change and needs explicit approval, unlike the same-value probe.**
+
+Audit trail: every attempt appends a JSON line to `logs/luxpower_write_audit.log`, so the first write
+this system ever made is recorded with its before/after values and raw response.
