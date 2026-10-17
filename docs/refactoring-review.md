@@ -42,7 +42,8 @@ imports**.
 
 **What happened:** `git checkout -b <branch> main` rewrote the working tree to `main`'s content. Both
 optimizer cron jobs and the 08:00 trial-log job execute **files in `/opt/data/scripts`**, not a commit
-range. The result for ~20 minutes: `luxpower_common.py`, `luxpower_optimizer_trial_log.py` and
+range. The result for the several minutes until I re-read the file: `luxpower_common.py`,
+`luxpower_optimizer_trial_log.py` and
 `luxpower_trial_log.sh` were absent (the 08:00 harness would have failed outright), and
 `luxpower_optimizer.py` silently reverted to the pre-Stage-1 version — stale-forecast parser,
 `MIN_BUFFER_PERCENT = 15.0`, no plan artifact. Nothing alerted; only my own re-read caught it.
