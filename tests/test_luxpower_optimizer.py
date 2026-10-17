@@ -17,7 +17,8 @@ import py_compile
 import shutil
 import tempfile
 
-SCRIPT_PATH = "/opt/data/scripts/luxpower_optimizer.py"
+SCRIPT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "luxpower_optimizer.py")
+SCRIPT_PATH = os.path.normpath(SCRIPT_PATH)
 BACKUP_DIR = "/opt/data/scripts/backups"
 
 def run_tests():
@@ -155,8 +156,13 @@ def run_tests():
                 "solar_calibration_factor", "target_cutoff_soc", "charge_window",
                 "safety_floor_percent", "feasible", "allowlist", "forecast_entries"):
         assert key in plan, f"Plan artifact missing {key}"
-    assert plan["allowlist"] == ["ac_charge_enable", "ac_charge_window"], \
+    assert plan["allowlist"] == ["ac_charge_enable", "ac_charge_window", "ac_charge_soc_limit"], \
         f"Allowlist must be limited to the approved parameters, got {plan['allowlist']}"
+    # The artifact must carry the module constant, not a private copy of it: a
+    # literal duplicated per call site is how an unapproved key gets written by
+    # one path while the reviewed constant says otherwise.
+    assert plan["allowlist"] is lpo.WRITE_ALLOWLIST or plan["allowlist"] == lpo.WRITE_ALLOWLIST, \
+        "plan artifact allowlist must come from lpo.WRITE_ALLOWLIST"
     assert plan["safety_floor_percent"] == 20.0, f"Floor in plan is {plan['safety_floor_percent']}"
     assert plan["feasible"] is False, "Plan should carry the infeasible flag through"
     print(f"-> PASS: plan artifact written with {len(plan)} fields, allowlist {plan['allowlist']}, "

@@ -58,7 +58,8 @@
     "plan": {
       "allowlist": [
         "ac_charge_enable",
-        "ac_charge_window"
+        "ac_charge_window",
+        "ac_charge_soc_limit"
       ],
       "anchor_soc": 30.0,
       "anchor_source": "physical",
@@ -179,7 +180,8 @@
     "plan": {
       "allowlist": [
         "ac_charge_enable",
-        "ac_charge_window"
+        "ac_charge_window",
+        "ac_charge_soc_limit"
       ],
       "anchor_soc": 42.0,
       "anchor_source": "physical",
@@ -300,7 +302,8 @@
     "plan": {
       "allowlist": [
         "ac_charge_enable",
-        "ac_charge_window"
+        "ac_charge_window",
+        "ac_charge_soc_limit"
       ],
       "anchor_soc": 42.0,
       "anchor_source": "physical",
@@ -421,7 +424,8 @@
     "plan": {
       "allowlist": [
         "ac_charge_enable",
-        "ac_charge_window"
+        "ac_charge_window",
+        "ac_charge_soc_limit"
       ],
       "anchor_soc": 22.0,
       "anchor_source": "physical",
@@ -546,7 +550,8 @@
     "plan": {
       "allowlist": [
         "ac_charge_enable",
-        "ac_charge_window"
+        "ac_charge_window",
+        "ac_charge_soc_limit"
       ],
       "anchor_soc": 82.0,
       "anchor_source": "physical",
@@ -674,7 +679,8 @@
     "plan": {
       "allowlist": [
         "ac_charge_enable",
-        "ac_charge_window"
+        "ac_charge_window",
+        "ac_charge_soc_limit"
       ],
       "anchor_soc": 46.0,
       "anchor_source": "physical",
@@ -800,7 +806,8 @@
     "plan": {
       "allowlist": [
         "ac_charge_enable",
-        "ac_charge_window"
+        "ac_charge_window",
+        "ac_charge_soc_limit"
       ],
       "anchor_soc": 46.0,
       "anchor_source": "physical",

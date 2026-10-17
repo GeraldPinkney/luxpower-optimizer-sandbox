@@ -41,6 +41,17 @@ MAX_PLAUSIBLE_LOAD_W = 15000.0    # higher = sensor glitch, dropped not clamped
 # Hardware & System Constants
 BATTERY_CAPACITY_KWH = 10.0      # Usable battery capacity (kWh)
 MIN_BUFFER_PERCENT = 20.0         # Minimum safety reserve floor (%) - agreed for 17-23 Oct trial
+
+# The only settings a Stage 2 executor may ever write, in the order they were
+# approved. Nothing else may be added without explicit approval, and the write
+# client must refuse any key not in this list rather than trusting its caller.
+#   ac_charge_enable     -> FUNC_AC_CHARGE                     (approved 17 Oct)
+#   ac_charge_window     -> HOLD_AC_CHARGE_{START,END}_{HOUR,MINUTE} (approved 17 Oct)
+#   ac_charge_soc_limit  -> HOLD_AC_CHARGE_SOC_LIMIT           (approved 17 Oct)
+# ac_charge_soc_limit was added because the inverter's AC charge window is
+# ALREADY 02:00-05:00, so enable+window alone would change nothing - the SOC
+# limit is the only allowlisted lever that actually modulates the charge.
+WRITE_ALLOWLIST = ["ac_charge_enable", "ac_charge_window", "ac_charge_soc_limit"]
 ETA_CHARGE = 0.94                # Battery charge efficiency
 ETA_DISCHARGE = 0.92             # Battery discharge efficiency
 ETA_RTL = ETA_CHARGE * ETA_DISCHARGE # Round-trip efficiency (~86.5%)
@@ -560,7 +571,7 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True):
             "expected_soc_1530": virtual_soc_1530,
             "exportable_surplus_kwh": None, "export_window": None,
             "safety_floor_percent": MIN_BUFFER_PERCENT, "feasible": feasible,
-            "allowlist": ["ac_charge_enable", "ac_charge_window"],
+            "allowlist": WRITE_ALLOWLIST,
             "status": pass_status,
         }
 
@@ -641,7 +652,7 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True):
             "export_window": {"start": f"{lpc.PEAK_WINDOW[0]:02d}:00",
                               "end": f"{lpc.PEAK_WINDOW[1]:02d}:00"},
             "safety_floor_percent": MIN_BUFFER_PERCENT, "feasible": True,
-            "allowlist": ["ac_charge_enable", "ac_charge_window"],
+            "allowlist": WRITE_ALLOWLIST,
             "status": record["status"],
         }
 
