@@ -170,6 +170,21 @@ Modbus reg 21, whose bit 15 is grid export enable. On the cloud path there is no
 exactly what the framing requires), alongside inverter SN `2232005016`, plant `23681`, model
 `LXP 3.6K`, `allowExport2Grid: true`, `batParallelNum: 3`, firmware 32 / slave 36.
 
+**Candidate dongle LAN address: `192.168.178.59`.** Found by probing TCP/8000 (the dongle's documented
+local interface) across `192.168.178.0/24`: `.59` was the only host with the port open, and the hit
+survived a confirming 3-second re-probe.
+
+Method caveat, recorded because it affects how much weight to put on this: **LAN sweeps from the
+Hermes container produce false negatives.** The container sits behind Docker NAT and its ARP cache
+holds only the gateway, so first-contact resolution to a new host regularly outlasts a short probe
+timeout. A control host known to be reachable (the Home Assistant box at `.84`, which answers directly
+on every attempt) was missed by the same sweeps that found `.59`, at 0.4s, 0.6s, 0.7s and 2.0s
+timeouts alike. So a **positive** result is meaningful and a **negative** one is not: `.59` may not be
+the only port-8000 host. Confirming it needs either the Fritz!Box host list or a read-only handshake
+against the dongle using exact framing constants - deliberately not attempted here, because the
+action and device_function bytes distinguish a read from a **write**, and a wrong guess could be
+interpreted as a register write.
+
 **Account caveat:** the login response reports `role: VIEWER`. Writes may be refused on a viewer role
 regardless of the endpoints being correct. The read above worked; the write path must be proven with a
 single supervised no-op-equivalent write before any trial, and that is now the first thing S2.7 must do.
