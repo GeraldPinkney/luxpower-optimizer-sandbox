@@ -1,0 +1,868 @@
+{
+  "pass1_dry_run_calibrated": {
+    "csv_rows": [
+      {
+        "ac_charge_action": "ENABLED",
+        "anchor_soc": 30.0,
+        "anchor_source": "physical",
+        "arbitrage_viable": true,
+        "calibration_days": 4,
+        "estimated_savings_gbp": 0.42,
+        "execution_pass": "PASS_1_MORNING",
+        "export_target_watts": 0,
+        "exportable_surplus_kwh": 0.0,
+        "feasible": true,
+        "forecast_parser_version": 2,
+        "physical_soc": 30.0,
+        "solar_calibration_factor": 1.25,
+        "solar_forecast_today_kwh": 16.88,
+        "status": "DRY_RUN_SUCCESS",
+        "target_cutoff_soc": 59.0,
+        "timestamp": "<variable>",
+        "virtual_soc": 59.0
+      }
+    ],
+    "ha_publishes": [
+      {
+        "attrs": {
+          "device_class": "battery",
+          "friendly_name": "LuxPower Optimizer Target Cutoff SoC",
+          "physical_soc": 30.0,
+          "unit_of_measurement": "%",
+          "virtual_soc": 59.0
+        },
+        "entity": "sensor.luxpower_optimizer_target_soc",
+        "state": 59.0
+      },
+      {
+        "attrs": {
+          "ac_action": "ENABLED",
+          "export_watts": 0,
+          "friendly_name": "LuxPower Optimizer Status",
+          "is_dry_run": true,
+          "mode": "PASS_1_MORNING"
+        },
+        "entity": "sensor.luxpower_optimizer_status",
+        "state": "DRY_RUN_SUCCESS"
+      },
+      {
+        "attrs": {
+          "device_class": "monetary",
+          "friendly_name": "LuxPower Optimizer Estimated Savings",
+          "unit_of_measurement": "\u00a3"
+        },
+        "entity": "sensor.luxpower_optimizer_estimated_savings",
+        "state": 0.42
+      }
+    ],
+    "plan": {
+      "allowlist": [
+        "ac_charge_enable",
+        "ac_charge_window"
+      ],
+      "anchor_soc": 30.0,
+      "anchor_source": "physical",
+      "charge_window": {
+        "end": "05:00",
+        "start": "02:00"
+      },
+      "dry_run": true,
+      "expected_soc_1530": 100.0,
+      "export_window": null,
+      "exportable_surplus_kwh": null,
+      "feasible": true,
+      "forecast_entries": [
+        {
+          "entity": "sensor.solar_forecast",
+          "stamps": 24,
+          "status": "live"
+        }
+      ],
+      "generated_at": "<variable>",
+      "mode": "PASS_1_MORNING",
+      "operating_day": "<variable>",
+      "previous_virtual_end_of_day": 55.0,
+      "safety_floor_percent": 20.0,
+      "solar_calibration_days": 4,
+      "solar_calibration_factor": 1.25,
+      "solar_calibration_source": "trial_log",
+      "solar_forecast_kwh_calibrated": 16.88,
+      "solar_forecast_kwh_raw": 13.5,
+      "status": "DRY_RUN_SUCCESS",
+      "target_cutoff_soc": 59.0
+    },
+    "plan_count": 1,
+    "record": {
+      "ac_charge_action": "ENABLED",
+      "anchor_soc": 30.0,
+      "anchor_source": "physical",
+      "arbitrage_viable": true,
+      "calibration_days": 4,
+      "estimated_savings_gbp": 0.42,
+      "execution_pass": "PASS_1_MORNING",
+      "export_target_watts": 0,
+      "exportable_surplus_kwh": 0.0,
+      "feasible": true,
+      "forecast_parser_version": 2,
+      "physical_soc": 30.0,
+      "solar_calibration_factor": 1.25,
+      "solar_forecast_today_kwh": 16.88,
+      "status": "DRY_RUN_SUCCESS",
+      "target_cutoff_soc": 59.0,
+      "timestamp": "<variable>",
+      "virtual_soc": 59.0
+    },
+    "saved_state": {
+      "last_update": "<variable>",
+      "pass": "PASS_1_MORNING",
+      "target_cutoff_soc": 59.0,
+      "virtual_soc_1530": 100.0
+    },
+    "stderr_markers": []
+  },
+  "pass1_dry_run_typical": {
+    "csv_rows": [
+      {
+        "ac_charge_action": "ENABLED",
+        "anchor_soc": 42.0,
+        "anchor_source": "physical",
+        "arbitrage_viable": true,
+        "calibration_days": 0,
+        "estimated_savings_gbp": 0.24,
+        "execution_pass": "PASS_1_MORNING",
+        "export_target_watts": 0,
+        "exportable_surplus_kwh": 0.0,
+        "feasible": true,
+        "forecast_parser_version": 2,
+        "physical_soc": 42.0,
+        "solar_calibration_factor": 1.0,
+        "solar_forecast_today_kwh": 13.5,
+        "status": "DRY_RUN_SUCCESS",
+        "target_cutoff_soc": 59.0,
+        "timestamp": "<variable>",
+        "virtual_soc": 59.0
+      }
+    ],
+    "ha_publishes": [
+      {
+        "attrs": {
+          "device_class": "battery",
+          "friendly_name": "LuxPower Optimizer Target Cutoff SoC",
+          "physical_soc": 42.0,
+          "unit_of_measurement": "%",
+          "virtual_soc": 59.0
+        },
+        "entity": "sensor.luxpower_optimizer_target_soc",
+        "state": 59.0
+      },
+      {
+        "attrs": {
+          "ac_action": "ENABLED",
+          "export_watts": 0,
+          "friendly_name": "LuxPower Optimizer Status",
+          "is_dry_run": true,
+          "mode": "PASS_1_MORNING"
+        },
+        "entity": "sensor.luxpower_optimizer_status",
+        "state": "DRY_RUN_SUCCESS"
+      },
+      {
+        "attrs": {
+          "device_class": "monetary",
+          "friendly_name": "LuxPower Optimizer Estimated Savings",
+          "unit_of_measurement": "\u00a3"
+        },
+        "entity": "sensor.luxpower_optimizer_estimated_savings",
+        "state": 0.24
+      }
+    ],
+    "plan": {
+      "allowlist": [
+        "ac_charge_enable",
+        "ac_charge_window"
+      ],
+      "anchor_soc": 42.0,
+      "anchor_source": "physical",
+      "charge_window": {
+        "end": "05:00",
+        "start": "02:00"
+      },
+      "dry_run": true,
+      "expected_soc_1530": 100.0,
+      "export_window": null,
+      "exportable_surplus_kwh": null,
+      "feasible": true,
+      "forecast_entries": [
+        {
+          "entity": "sensor.solar_forecast",
+          "stamps": 24,
+          "status": "live"
+        }
+      ],
+      "generated_at": "<variable>",
+      "mode": "PASS_1_MORNING",
+      "operating_day": "<variable>",
+      "previous_virtual_end_of_day": 61.5,
+      "safety_floor_percent": 20.0,
+      "solar_calibration_days": 0,
+      "solar_calibration_factor": 1.0,
+      "solar_calibration_source": "insufficient_days",
+      "solar_forecast_kwh_calibrated": 13.5,
+      "solar_forecast_kwh_raw": 13.5,
+      "status": "DRY_RUN_SUCCESS",
+      "target_cutoff_soc": 59.0
+    },
+    "plan_count": 1,
+    "record": {
+      "ac_charge_action": "ENABLED",
+      "anchor_soc": 42.0,
+      "anchor_source": "physical",
+      "arbitrage_viable": true,
+      "calibration_days": 0,
+      "estimated_savings_gbp": 0.24,
+      "execution_pass": "PASS_1_MORNING",
+      "export_target_watts": 0,
+      "exportable_surplus_kwh": 0.0,
+      "feasible": true,
+      "forecast_parser_version": 2,
+      "physical_soc": 42.0,
+      "solar_calibration_factor": 1.0,
+      "solar_forecast_today_kwh": 13.5,
+      "status": "DRY_RUN_SUCCESS",
+      "target_cutoff_soc": 59.0,
+      "timestamp": "<variable>",
+      "virtual_soc": 59.0
+    },
+    "saved_state": {
+      "last_update": "<variable>",
+      "pass": "PASS_1_MORNING",
+      "target_cutoff_soc": 59.0,
+      "virtual_soc_1530": 100.0
+    },
+    "stderr_markers": []
+  },
+  "pass1_execute_typical": {
+    "csv_rows": [
+      {
+        "ac_charge_action": "ENABLED",
+        "anchor_soc": 42.0,
+        "anchor_source": "physical",
+        "arbitrage_viable": true,
+        "calibration_days": 0,
+        "estimated_savings_gbp": 0.24,
+        "execution_pass": "PASS_1_MORNING",
+        "export_target_watts": 0,
+        "exportable_surplus_kwh": 0.0,
+        "feasible": true,
+        "forecast_parser_version": 2,
+        "physical_soc": 42.0,
+        "solar_calibration_factor": 1.0,
+        "solar_forecast_today_kwh": 13.5,
+        "status": "EXECUTED_SUCCESS",
+        "target_cutoff_soc": 59.0,
+        "timestamp": "<variable>",
+        "virtual_soc": 42.0
+      }
+    ],
+    "ha_publishes": [
+      {
+        "attrs": {
+          "device_class": "battery",
+          "friendly_name": "LuxPower Optimizer Target Cutoff SoC",
+          "physical_soc": 42.0,
+          "unit_of_measurement": "%",
+          "virtual_soc": 42.0
+        },
+        "entity": "sensor.luxpower_optimizer_target_soc",
+        "state": 59.0
+      },
+      {
+        "attrs": {
+          "ac_action": "ENABLED",
+          "export_watts": 0,
+          "friendly_name": "LuxPower Optimizer Status",
+          "is_dry_run": false,
+          "mode": "PASS_1_MORNING"
+        },
+        "entity": "sensor.luxpower_optimizer_status",
+        "state": "EXECUTED_SUCCESS"
+      },
+      {
+        "attrs": {
+          "device_class": "monetary",
+          "friendly_name": "LuxPower Optimizer Estimated Savings",
+          "unit_of_measurement": "\u00a3"
+        },
+        "entity": "sensor.luxpower_optimizer_estimated_savings",
+        "state": 0.24
+      }
+    ],
+    "plan": {
+      "allowlist": [
+        "ac_charge_enable",
+        "ac_charge_window"
+      ],
+      "anchor_soc": 42.0,
+      "anchor_source": "physical",
+      "charge_window": {
+        "end": "05:00",
+        "start": "02:00"
+      },
+      "dry_run": false,
+      "expected_soc_1530": 100.0,
+      "export_window": null,
+      "exportable_surplus_kwh": null,
+      "feasible": true,
+      "forecast_entries": [
+        {
+          "entity": "sensor.solar_forecast",
+          "stamps": 24,
+          "status": "live"
+        }
+      ],
+      "generated_at": "<variable>",
+      "mode": "PASS_1_MORNING",
+      "operating_day": "<variable>",
+      "previous_virtual_end_of_day": 61.5,
+      "safety_floor_percent": 20.0,
+      "solar_calibration_days": 0,
+      "solar_calibration_factor": 1.0,
+      "solar_calibration_source": "insufficient_days",
+      "solar_forecast_kwh_calibrated": 13.5,
+      "solar_forecast_kwh_raw": 13.5,
+      "status": "EXECUTED_SUCCESS",
+      "target_cutoff_soc": 59.0
+    },
+    "plan_count": 1,
+    "record": {
+      "ac_charge_action": "ENABLED",
+      "anchor_soc": 42.0,
+      "anchor_source": "physical",
+      "arbitrage_viable": true,
+      "calibration_days": 0,
+      "estimated_savings_gbp": 0.24,
+      "execution_pass": "PASS_1_MORNING",
+      "export_target_watts": 0,
+      "exportable_surplus_kwh": 0.0,
+      "feasible": true,
+      "forecast_parser_version": 2,
+      "physical_soc": 42.0,
+      "solar_calibration_factor": 1.0,
+      "solar_forecast_today_kwh": 13.5,
+      "status": "EXECUTED_SUCCESS",
+      "target_cutoff_soc": 59.0,
+      "timestamp": "<variable>",
+      "virtual_soc": 42.0
+    },
+    "saved_state": {
+      "last_update": "<variable>",
+      "pass": "PASS_1_MORNING",
+      "target_cutoff_soc": 59.0,
+      "virtual_soc_1530": 100.0
+    },
+    "stderr_markers": []
+  },
+  "pass1_infeasible_low_solar": {
+    "csv_rows": [
+      {
+        "ac_charge_action": "ENABLED",
+        "anchor_soc": 22.0,
+        "anchor_source": "physical",
+        "arbitrage_viable": true,
+        "calibration_days": 0,
+        "estimated_savings_gbp": 1.19,
+        "execution_pass": "PASS_1_MORNING",
+        "export_target_watts": 0,
+        "exportable_surplus_kwh": 0.0,
+        "feasible": false,
+        "forecast_parser_version": 2,
+        "physical_soc": 22.0,
+        "solar_calibration_factor": 1.0,
+        "solar_forecast_today_kwh": 0.5,
+        "status": "INFEASIBLE_FORECAST_DRY_RUN",
+        "target_cutoff_soc": 100.0,
+        "timestamp": "<variable>",
+        "virtual_soc": 100.0
+      }
+    ],
+    "ha_publishes": [
+      {
+        "attrs": {
+          "device_class": "battery",
+          "friendly_name": "LuxPower Optimizer Target Cutoff SoC",
+          "physical_soc": 22.0,
+          "unit_of_measurement": "%",
+          "virtual_soc": 100.0
+        },
+        "entity": "sensor.luxpower_optimizer_target_soc",
+        "state": 100.0
+      },
+      {
+        "attrs": {
+          "ac_action": "ENABLED",
+          "export_watts": 0,
+          "friendly_name": "LuxPower Optimizer Status",
+          "is_dry_run": true,
+          "mode": "PASS_1_MORNING"
+        },
+        "entity": "sensor.luxpower_optimizer_status",
+        "state": "INFEASIBLE_FORECAST_DRY_RUN"
+      },
+      {
+        "attrs": {
+          "device_class": "monetary",
+          "friendly_name": "LuxPower Optimizer Estimated Savings",
+          "unit_of_measurement": "\u00a3"
+        },
+        "entity": "sensor.luxpower_optimizer_estimated_savings",
+        "state": 1.19
+      }
+    ],
+    "plan": {
+      "allowlist": [
+        "ac_charge_enable",
+        "ac_charge_window"
+      ],
+      "anchor_soc": 22.0,
+      "anchor_source": "physical",
+      "charge_window": {
+        "end": "05:00",
+        "start": "02:00"
+      },
+      "dry_run": true,
+      "expected_soc_1530": 20.0,
+      "export_window": null,
+      "exportable_surplus_kwh": null,
+      "feasible": false,
+      "forecast_entries": [
+        {
+          "entity": "sensor.solar_forecast",
+          "stamps": 24,
+          "status": "live"
+        }
+      ],
+      "generated_at": "<variable>",
+      "mode": "PASS_1_MORNING",
+      "operating_day": "<variable>",
+      "previous_virtual_end_of_day": 24.0,
+      "safety_floor_percent": 20.0,
+      "solar_calibration_days": 0,
+      "solar_calibration_factor": 1.0,
+      "solar_calibration_source": "insufficient_days",
+      "solar_forecast_kwh_calibrated": 0.5,
+      "solar_forecast_kwh_raw": 0.5,
+      "status": "INFEASIBLE_FORECAST_DRY_RUN",
+      "target_cutoff_soc": 100.0
+    },
+    "plan_count": 1,
+    "record": {
+      "ac_charge_action": "ENABLED",
+      "anchor_soc": 22.0,
+      "anchor_source": "physical",
+      "arbitrage_viable": true,
+      "calibration_days": 0,
+      "estimated_savings_gbp": 1.19,
+      "execution_pass": "PASS_1_MORNING",
+      "export_target_watts": 0,
+      "exportable_surplus_kwh": 0.0,
+      "feasible": false,
+      "forecast_parser_version": 2,
+      "physical_soc": 22.0,
+      "solar_calibration_factor": 1.0,
+      "solar_forecast_today_kwh": 0.5,
+      "status": "INFEASIBLE_FORECAST_DRY_RUN",
+      "target_cutoff_soc": 100.0,
+      "timestamp": "<variable>",
+      "virtual_soc": 100.0
+    },
+    "saved_state": {
+      "last_update": "<variable>",
+      "pass": "PASS_1_MORNING",
+      "target_cutoff_soc": 100.0,
+      "virtual_soc_1530": 20.0
+    },
+    "stderr_markers": [
+      "INFEASIBLE FORECAST"
+    ]
+  },
+  "pass2_dry_run_calibration_event": {
+    "csv_rows": [
+      {
+        "ac_charge_action": "DISABLED",
+        "anchor_soc": 82.0,
+        "anchor_source": "physical",
+        "arbitrage_viable": true,
+        "calibration_days": 0,
+        "calibration_event": true,
+        "estimated_savings_gbp": 0.0,
+        "execution_pass": "PASS_2_EVENING",
+        "export_target_watts": 0,
+        "exportable_surplus_kwh": 0.0,
+        "feasible": true,
+        "forecast_parser_version": 2,
+        "physical_soc": 82.0,
+        "soc_drift_percent": 44.0,
+        "solar_calibration_factor": 1.0,
+        "solar_forecast_today_kwh": 13.5,
+        "status": "CALIBRATED_DRY_RUN_SUCCESS",
+        "target_cutoff_soc": 82.0,
+        "timestamp": "<variable>",
+        "virtual_soc": 82.0
+      }
+    ],
+    "ha_publishes": [
+      {
+        "attrs": {
+          "device_class": "battery",
+          "friendly_name": "LuxPower Optimizer Target Cutoff SoC",
+          "physical_soc": 82.0,
+          "unit_of_measurement": "%",
+          "virtual_soc": 82.0
+        },
+        "entity": "sensor.luxpower_optimizer_target_soc",
+        "state": 82.0
+      },
+      {
+        "attrs": {
+          "ac_action": "DISABLED",
+          "export_watts": 0,
+          "friendly_name": "LuxPower Optimizer Status",
+          "is_dry_run": true,
+          "mode": "PASS_2_EVENING"
+        },
+        "entity": "sensor.luxpower_optimizer_status",
+        "state": "CALIBRATED_DRY_RUN_SUCCESS"
+      },
+      {
+        "attrs": {
+          "device_class": "monetary",
+          "friendly_name": "LuxPower Optimizer Estimated Savings",
+          "unit_of_measurement": "\u00a3"
+        },
+        "entity": "sensor.luxpower_optimizer_estimated_savings",
+        "state": 0.0
+      }
+    ],
+    "plan": {
+      "allowlist": [
+        "ac_charge_enable",
+        "ac_charge_window"
+      ],
+      "anchor_soc": 82.0,
+      "anchor_source": "physical",
+      "charge_window": null,
+      "dry_run": true,
+      "expected_soc_1530": 38.0,
+      "export_window": {
+        "end": "19:00",
+        "start": "16:00"
+      },
+      "exportable_surplus_kwh": 0.0,
+      "feasible": true,
+      "forecast_entries": [
+        {
+          "entity": "sensor.solar_forecast",
+          "stamps": 24,
+          "status": "live"
+        }
+      ],
+      "generated_at": "<variable>",
+      "mode": "PASS_2_EVENING",
+      "observed_soc_1530": 82.0,
+      "operating_day": "<variable>",
+      "safety_floor_percent": 20.0,
+      "solar_calibration_days": 0,
+      "solar_calibration_factor": 1.0,
+      "solar_calibration_source": "insufficient_days",
+      "solar_forecast_kwh_calibrated": 13.5,
+      "solar_forecast_kwh_raw": 13.5,
+      "status": "CALIBRATED_DRY_RUN_SUCCESS",
+      "target_cutoff_soc": 82.0
+    },
+    "plan_count": 1,
+    "record": {
+      "ac_charge_action": "DISABLED",
+      "anchor_soc": 82.0,
+      "anchor_source": "physical",
+      "arbitrage_viable": true,
+      "calibration_days": 0,
+      "calibration_event": true,
+      "estimated_savings_gbp": 0.0,
+      "execution_pass": "PASS_2_EVENING",
+      "export_target_watts": 0,
+      "exportable_surplus_kwh": 0.0,
+      "feasible": true,
+      "forecast_parser_version": 2,
+      "physical_soc": 82.0,
+      "soc_drift_percent": 44.0,
+      "solar_calibration_factor": 1.0,
+      "solar_forecast_today_kwh": 13.5,
+      "status": "CALIBRATED_DRY_RUN_SUCCESS",
+      "target_cutoff_soc": 82.0,
+      "timestamp": "<variable>",
+      "virtual_soc": 82.0
+    },
+    "saved_state": {
+      "last_calibration_drift_percent": 44.0,
+      "last_calibration_event": true,
+      "last_update": "<variable>",
+      "pass": "PASS_2_EVENING",
+      "virtual_soc_end_of_day": 20.0
+    },
+    "stderr_markers": [
+      "CALIBRATION LOOP TRIGGERED"
+    ]
+  },
+  "pass2_dry_run_no_drift": {
+    "csv_rows": [
+      {
+        "ac_charge_action": "DISABLED",
+        "anchor_soc": 46.0,
+        "anchor_source": "physical",
+        "arbitrage_viable": true,
+        "calibration_days": 0,
+        "calibration_event": false,
+        "estimated_savings_gbp": 0.0,
+        "execution_pass": "PASS_2_EVENING",
+        "export_target_watts": 0,
+        "exportable_surplus_kwh": 0.0,
+        "feasible": true,
+        "forecast_parser_version": 2,
+        "physical_soc": 46.0,
+        "soc_drift_percent": 2.0,
+        "solar_calibration_factor": 1.0,
+        "solar_forecast_today_kwh": 13.5,
+        "status": "DRY_RUN_SUCCESS",
+        "target_cutoff_soc": 44.0,
+        "timestamp": "<variable>",
+        "virtual_soc": 44.0
+      }
+    ],
+    "ha_publishes": [
+      {
+        "attrs": {
+          "device_class": "battery",
+          "friendly_name": "LuxPower Optimizer Target Cutoff SoC",
+          "physical_soc": 46.0,
+          "unit_of_measurement": "%",
+          "virtual_soc": 44.0
+        },
+        "entity": "sensor.luxpower_optimizer_target_soc",
+        "state": 44.0
+      },
+      {
+        "attrs": {
+          "ac_action": "DISABLED",
+          "export_watts": 0,
+          "friendly_name": "LuxPower Optimizer Status",
+          "is_dry_run": true,
+          "mode": "PASS_2_EVENING"
+        },
+        "entity": "sensor.luxpower_optimizer_status",
+        "state": "DRY_RUN_SUCCESS"
+      },
+      {
+        "attrs": {
+          "device_class": "monetary",
+          "friendly_name": "LuxPower Optimizer Estimated Savings",
+          "unit_of_measurement": "\u00a3"
+        },
+        "entity": "sensor.luxpower_optimizer_estimated_savings",
+        "state": 0.0
+      }
+    ],
+    "plan": {
+      "allowlist": [
+        "ac_charge_enable",
+        "ac_charge_window"
+      ],
+      "anchor_soc": 46.0,
+      "anchor_source": "physical",
+      "charge_window": null,
+      "dry_run": true,
+      "expected_soc_1530": 44.0,
+      "export_window": {
+        "end": "19:00",
+        "start": "16:00"
+      },
+      "exportable_surplus_kwh": 0.0,
+      "feasible": true,
+      "forecast_entries": [
+        {
+          "entity": "sensor.solar_forecast",
+          "stamps": 24,
+          "status": "live"
+        }
+      ],
+      "generated_at": "<variable>",
+      "mode": "PASS_2_EVENING",
+      "observed_soc_1530": 46.0,
+      "operating_day": "<variable>",
+      "safety_floor_percent": 20.0,
+      "solar_calibration_days": 0,
+      "solar_calibration_factor": 1.0,
+      "solar_calibration_source": "insufficient_days",
+      "solar_forecast_kwh_calibrated": 13.5,
+      "solar_forecast_kwh_raw": 13.5,
+      "status": "DRY_RUN_SUCCESS",
+      "target_cutoff_soc": 44.0
+    },
+    "plan_count": 1,
+    "record": {
+      "ac_charge_action": "DISABLED",
+      "anchor_soc": 46.0,
+      "anchor_source": "physical",
+      "arbitrage_viable": true,
+      "calibration_days": 0,
+      "calibration_event": false,
+      "estimated_savings_gbp": 0.0,
+      "execution_pass": "PASS_2_EVENING",
+      "export_target_watts": 0,
+      "exportable_surplus_kwh": 0.0,
+      "feasible": true,
+      "forecast_parser_version": 2,
+      "physical_soc": 46.0,
+      "soc_drift_percent": 2.0,
+      "solar_calibration_factor": 1.0,
+      "solar_forecast_today_kwh": 13.5,
+      "status": "DRY_RUN_SUCCESS",
+      "target_cutoff_soc": 44.0,
+      "timestamp": "<variable>",
+      "virtual_soc": 44.0
+    },
+    "saved_state": {
+      "last_calibration_drift_percent": 2.0,
+      "last_calibration_event": false,
+      "last_update": "<variable>",
+      "pass": "PASS_2_EVENING",
+      "virtual_soc_end_of_day": 20.0
+    },
+    "stderr_markers": []
+  },
+  "pass2_execute": {
+    "csv_rows": [
+      {
+        "ac_charge_action": "DISABLED",
+        "anchor_soc": 46.0,
+        "anchor_source": "physical",
+        "arbitrage_viable": true,
+        "calibration_days": 0,
+        "calibration_event": false,
+        "estimated_savings_gbp": 0.0,
+        "execution_pass": "PASS_2_EVENING",
+        "export_target_watts": 0,
+        "exportable_surplus_kwh": 0.0,
+        "feasible": true,
+        "forecast_parser_version": 2,
+        "physical_soc": 46.0,
+        "soc_drift_percent": 2.0,
+        "solar_calibration_factor": 1.0,
+        "solar_forecast_today_kwh": 13.5,
+        "status": "EXECUTED_SUCCESS",
+        "target_cutoff_soc": 46.0,
+        "timestamp": "<variable>",
+        "virtual_soc": 46.0
+      }
+    ],
+    "ha_publishes": [
+      {
+        "attrs": {
+          "device_class": "battery",
+          "friendly_name": "LuxPower Optimizer Target Cutoff SoC",
+          "physical_soc": 46.0,
+          "unit_of_measurement": "%",
+          "virtual_soc": 46.0
+        },
+        "entity": "sensor.luxpower_optimizer_target_soc",
+        "state": 46.0
+      },
+      {
+        "attrs": {
+          "ac_action": "DISABLED",
+          "export_watts": 0,
+          "friendly_name": "LuxPower Optimizer Status",
+          "is_dry_run": false,
+          "mode": "PASS_2_EVENING"
+        },
+        "entity": "sensor.luxpower_optimizer_status",
+        "state": "EXECUTED_SUCCESS"
+      },
+      {
+        "attrs": {
+          "device_class": "monetary",
+          "friendly_name": "LuxPower Optimizer Estimated Savings",
+          "unit_of_measurement": "\u00a3"
+        },
+        "entity": "sensor.luxpower_optimizer_estimated_savings",
+        "state": 0.0
+      }
+    ],
+    "plan": {
+      "allowlist": [
+        "ac_charge_enable",
+        "ac_charge_window"
+      ],
+      "anchor_soc": 46.0,
+      "anchor_source": "physical",
+      "charge_window": null,
+      "dry_run": false,
+      "expected_soc_1530": 44.0,
+      "export_window": {
+        "end": "19:00",
+        "start": "16:00"
+      },
+      "exportable_surplus_kwh": 0.0,
+      "feasible": true,
+      "forecast_entries": [
+        {
+          "entity": "sensor.solar_forecast",
+          "stamps": 24,
+          "status": "live"
+        }
+      ],
+      "generated_at": "<variable>",
+      "mode": "PASS_2_EVENING",
+      "observed_soc_1530": 46.0,
+      "operating_day": "<variable>",
+      "safety_floor_percent": 20.0,
+      "solar_calibration_days": 0,
+      "solar_calibration_factor": 1.0,
+      "solar_calibration_source": "insufficient_days",
+      "solar_forecast_kwh_calibrated": 13.5,
+      "solar_forecast_kwh_raw": 13.5,
+      "status": "EXECUTED_SUCCESS",
+      "target_cutoff_soc": 46.0
+    },
+    "plan_count": 1,
+    "record": {
+      "ac_charge_action": "DISABLED",
+      "anchor_soc": 46.0,
+      "anchor_source": "physical",
+      "arbitrage_viable": true,
+      "calibration_days": 0,
+      "calibration_event": false,
+      "estimated_savings_gbp": 0.0,
+      "execution_pass": "PASS_2_EVENING",
+      "export_target_watts": 0,
+      "exportable_surplus_kwh": 0.0,
+      "feasible": true,
+      "forecast_parser_version": 2,
+      "physical_soc": 46.0,
+      "soc_drift_percent": 2.0,
+      "solar_calibration_factor": 1.0,
+      "solar_forecast_today_kwh": 13.5,
+      "status": "EXECUTED_SUCCESS",
+      "target_cutoff_soc": 46.0,
+      "timestamp": "<variable>",
+      "virtual_soc": 46.0
+    },
+    "saved_state": {
+      "last_calibration_drift_percent": 2.0,
+      "last_calibration_event": false,
+      "last_update": "<variable>",
+      "pass": "PASS_2_EVENING",
+      "virtual_soc_end_of_day": 20.0
+    },
+    "stderr_markers": []
+  }
+}
