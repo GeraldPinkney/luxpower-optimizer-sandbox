@@ -20,32 +20,35 @@ HA_ENV_FILE = "/opt/data/.homeassistant.env"
 HTML_OUTPUT_FILE = "/opt/data/scripts/logs/luxpower_dashboard.html"
 
 def load_ha_env():
-    env = {"HA_URL": "http://192.168.178.84", "HA_TOKEN": ""}
-    if os.path.exists(HA_ENV_FILE):
-        with open(HA_ENV_FILE) as f:
-            for line in f:
-                line = line.strip()
-                if line and not line.startswith("#") and "=" in line:
-                    k, v = line.split("=", 1)
-                    env[k.strip()] = v.strip()
-    return env
+    """HA_URL/HA_TOKEN from the env file, defaulting the URL as before."""
+    env = lpc.load_ha_env(HA_ENV_FILE)
+    return {"HA_URL": env.get("HA_URL") or "http://192.168.178.84",
+            "HA_TOKEN": env.get("HA_TOKEN", "")}
 
-sys.path.insert(0, "/opt/data/scripts")
-from luxpower_optimizer import get_hourly_solar_forecast, get_historical_load_profile
+
+# Import from THIS checkout, not /opt/data/scripts: run from a git worktree, the
+# hardcoded path silently pulled the live tree's functions instead of the branch's.
+REPO_ROOT = os.path.dirname(os.path.abspath(__file__))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+import luxpower_common as lpc  # noqa: E402
+from luxpower_optimizer import get_hourly_solar_forecast, get_historical_load_profile  # noqa: E402
 
 def fetch_data():
+    """Collect forecast, actual, load and SoC series from HA for the dashboard.
+    """
     env = load_ha_env()
     base_url = env["HA_URL"].rstrip("/")
     token = env["HA_TOKEN"]
-    
+
     now = datetime.datetime.now(datetime.timezone.utc)
     today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     iso_start = today_start.strftime("%Y-%m-%dT%H:%M:%S+00:00")
-    
+
     # 1. Forecasts
     solar_forecast = asyncio.run(get_hourly_solar_forecast(env))
     load_forecast = get_historical_load_profile(env, days=7)
-    
+
     # 2. Actual Solar History
     url_solar = f"{base_url}/api/history/period/{iso_start}?filter_entity_id=sensor.luxpower_solar_power"
     req_solar = urllib.request.Request(url_solar, headers={"Authorization": "Bearer " + token})
@@ -63,9 +66,9 @@ def fetch_data():
                         except (ValueError, TypeError): pass
     except Exception as e:
         print(f"Warning: Failed to fetch actual solar history ({e})", file=sys.stderr)
-        
+
     actual_solar = {h: round(sum(actual_solar_hourly[h])/len(actual_solar_hourly[h])/1000.0, 3) if actual_solar_hourly[h] else 0.0 for h in range(24)}
-    
+
     # 3. Actual Usage History
     url_usage = f"{base_url}/api/history/period/{iso_start}?filter_entity_id=sensor.luxpower_home_consumption"
     req_usage = urllib.request.Request(url_usage, headers={"Authorization": "Bearer " + token})
@@ -83,9 +86,9 @@ def fetch_data():
                         except (ValueError, TypeError): pass
     except Exception as e:
         print(f"Warning: Failed to fetch actual usage history ({e})", file=sys.stderr)
-        
+
     actual_usage = {h: round(sum(actual_usage_hourly[h])/len(actual_usage_hourly[h])/1000.0, 3) if actual_usage_hourly[h] else 0.0 for h in range(24)}
-    
+
     # 4. Actual Battery SoC History
     url_soc = f"{base_url}/api/history/period/{iso_start}?filter_entity_id=sensor.luxpower_battery_soc"
     req_soc = urllib.request.Request(url_soc, headers={"Authorization": "Bearer " + token})
@@ -103,7 +106,7 @@ def fetch_data():
                         except (ValueError, TypeError): pass
     except Exception as e:
         print(f"Warning: Failed to fetch battery SoC history ({e})", file=sys.stderr)
-        
+
     actual_soc = {h: round(sum(actual_soc_hourly[h])/len(actual_soc_hourly[h]), 1) if actual_soc_hourly[h] else None for h in range(24)}
 
     # Virtual SoC Digital Twin State
@@ -121,7 +124,7 @@ def fetch_data():
                     elif h < 16: virtual_soc[h] = v_1530
                     else: virtual_soc[h] = v_end
         except Exception: pass
-    
+
     return {
         "solar_forecast": solar_forecast,
         "actual_solar": actual_solar,
@@ -133,11 +136,13 @@ def fetch_data():
     }
 
 def print_cli_ascii_charts(data):
+    """Print the compact terminal charts.
+    """
     sf, sa = data["solar_forecast"], data["actual_solar"]
     lf, la = data["load_forecast"], data["actual_usage"]
     soc, vsoc = data["actual_soc"], data["virtual_soc"]
     curr_h = data["current_hour"]
-    
+
     print("\n" + "="*80)
     print(" ☀️  SOLAR YIELD: FORECAST vs. ACTUAL GENERATION (kWh)")
     print("="*80)
@@ -148,7 +153,7 @@ def print_cli_ascii_charts(data):
         f_bar, a_bar = "▒" * int(f_kwh * 8), "█" * int(a_kwh * 8)
         mark = " ◄ CURRENT" if h == curr_h else ""
         print(f"{h:02d}:00 | {f_kwh:5.2f} kWh {f_bar:<16} | {a_kwh:5.2f} kWh {a_bar:<16}{mark}")
-        
+
     print("\n" + "="*80)
     print(" 🏠  HOUSEHOLD CONSUMPTION: FORECAST (7D Rolling) vs. ACTUAL (kWh)")
     print("="*80)
@@ -176,18 +181,20 @@ def print_cli_ascii_charts(data):
         print(f"{h:02d}:00 | {p_str} {p_bar:<20} | {v_str} {v_bar:<20}{mark}")
 
 def generate_html_dashboard(data):
+    """Render the standalone HTML dashboard (template with embedded CSS/JS).
+    """
     os.makedirs(os.path.dirname(HTML_OUTPUT_FILE), exist_ok=True)
     sf, sa = data["solar_forecast"], data["actual_solar"]
     lf, la = data["load_forecast"], data["actual_usage"]
     soc, vsoc = data["actual_soc"], data["virtual_soc"]
-    
+
     tot_f_solar = sum(sf.get(h, 0.0) for h in range(24))
     tot_a_solar = sum(sa.get(h, 0.0) for h in range(24))
     tot_f_usage = sum(lf.get(h, 0.0) for h in range(24))
     tot_a_usage = sum(la.get(h, 0.0) for h in range(24))
     curr_soc = [v for v in soc.values() if v is not None]
     latest_soc = curr_soc[-1] if curr_soc else 50.0
-    
+
     html_content = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -323,7 +330,7 @@ def generate_html_dashboard(data):
         html_content += f'            <rect x="{x}" y="{180 - f_h}" width="18" height="{f_h}" class="bar-forecast"><title>Hour {h:02d}:00 Forecast: {sf.get(h, 0.0):.2f} kWh</title></rect>\n'
         html_content += f'            <rect x="{x+20}" y="{180 - a_h}" width="18" height="{a_h}" class="bar-actual"><title>Hour {h:02d}:00 Actual: {sa.get(h, 0.0):.2f} kWh</title></rect>\n'
         html_content += f'            <text x="{x+10}" y="200" text-anchor="middle">{h:02d}:00</text>\n'
-        
+
         s_val = soc.get(h)
         if s_val is not None:
             s_y = 180 - (s_val / 100.0) * 160
@@ -360,7 +367,7 @@ def generate_html_dashboard(data):
         html_content += f'            <rect x="{x}" y="{180 - f_h}" width="14" height="{f_h}" class="bar-usage-forecast"><title>Hour {h:02d}:00 Forecast: {lf.get(h, 0.0):.2f} kWh</title></rect>\n'
         html_content += f'            <rect x="{x+16}" y="{180 - a_h}" width="14" height="{a_h}" class="bar-usage-actual"><title>Hour {h:02d}:00 Actual: {la.get(h, 0.0):.2f} kWh</title></rect>\n'
         html_content += f'            <text x="{x+12}" y="200" text-anchor="middle">{h:02d}</text>\n'
-        
+
         s_val = soc.get(h)
         if s_val is not None:
             s_y = 180 - (s_val / 100.0) * 160
@@ -391,7 +398,7 @@ def generate_html_dashboard(data):
                 if "=" in line and not line.startswith("#"):
                     k, v = line.split("=", 1)
                     dav_env[k.strip()] = v.strip().strip("\"'\t ")
-                    
+
     user, pw, base = dav_env.get("NEXTCLOUD_USER"), dav_env.get("NEXTCLOUD_APP_PASSWORD"), dav_env.get("NEXTCLOUD_WEBDAV_URL")
     if user and pw and base:
         remote_url = base.rstrip("/") + "/Documents/hermes_dir/luxpower_dashboard.html"

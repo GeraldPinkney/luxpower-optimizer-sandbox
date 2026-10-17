@@ -5,7 +5,7 @@ Automates morning off-peak battery grid charging and evening peak grid export ba
 1. Hourly solar yield forecasts from Forecast.Solar.
 2. Self-learning historical household load profiling from Home Assistant history.
 3. Inverter round-trip losses (eta_RTL) and economic arbitrage profit gates.
-4. Real-time physical battery SoC drift calibration loop (> 5.0% threshold).
+4. Real-time physical battery SoC drift calibration loop (DRIFT_THRESHOLD_PCT).
 5. Automated timestamped backup generation and safety rollback guards.
 6. CSV execution history persistence and live Home Assistant sensor updates.
 """
@@ -47,6 +47,23 @@ ETA_RTL = ETA_CHARGE * ETA_DISCHARGE # Round-trip efficiency (~86.5%)
 
 INVERTER_MAX_POWER_W = 3000.0    # Max inverter charge/discharge power (W)
 
+# Policy thresholds and simulation windows. These were inline literals; naming
+# them keeps the trial's safety margins reviewable in one place. DRIFT_THRESHOLD_PCT
+# is the same threshold the Stage 1 exit gate uses - one number, one name.
+DRIFT_THRESHOLD_PCT = 5.0        # SoC drift (%) that triggers the calibration loop
+CHARGE_SEARCH_STEP_KWH = 0.1     # grid-charge search granularity
+DEFAULT_HOURLY_LOAD_KWH = 0.5    # used when history has no sample for that hour
+SIM_DAY_START_HOUR = 2           # trajectory simulation window start (02:00)
+SIM_DAY_END_HOUR = 22            # exclusive
+SIM_MORNING_END_HOUR = 16        # exclusive: morning plan -> 15:30 checkpoint
+EXPORT_SPREAD_HOURS = 3.0        # hours an exportable surplus is assumed to spread over
+MIN_EXPORTABLE_KWH = 0.5         # below this, exporting is not worth attempting
+
+# Where the morning plan starts from. Recorded in the plan artifact because Stage 2
+# and the trial scoring read it to know whether an expectation was anchored on the
+# observed physical SoC or on the simulated twin state.
+ANCHOR_SOURCE_PHYSICAL = "physical"
+
 # Octopus Flux Price Schedule (p/kWh from price-change-summary.pdf)
 OCTOPUS_FLUX_SCHEDULE = {
     "PRE_OCT_19_2026": {
@@ -82,7 +99,8 @@ def get_live_tariffs():
 
     import_offpeak = float(env_import) if env_import is not None else schedule["import_offpeak_p"]
     export_peak = float(env_export) if env_export is not None else schedule["export_peak_p"]
-    import_peak = float(env_peak_import) if env_peak_import is not None else schedule["import_peak_p"]
+    import_peak = (float(env_peak_import) if env_peak_import is not None
+                   else schedule["import_peak_p"])
 
     return {
         "import_offpeak_p": import_offpeak,
@@ -110,12 +128,13 @@ def create_timestamped_backup():
         script_path = os.path.abspath(__file__)
         backup_filename = f"luxpower_optimizer.py.bak.{timestamp}"
         backup_path = os.path.join(BACKUP_DIR, backup_filename)
-        
+
         with open(script_path, "rb") as src, open(backup_path, "wb") as dst:
             content = src.read()
             dst.write(content)
-            
-        if os.path.exists(backup_path) and os.path.getsize(backup_path) == os.path.getsize(script_path):
+
+        if (os.path.exists(backup_path)
+                and os.path.getsize(backup_path) == os.path.getsize(script_path)):
             return backup_path
         else:
             raise IOError("Backup file size mismatch or missing after copy")
@@ -125,6 +144,8 @@ def create_timestamped_backup():
 
 
 def load_virtual_state():
+    """The digital twin's persisted state, or {} on a first run.
+    """
     if os.path.exists(VIRTUAL_STATE_FILE):
         try:
             with open(VIRTUAL_STATE_FILE) as f:
@@ -134,6 +155,8 @@ def load_virtual_state():
     return {}
 
 def save_virtual_state(state):
+    """Persist the digital twin's state for the next pass to read.
+    """
     try:
         os.makedirs(os.path.dirname(VIRTUAL_STATE_FILE), exist_ok=True)
         with open(VIRTUAL_STATE_FILE, "w") as f:
@@ -144,82 +167,11 @@ def save_virtual_state(state):
 def load_ha_env():
     return lpc.load_ha_env(HA_ENV_FILE)
 
-def publish_mqtt_sensor(ha_env, object_id, state_val, config_attrs):
-    base_url = ha_env['HA_URL'].rstrip('/')
-    token = ha_env['HA_TOKEN']
-    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+# One implementation, in luxpower_common: these were near-verbatim copies in
+# three modules. Call shape is unchanged.
+publish_mqtt_sensor = lpc.publish_mqtt_sensor
+update_ha_sensor = lpc.update_ha_sensor
 
-    unique_id = f"{object_id}_2232005016"
-    disc_topic = f"homeassistant/sensor/{object_id}/config"
-    state_topic = f"homeassistant/sensor/{object_id}/state"
-
-    disc_payload = {
-        "topic": disc_topic,
-        "payload": json.dumps({
-            "name": config_attrs.get("friendly_name", object_id),
-            "unique_id": unique_id,
-            "state_topic": state_topic,
-            "unit_of_measurement": config_attrs.get("unit_of_measurement"),
-            "device_class": config_attrs.get("device_class"),
-            "state_class": config_attrs.get("state_class"),
-            "icon": config_attrs.get("icon"),
-            "device": {
-                "identifiers": ["luxpower_inverter_2232005016"],
-                "name": "LuxPower Inverter",
-                "manufacturer": "LuxPowerTek",
-                "model": "Hybrid Solar Inverter",
-                "serial_number": "2232005016"
-            }
-        }),
-        "retain": True
-    }
-
-    try:
-        req_disc = urllib.request.Request(f"{base_url}/api/services/mqtt/publish",
-                                           data=json.dumps(disc_payload).encode(),
-                                           headers=headers, method="POST")
-        with urllib.request.urlopen(req_disc, timeout=10) as res:
-            pass
-    except Exception as e:
-        print(f"Warning: Failed MQTT discovery for {object_id}: {e}", file=sys.stderr)
-
-    state_payload = {
-        "topic": state_topic,
-        "payload": str(state_val),
-        "retain": True
-    }
-    try:
-        req_state = urllib.request.Request(f"{base_url}/api/services/mqtt/publish",
-                                            data=json.dumps(state_payload).encode(),
-                                            headers=headers, method="POST")
-        with urllib.request.urlopen(req_state, timeout=10) as res:
-            pass
-    except Exception as e:
-        print(f"Warning: Failed MQTT state publish for {object_id}: {e}", file=sys.stderr)
-
-def update_ha_sensor(ha_env, entity_id, state_val, attributes=None):
-    attrs = attributes or {}
-    object_id = entity_id.split(".")[-1]
-    attrs["unique_id"] = f"{object_id}_2232005016"
-
-    publish_mqtt_sensor(ha_env, object_id, state_val, attrs)
-
-    url = f"{ha_env['HA_URL'].rstrip('/')}/api/states/{entity_id}"
-    payload = json.dumps({
-        "state": str(state_val),
-        "attributes": attrs
-    }).encode('utf-8')
-    headers = {
-        "Authorization": f"Bearer {ha_env['HA_TOKEN']}",
-        "Content-Type": "application/json"
-    }
-    req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=10) as res:
-            return res.status in (200, 201)
-    except Exception as e:
-        print(f"Failed to update HA entity {entity_id}: {e}", file=sys.stderr)
-        return False
 
 def get_historical_load_profile(ha_env, days=7):
     """Rolling per-hour household energy (kWh) from measured consumption power.
@@ -267,7 +219,8 @@ def get_historical_load_profile(ha_env, days=7):
 
 async def _forecast_entries(ha_env):
     """Raw per-entry forecast responses from Home Assistant (read-only)."""
-    ws_url = ha_env["HA_URL"].replace("http://", "ws://").replace("https://", "wss://").rstrip("/") + "/api/websocket"
+    ws_url = (ha_env["HA_URL"].replace("http://", "ws://").replace("https://", "wss://")
+              .rstrip("/") + "/api/websocket")
     async with websockets.connect(ws_url) as ws:
         await ws.recv()
         await ws.send(json.dumps({"type": "auth", "access_token": ha_env["HA_TOKEN"]}))
@@ -415,6 +368,8 @@ def write_plan_artifact(plan):
 
 
 def log_execution_csv(record):
+    """Append one execution row, writing the header only when the file is new.
+    """
     os.makedirs(os.path.dirname(CSV_LOG_FILE), exist_ok=True)
     write_header = not os.path.exists(CSV_LOG_FILE)
     headers = [
@@ -442,13 +397,60 @@ def fetch_physical_soc(ha_env):
         return float(json.loads(res.read().decode()).get("state", 10.0))
 
 
+def required_grid_charge_for(start_soc, solar_forecast, load_profile, solar_factor, min_buffer_kwh):
+    """Smallest off-peak grid charge (kWh) that keeps the reserve intact all day.
+
+    Scans charge targets in CHARGE_SEARCH_STEP_KWH steps over the 02:00-22:00
+    window and returns the first that never lets the battery fall below
+    min_buffer_kwh. Returns None when no target survives - the battery cannot be
+    carried through the day from this start SoC with this forecast, which the
+    caller must treat as a fail-safe rather than as "charge nothing".
+
+    The scan is linear on purpose: the trajectory is monotonic in the charge
+    target, so the first feasible value is the answer and a bisection would be
+    faster but less obviously correct.
+    """
+    for target_charge in [x * CHARGE_SEARCH_STEP_KWH
+                          for x in range(0, int(BATTERY_CAPACITY_KWH / CHARGE_SEARCH_STEP_KWH))]:
+        e_bat = (start_soc / 100.0) * BATTERY_CAPACITY_KWH + (target_charge * ETA_CHARGE)
+        e_bat = min(BATTERY_CAPACITY_KWH, e_bat)
+
+        valid = True
+        for h in range(SIM_DAY_START_HOUR, SIM_DAY_END_HOUR):
+            solar_kwh = solar_forecast.get(h, 0.0) * solar_factor
+            load_kwh = load_profile.get(h, DEFAULT_HOURLY_LOAD_KWH)
+            net = solar_kwh - load_kwh
+            if net >= 0:
+                e_bat = min(BATTERY_CAPACITY_KWH, e_bat + (net * ETA_CHARGE))
+            else:
+                e_bat = e_bat + (net / ETA_DISCHARGE)
+            if e_bat < min_buffer_kwh:
+                valid = False
+                break
+        if valid:
+            return target_charge
+    return None
+
+
 def run_optimization(mode="PASS_1_MORNING", dry_run=True):
+    """Plan one pass and record what it decided.
+
+    PASS_1_MORNING works out the smallest off-peak grid charge that carries the battery
+    through to 22:00 above the safety floor, then simulates the twin forward to the 15:30
+    checkpoint. PASS_2_EVENING compares that predicted 15:30 SoC against the observed one,
+    triggers the calibration loop past DRIFT_THRESHOLD_PCT, and sizes the evening export.
+
+    dry_run does not merely suppress a write: it changes which SoC is recorded, the status
+    string, and whether a drift event re-anchors the twin. It is recorded in the artifact.
+
+    Returns the execution record (the same row written to the history CSV).
+    """
     create_timestamped_backup()
     ha_env = load_ha_env()
     timestamp = datetime.datetime.now(datetime.timezone.utc).isoformat()
     virtual_state = load_virtual_state()
 
-    
+
     try:
         physical_soc = fetch_physical_soc(ha_env)
     except Exception as e:
@@ -477,71 +479,47 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True):
     solar_factor, calibration_days, calibration_source = solar_calibration_factor()
     total_solar_today = round(raw_forecast_kwh * solar_factor, 2)
     min_buffer_kwh = (MIN_BUFFER_PERCENT / 100.0) * BATTERY_CAPACITY_KWH
-    k_solar = solar_factor
-    anchor_source = "physical"
     previous_virtual_end_of_day = virtual_state.get("virtual_soc_end_of_day")
-    
+
     if mode == "PASS_1_MORNING":
         # Anchor on the observed physical SoC in both modes. Dry-run previously
         # re-anchored each morning to the previous evening's *simulation*, so the
         # drift metric measured compounded state error instead of forecast skill.
         start_soc = physical_soc
-        required_grid_charge = 0.0
-        feasible = False
-        
-        for target_charge in [x * 0.1 for x in range(0, int(BATTERY_CAPACITY_KWH * 10))]:
-            e_bat = (start_soc / 100.0) * BATTERY_CAPACITY_KWH + (target_charge * ETA_CHARGE)
-            e_bat = min(BATTERY_CAPACITY_KWH, e_bat)
-            
-            valid = True
-            for h in range(2, 22):
-                s = solar_forecast.get(h, 0.0) * k_solar
-                l = load_profile.get(h, 0.5)
-                net = s - l
-                if net >= 0:
-                    e_bat = min(BATTERY_CAPACITY_KWH, e_bat + (net * ETA_CHARGE))
-                else:
-                    e_bat = e_bat + (net / ETA_DISCHARGE)
-                if e_bat < min_buffer_kwh:
-                    valid = False
-                    break
-            if valid:
-                required_grid_charge = target_charge
-                feasible = True
-                break
-                
-        if not feasible:
-            # No charge level kept the reserve intact through the day: the forecast
-            # cannot support any plan. Previously required_grid_charge stayed 0.0 and
-            # the pass silently planned to do nothing, which in live mode would mean
-            # no off-peak charge and peak-rate evening import.
+        required_grid_charge = required_grid_charge_for(
+            start_soc, solar_forecast, load_profile, solar_factor, min_buffer_kwh)
+        feasible = required_grid_charge is not None
+
+        if feasible:
+            target_cutoff_soc = min(100.0, round(
+                start_soc + (required_grid_charge / BATTERY_CAPACITY_KWH) * 100.0, 1))
+            ac_action = "ENABLED" if target_cutoff_soc > start_soc else "DISABLED"
+            pass_status = "DRY_RUN_SUCCESS" if dry_run else "EXECUTED_SUCCESS"
+        else:
+            # No charge level kept the reserve intact through the day, so the forecast
+            # cannot support any plan. Required_grid_charge must not stay 0.0 here:
+            # that silently planned to do nothing, which in live mode means no
+            # off-peak charge and peak-rate evening import.
             required_grid_charge = max(
                 0.0, (BATTERY_CAPACITY_KWH - (start_soc / 100.0) * BATTERY_CAPACITY_KWH) / ETA_CHARGE)
             target_cutoff_soc = 100.0
             ac_action = "ENABLED"
+            pass_status = "INFEASIBLE_FORECAST_DRY_RUN" if dry_run else "INFEASIBLE_FORECAST"
             print(f"INFEASIBLE FORECAST: no charge target kept {min_buffer_kwh} kWh reserve. "
                   f"Requesting full charge to {target_cutoff_soc}%.", file=sys.stderr)
-        else:
-            target_cutoff_soc = min(100.0, round(start_soc + (required_grid_charge / BATTERY_CAPACITY_KWH) * 100.0, 1))
-            ac_action = "ENABLED" if target_cutoff_soc > start_soc else "DISABLED"
 
-        if not feasible:
-            pass_status = ("INFEASIBLE_FORECAST_DRY_RUN" if dry_run else "INFEASIBLE_FORECAST")
-        else:
-            pass_status = "DRY_RUN_SUCCESS" if dry_run else "EXECUTED_SUCCESS"
-        
         # Simulate Virtual Battery Trajectory forward to 15:30 PM (Hour 15)
         v_bat = (target_cutoff_soc / 100.0) * BATTERY_CAPACITY_KWH
-        for h in range(5, 16):
-            s = solar_forecast.get(h, 0.0) * k_solar
-            l = load_profile.get(h, 0.5)
-            net = s - l
+        for h in range(5, SIM_MORNING_END_HOUR):
+            solar_kwh = solar_forecast.get(h, 0.0) * solar_factor
+            load_kwh = load_profile.get(h, DEFAULT_HOURLY_LOAD_KWH)
+            net = solar_kwh - load_kwh
             if net >= 0:
                 v_bat = min(BATTERY_CAPACITY_KWH, v_bat + (net * ETA_CHARGE))
             else:
                 v_bat = max(min_buffer_kwh, v_bat + (net / ETA_DISCHARGE))
         virtual_soc_1530 = round((v_bat / BATTERY_CAPACITY_KWH) * 100.0, 1)
-        
+
         # Save Digital Twin Virtual SoC state
         save_virtual_state({
             "last_update": timestamp,
@@ -549,9 +527,9 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True):
             "target_cutoff_soc": target_cutoff_soc,
             "virtual_soc_1530": virtual_soc_1530
         })
-        
+
         est_savings = round((required_grid_charge * (export_peak_p - import_offpeak_p)) / 100.0, 2)
-        
+
         record = {
             "timestamp": timestamp, "execution_pass": mode, "physical_soc": physical_soc,
             "virtual_soc": target_cutoff_soc if dry_run else physical_soc,
@@ -561,14 +539,14 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True):
             "arbitrage_viable": True, "estimated_savings_gbp": est_savings,
             "status": pass_status,
             "forecast_parser_version": FORECAST_PARSER_VERSION,
-            "anchor_soc": start_soc, "anchor_source": anchor_source,
+            "anchor_soc": start_soc, "anchor_source": ANCHOR_SOURCE_PHYSICAL,
             "solar_calibration_factor": solar_factor, "calibration_days": calibration_days,
             "feasible": feasible,
         }
         plan = {
             "operating_day": datetime.datetime.now().astimezone().date().isoformat(),
             "generated_at": timestamp, "mode": mode, "dry_run": dry_run,
-            "anchor_soc": start_soc, "anchor_source": anchor_source,
+            "anchor_soc": start_soc, "anchor_source": ANCHOR_SOURCE_PHYSICAL,
             "previous_virtual_end_of_day": previous_virtual_end_of_day,
             "solar_forecast_kwh_raw": raw_forecast_kwh,
             "solar_calibration_factor": solar_factor,
@@ -577,37 +555,48 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True):
             "solar_forecast_kwh_calibrated": total_solar_today,
             "forecast_entries": forecast_detail["entries"],
             "target_cutoff_soc": target_cutoff_soc,
-            "charge_window": {"start": f"{lpc.OFFPEAK_WINDOW[0]:02d}:00", "end": f"{lpc.OFFPEAK_WINDOW[1]:02d}:00"},
+            "charge_window": {"start": f"{lpc.OFFPEAK_WINDOW[0]:02d}:00",
+                              "end": f"{lpc.OFFPEAK_WINDOW[1]:02d}:00"},
             "expected_soc_1530": virtual_soc_1530,
             "exportable_surplus_kwh": None, "export_window": None,
             "safety_floor_percent": MIN_BUFFER_PERCENT, "feasible": feasible,
             "allowlist": ["ac_charge_enable", "ac_charge_window"],
             "status": pass_status,
         }
-        
+
     else: # PASS_2_EVENING
         # Compare Digital Twin Virtual SoC at 15:30 with Live Physical SoC
         virtual_soc_1530 = virtual_state.get("virtual_soc_1530", physical_soc)
         drift_percent = round(abs(physical_soc - virtual_soc_1530), 1)
         calibration_event = False
-        
-        if drift_percent > 5.0:
+
+        if drift_percent > DRIFT_THRESHOLD_PCT:
             calibration_event = True
-            print(f"CALIBRATION LOOP TRIGGERED: Virtual SoC ({virtual_soc_1530}%) vs Physical SoC ({physical_soc}%) drift is {drift_percent}% (> 5.0%). Recalibrating to Physical SoC.", file=sys.stderr)
+            print(f"CALIBRATION LOOP TRIGGERED: Virtual SoC ({virtual_soc_1530}%) vs Physical SoC "
+                  f"({physical_soc}%) drift is {drift_percent}% (> {DRIFT_THRESHOLD_PCT}%). "
+                  f"Recalibrating to Physical SoC.", file=sys.stderr)
             eval_soc = physical_soc
         else:
             eval_soc = virtual_soc_1530 if dry_run else physical_soc
 
         is_profitable = (export_peak_p * ETA_RTL) > import_offpeak_p
-        
-        net_demand_16_to_02 = sum(max(0, load_profile.get(h, 0.5) - (solar_forecast.get(h, 0.0) * k_solar)) for h in list(range(16, 24)) + [0, 1])
+
+        net_demand_16_to_02 = sum(
+            max(0.0, load_profile.get(h, DEFAULT_HOURLY_LOAD_KWH)
+                - (solar_forecast.get(h, 0.0) * solar_factor))
+            for h in list(range(16, 24)) + [0, 1])
         virtual_bat_kwh = (eval_soc / 100.0) * BATTERY_CAPACITY_KWH
-        
-        exportable_kwh = max(0.0, virtual_bat_kwh - (net_demand_16_to_02 / ETA_DISCHARGE) - min_buffer_kwh)
-        export_watts = min(int(INVERTER_MAX_POWER_W), int((exportable_kwh / 3.0) * 1000.0)) if (exportable_kwh > 0.5 and is_profitable) else 0
-        
+
+        exportable_kwh = max(0.0, virtual_bat_kwh
+                             - (net_demand_16_to_02 / ETA_DISCHARGE) - min_buffer_kwh)
+        worth_exporting = exportable_kwh > MIN_EXPORTABLE_KWH and is_profitable
+        export_watts = (min(int(INVERTER_MAX_POWER_W),
+                            int((exportable_kwh / EXPORT_SPREAD_HOURS) * 1000.0))
+                        if worth_exporting else 0)
+
         # Simulate end of day Virtual SoC
-        remaining_kwh = max(min_buffer_kwh, virtual_bat_kwh - exportable_kwh - (net_demand_16_to_02 / ETA_DISCHARGE))
+        remaining_kwh = max(min_buffer_kwh, virtual_bat_kwh - exportable_kwh
+                            - (net_demand_16_to_02 / ETA_DISCHARGE))
         save_virtual_state({
             "last_update": timestamp,
             "pass": mode,
@@ -615,7 +604,7 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True):
             "last_calibration_drift_percent": drift_percent,
             "last_calibration_event": calibration_event
         })
-        
+
         record = {
             "timestamp": timestamp, "execution_pass": mode, "physical_soc": physical_soc,
             "virtual_soc": round(eval_soc, 1),
@@ -623,19 +612,21 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True):
             "target_cutoff_soc": eval_soc, "ac_charge_action": "DISABLED",
             "exportable_surplus_kwh": round(exportable_kwh, 2),
             "export_target_watts": export_watts, "arbitrage_viable": is_profitable,
-            "estimated_savings_gbp": round((exportable_kwh * (export_peak_p * ETA_RTL - import_offpeak_p)) / 100.0, 2),
-            "status": "CALIBRATED_DRY_RUN_SUCCESS" if (dry_run and calibration_event) else ("DRY_RUN_SUCCESS" if dry_run else "EXECUTED_SUCCESS"),
+            "estimated_savings_gbp": round(
+                (exportable_kwh * (export_peak_p * ETA_RTL - import_offpeak_p)) / 100.0, 2),
+            "status": ("CALIBRATED_DRY_RUN_SUCCESS" if (dry_run and calibration_event)
+                       else ("DRY_RUN_SUCCESS" if dry_run else "EXECUTED_SUCCESS")),
             "soc_drift_percent": drift_percent,
             "calibration_event": calibration_event,
             "forecast_parser_version": FORECAST_PARSER_VERSION,
-            "anchor_soc": physical_soc, "anchor_source": anchor_source,
+            "anchor_soc": physical_soc, "anchor_source": ANCHOR_SOURCE_PHYSICAL,
             "solar_calibration_factor": solar_factor, "calibration_days": calibration_days,
             "feasible": True,
         }
         plan = {
             "operating_day": datetime.datetime.now().astimezone().date().isoformat(),
             "generated_at": timestamp, "mode": mode, "dry_run": dry_run,
-            "anchor_soc": physical_soc, "anchor_source": anchor_source,
+            "anchor_soc": physical_soc, "anchor_source": ANCHOR_SOURCE_PHYSICAL,
             "solar_forecast_kwh_raw": raw_forecast_kwh,
             "solar_calibration_factor": solar_factor,
             "solar_calibration_days": calibration_days,
@@ -647,7 +638,8 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True):
             "expected_soc_1530": virtual_soc_1530,
             "observed_soc_1530": physical_soc,
             "exportable_surplus_kwh": round(exportable_kwh, 2),
-            "export_window": {"start": f"{lpc.PEAK_WINDOW[0]:02d}:00", "end": f"{lpc.PEAK_WINDOW[1]:02d}:00"},
+            "export_window": {"start": f"{lpc.PEAK_WINDOW[0]:02d}:00",
+                              "end": f"{lpc.PEAK_WINDOW[1]:02d}:00"},
             "safety_floor_percent": MIN_BUFFER_PERCENT, "feasible": True,
             "allowlist": ["ac_charge_enable", "ac_charge_window"],
             "status": record["status"],
@@ -670,18 +662,19 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True):
         "export_watts": record["export_target_watts"],
         "is_dry_run": dry_run
     })
-    update_ha_sensor(ha_env, "sensor.luxpower_optimizer_estimated_savings", record["estimated_savings_gbp"], {
+    update_ha_sensor(ha_env, "sensor.luxpower_optimizer_estimated_savings",
+                     record["estimated_savings_gbp"], {
         "friendly_name": "LuxPower Optimizer Estimated Savings",
         "unit_of_measurement": "£",
         "device_class": "monetary"
     })
-    
+
     return record
 
 if __name__ == "__main__":
     pass_mode = sys.argv[1] if len(sys.argv) > 1 else "PASS_1_MORNING"
     dry_run_flag = "--execute" not in sys.argv
-    
+
     print(f"=== LuxPower Optimizer Engine v2.2 ({pass_mode} | Dry Run: {dry_run_flag}) ===")
     res = run_optimization(mode=pass_mode, dry_run=dry_run_flag)
     print(json.dumps(res, indent=2))

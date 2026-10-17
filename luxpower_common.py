@@ -11,6 +11,7 @@ Duplicated copies of these drifted apart once already.
 import datetime
 import json
 import math
+import sys
 import urllib.parse
 import urllib.request
 
@@ -182,3 +183,101 @@ def median(values):
     if len(vals) % 2:
         return vals[mid]
     return (vals[mid - 1] + vals[mid]) / 2.0
+
+# ---------------------------------------------------------------------------
+# Home Assistant publishing primitives.
+#
+# These lived as near-verbatim copies in luxpower_optimizer.py,
+# luxpower_ha_sync.py and generate_solar_charts.py - the MQTT copies differed by
+# twelve lines, mostly parameter naming. One implementation, one place to fix.
+# Callers pass either shape of config dict; both are accepted so that the two
+# existing call sites keep working unchanged.
+# ---------------------------------------------------------------------------
+
+INVERTER_SERIAL = "2232005016"
+DEVICE_IDENTIFIER = f"luxpower_inverter_{INVERTER_SERIAL}"
+DEVICE_NAME = "LuxPower Inverter"
+DEVICE_MANUFACTURER = "LuxPowerTek"
+DEVICE_MODEL = "Hybrid Solar Inverter"
+
+
+def ha_endpoint(ha_config):
+    """(base_url, token) from either {'HA_URL','HA_TOKEN'} or {'url','token'}."""
+    base_url = (ha_config.get("HA_URL") or ha_config.get("url") or "").rstrip("/")
+    token = ha_config.get("HA_TOKEN") or ha_config.get("token") or ""
+    return base_url, token
+
+
+def publish_mqtt_sensor(ha_config, object_id, state_val, config_attrs):
+    """Publish one sensor to HA over MQTT: discovery config first, then live state."""
+    base_url, token = ha_endpoint(ha_config)
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    unique_id = f"{object_id}_{INVERTER_SERIAL}"
+    disc_topic = f"homeassistant/sensor/{object_id}/config"
+    state_topic = f"homeassistant/sensor/{object_id}/state"
+
+    disc_payload = {
+        "topic": disc_topic,
+        "payload": json.dumps({
+            "name": config_attrs.get("friendly_name", object_id),
+            "unique_id": unique_id,
+            "state_topic": state_topic,
+            "unit_of_measurement": config_attrs.get("unit_of_measurement"),
+            "device_class": config_attrs.get("device_class"),
+            "state_class": config_attrs.get("state_class"),
+            "icon": config_attrs.get("icon"),
+            "device": {
+                "identifiers": [DEVICE_IDENTIFIER],
+                "name": DEVICE_NAME,
+                "manufacturer": DEVICE_MANUFACTURER,
+                "model": DEVICE_MODEL,
+                "serial_number": INVERTER_SERIAL,
+            },
+        }),
+        "retain": True,
+    }
+    err = _post_mqtt(base_url, headers, disc_payload)
+    if err is not None:
+        print(f"Warning: Failed MQTT discovery for {object_id}: {err}", file=sys.stderr)
+
+    state_payload = {"topic": state_topic, "payload": str(state_val), "retain": True}
+    err = _post_mqtt(base_url, headers, state_payload)
+    if err is not None:
+        print(f"Warning: Failed MQTT state publish for {object_id}: {err}", file=sys.stderr)
+
+
+def _post_mqtt(base_url, headers, payload):
+    """POST one MQTT publish payload. Returns None on success, else the exception."""
+    try:
+        req = urllib.request.Request(f"{base_url}/api/services/mqtt/publish",
+                                     data=json.dumps(payload).encode(),
+                                     headers=headers, method="POST")
+        with urllib.request.urlopen(req, timeout=10):
+            return None
+    except Exception as e:
+        return e
+
+
+def update_ha_sensor(ha_config, entity_id, state_val, attributes=None):
+    """Set a Home Assistant entity's state and attributes over the REST API.
+
+    Also re-publishes the MQTT discovery config, so a sensor that HA has never
+    seen is created before its state is set. Returns True on HTTP 200/201.
+    """
+    base_url, token = ha_endpoint(ha_config)
+    attrs = attributes or {}
+    object_id = entity_id.split(".")[-1]
+    attrs["unique_id"] = f"{object_id}_{INVERTER_SERIAL}"
+
+    publish_mqtt_sensor(ha_config, object_id, state_val, attrs)
+
+    payload = json.dumps({"state": str(state_val), "attributes": attrs}).encode("utf-8")
+    req = urllib.request.Request(f"{base_url}/api/states/{entity_id}", data=payload, method="POST",
+                                 headers={"Authorization": f"Bearer {token}",
+                                          "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as res:
+            return res.status in (200, 201)
+    except Exception as e:
+        print(f"Failed to update HA entity {entity_id}: {e}", file=sys.stderr)
+        return False
