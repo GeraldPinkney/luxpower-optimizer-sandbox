@@ -116,6 +116,10 @@ def stage1_gate(rows=None, days=GATE_DAYS, max_err=GATE_MAX_SOC_ERR_PTS):
     usable = usable[-days:]
     ok = 0
     detail = []
+    if not usable:
+        detail.append(
+            f"no qualifying days: {len(rows)} stored day(s) but none carry a SoC error "
+            f"from forecast parser v2 (the gate needs rows stamped by the parser fix)")
     for r in usable:
         try:
             err = abs(float(r["soc_err_pts"]))
@@ -258,7 +262,11 @@ def evaluate(env, day, force=False):
 
     expected_solar = fnum(p1, "solar_forecast_today_kwh")
     expected_soc_1530 = fnum(p1, "virtual_soc")
-    expected_export = fnum(p2, "exportable_surplus_kwh", 0.0)
+    # A missing Pass 2 row means "no export was planned", not "zero export was
+    # planned": defaulting to 0.0 scored every kWh actually exported as error
+    # against a baseline that never existed, and made an aborted pass look like
+    # a successful forecast.
+    expected_export = fnum(p2, "exportable_surplus_kwh")
     expected_savings = None
     for r in (p1, p2):
         v = fnum(r, "estimated_savings_gbp")
@@ -286,6 +294,8 @@ def evaluate(env, day, force=False):
         notes.append("NO_PASS2_ROW")
     if actual_soc_1530 is None:
         notes.append("NO_SOC_AT_1530")
+    if min_soc_evening is None:
+        notes.append("NO_EVENING_SOC")
     if held_solar:
         notes.append(f"solar held {int(held_solar)}s")
     if held_export_peak:
@@ -310,13 +320,18 @@ def evaluate(env, day, force=False):
         "actual_export_kwh_peak": actual_export,
         "actual_export_total_kwh": actual_export_day,
         "export_outside_peak_kwh": round(actual_export_day - actual_export, 3),
-        "export_err_pct": round((actual_export - expected_export) / expected_export * 100.0, 1) if expected_export else None,
+        "export_err_pct": (round((actual_export - expected_export) / expected_export * 100.0, 1)
+                           if expected_export else None),
         "expected_savings_gbp": round(expected_savings, 2) if expected_savings is not None else None,
         "actual_cash_gbp": actual_cash,
         "cash_err_gbp": round(actual_cash - expected_savings, 2) if expected_savings is not None else None,
         "peak_import_kwh": actual_import_peak,
         "min_soc_evening": min_soc_evening,
-        "floor_breach": (min_soc_evening is not None and min_soc_evening < TRIAL_FLOOR_PERCENT),
+        # Empty means UNKNOWN (no evening SoC samples), which is not the same
+        # as "no breach": a frozen or absent SoC series used to print
+        # "-> ok" and silently pass the safety check.
+        "floor_breach": ("" if min_soc_evening is None
+                         else bool(min_soc_evening < TRIAL_FLOOR_PERCENT)),
         "ac_charge_action_expected": charge_action,
         "forecast_ok": forecast_ok,
         "forecast_parser_version": (p1 or {}).get("forecast_parser_version") or "",
@@ -352,20 +367,32 @@ def report(row, day, actual_cons=None):
           f"({row['solar_err_pct']}% err); consumption {cons}")
     print(f"SoC @15:30 predicted {row['expected_soc_1530']}% vs actual {row['actual_soc_1530']}% "
           f"(err {row['soc_err_pts']} pts, within 5pts: {'yes' if as_bool(row['forecast_ok']) else 'no'})")
-    print(f"Peak-window export predicted {row['expected_export_kwh']} kWh vs actual "
-          f"{row['actual_export_kwh_peak']} kWh ({row['export_err_pct']}% err); "
-          f"day total {row['actual_export_total_kwh']} kWh, "
-          f"{row['export_outside_peak_kwh']} kWh leaked outside the peak window")
+    if str(row.get("expected_export_kwh") or "").strip() == "":
+        print(f"Peak-window export: NO PLANNED TARGET (no Pass 2 row for this day) - actual "
+              f"{row['actual_export_kwh_peak']} kWh in-window, "
+              f"{row['actual_export_total_kwh']} kWh day total, "
+              f"{row['export_outside_peak_kwh']} kWh leaked outside the peak window")
+    else:
+        print(f"Peak-window export predicted {row['expected_export_kwh']} kWh vs actual "
+              f"{row['actual_export_kwh_peak']} kWh ({row['export_err_pct']}% err); "
+              f"day total {row['actual_export_total_kwh']} kWh, "
+              f"{row['export_outside_peak_kwh']} kWh leaked outside the peak window")
     print(f"Expected saving GBP{row['expected_savings_gbp']} vs realised strategy cash GBP{row['actual_cash_gbp']} "
           f"(delta GBP{row['cash_err_gbp']}); peak-window import {row['peak_import_kwh']} kWh")
-    print(f"Evening SoC floor: min {row['min_soc_evening']}% vs floor {TRIAL_FLOOR_PERCENT}% "
-          f"-> {'BREACH' if as_bool(row['floor_breach']) else 'ok'}")
+    if str(row.get("min_soc_evening") or "").strip() == "":
+        print(f"Evening SoC floor: UNKNOWN - no SoC samples in the evening window "
+              f"(floor {TRIAL_FLOOR_PERCENT}%); this is a data gap, not a pass")
+    else:
+        print(f"Evening SoC floor: min {row['min_soc_evening']}% vs floor {TRIAL_FLOOR_PERCENT}% "
+              f"-> {'BREACH' if as_bool(row['floor_breach']) else 'ok'}")
     if not row.get("forecast_parser_version"):
         print("NOTE: this day's forecast came from the pre-fix parser (v1); its "
               "forecast numbers are not comparable with later days.")
     ok, considered, detail = stage1_gate()
-    print(f"stage1_gate: {ok}/{GATE_DAYS} days within {GATE_MAX_SOC_ERR_PTS:.0f} pts "
-          f"(considering {considered}: {'; '.join(detail) if detail else 'no parser-v2 days yet'})")
+    verdict = (f"UNREADABLE - {ok}/{GATE_DAYS} but no day can count yet" if considered == 0
+               else f"{ok}/{GATE_DAYS} days within {GATE_MAX_SOC_ERR_PTS:.0f} pts")
+    print(f"stage1_gate: {verdict} (considering {considered}: "
+          f"{'; '.join(detail) if detail else 'no parser-v2 days yet'})")
     if row["notes"]:
         print(f"Notes: {row['notes']}")
 
