@@ -98,8 +98,45 @@ telemetry, not the plan text:
    (`d7f0b39`) is now pushed to `origin/feature/stage2-allowlist-soc-limit` (yesterday it was
    local-only) but has no PR and is not in `main`.
 
-## Detailed Implementation Breakdown
+### Accepted cards — 19 Oct (owner approved: "Yes, work on these today")
 
+P-31, P-32, P-33, P-34, P-35 and P-36 are **accepted**, not proposed. Status of each after
+today's work (branch `feature/trial-integrity-and-gate`):
+
+- **P-32 (history-CSV schema contract) — DONE.** `luxpower_common.guard_csv_header()` refuses to
+  append when a file's header does not match the code, and the optimizer history writer now calls
+  it before every write. `tools/repair_optimizer_history_schema.py` migrates the live file
+  losslessly: row width (12/14/20 values) identifies which of the three schema versions a row was
+  written under, every legacy value is asserted to survive at its own column name, unknown widths
+  abort the run rather than being guessed, and `--apply` takes a timestamped backup first. Proven
+  on a copy of the live file: 38 rows, 38 migrated, 4 carry a readable `forecast_parser_version`
+  afterwards. The gate's data path is now real — a parser-v2 day scores 1/4 in a fixture instead
+  of every day being filtered out by construction.
+- **P-36 (harness fails open) — DONE.** Three specific defects closed and tested: a missing Pass 2
+  row no longer becomes "0 kWh expected export" (so an aborted pass can never look like an
+  accurate forecast); a missing evening SoC is stored as unknown and printed as `UNKNOWN — no SoC
+  samples`, not `-> ok`; and `stage1_gate` now says `UNREADABLE — 0/4 but no day can count yet`
+  with the reason, instead of a bare 0/4.
+- **P-35 / heartbeat (new `luxpower_trial_heartbeat.py`) — DONE (read-only).** Alerts once per
+  condition, announces recovery, and re-alerts on recurrence. Detects: paused optimizer jobs,
+  an expected pass with no row, battery SoC unchanged for >2 h, an unreadable SoC sensor, and
+  reports any active muted fault as context. On the live system today it immediately flags the
+  three paused jobs and a 29.3 h-frozen SoC — the 30-hour silent halt that this whole check exists
+  because of.
+- **Installer hand-off — DONE.** `docs/installer-battery-fault-checklist.md`: verified symptom
+  data, the CAN/RS485 topology and DIP tables from HANCHU's manual, an ordered seven-step check
+  list, three explicit "do not"s, and the questions to put to HANCHU and LuxPower.
+- **P-31 / P-33 — still open, deliberately.** Both are ratio-style metrics computed from data
+  that is currently meaningless (a frozen SoC and a halted trial). P-33's real blocker is
+  provenance: `virtual_soc` (37) and plan `expected_soc_1530` (62.4) come from different sources,
+  so a bias refit would be fitting a defect. P-31's leakage figure (6.457 kWh on 18 Oct) is a
+  solar-only artefact, not a strategy failure.
+
+Still outstanding and NOT done today: P-34 (deploy parity — the live tree is on `b1c0802` while
+`origin/main` is `2dd76d2`; cron executes the working tree, so this needs an owner decision on
+when to roll the live tree forward), and TASK-30's `d7f0b39`, which still has no PR.
+
+## Detailed Implementation Breakdown
 ### Task 1: Timestamped Backup Creation
 - Copy `/opt/data/scripts/luxpower_optimizer.py` to `/opt/data/scripts/backups/luxpower_optimizer.py.bak.$(date +%Y%m%dT%H%M%S)`.
 - Ensure fallback restoration path is verified.
