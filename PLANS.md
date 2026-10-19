@@ -64,7 +64,9 @@ The optimization engine prioritizes **Minimizing Grid Spend** above **Maximizing
 |     Consolidation                 |                                   |                                   |                                   |                                   |
 |                                   |                                   |                                   |                                   |                                   |
 | [TASK-27] R7 Code-Version         |                                   |                                   |                                   |                                   |
-|     Stamping in Artifacts         |                                   |                                   |                                   |                                   |
+|     Stamping in Artifacts         |                                   |                                   |                                   | [P-37] Repo boundary: extract     |
+|                                   |                                   |                                   |                                   |     non-optimizer tooling, add a  |
+|                                   |                                   |                                   |                                   |     membership test (19 Oct)      |
 +-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
 ```
 
@@ -135,6 +137,78 @@ today's work (branch `feature/trial-integrity-and-gate`):
 Still outstanding and NOT done today: P-34 (deploy parity — the live tree is on `b1c0802` while
 `origin/main` is `2dd76d2`; cron executes the working tree, so this needs an owner decision on
 when to roll the live tree forward), and TASK-30's `d7f0b39`, which still has no PR.
+
+## Repo boundary
+
+### P-37 — Extract non-optimizer tooling, and make repo membership a checked property
+
+**Status: open (raised 19 Oct).** Not part of the R1–R7 refactor round; see "why it was missed" below.
+
+`/opt/data/scripts` is not "the optimizer repo" in practice, it is a flat scripts directory that
+happens to hold the optimizer. Of the 16 tracked `.py` files, only five are cron-executed and
+optimizer-related, three are `.sh` wrappers for those, and the rest are unrelated tools:
+`nextcloud_calendar.py` (a general CalDAV client needing a separate service credential),
+`nextcloud_log_review.py`, `sync_nextcloud_log*.py`, `container_update_check.py`, `ha.py`,
+`github_device_auth_poll.py`. Two of those (`container_update_check.py`, `sync_nextcloud_log.py`)
+are **cron-executed**, so the directory is a live deploy target for more than one system.
+
+**Do:**
+1. Inventory every `.py` (tracked and untracked) and classify each by role: *cron-deployed*,
+   *imported library*, *interactive tool*, *dead*. Record it in `docs/script-inventory.md` with the
+   cron job id that runs it where applicable.
+2. Extract the personal/Nextcloud tooling (`nextcloud_calendar.py`, the two `sync_nextcloud_log*`
+   scripts, `nextcloud_log_review.py`) into its own repository/home. Keep the CalDAV client generic
+   there; it must not be reachable from inverter-control code, which should not carry a credential
+   path into an unrelated service.
+3. **Cron coupling is the hazard, not the move.** Jobs resolve script filenames against
+   `/opt/data/scripts` (`container_update_check.py` — "Container Update Watchdog";
+   `sync_nextcloud_log.py` — "Nextcloud Log Sync for CrowdSec"), and cron executes the *working tree*.
+   Any move must update `cron/jobs.json` in the same change, and must not be done via a branch
+   checkout in the live tree.
+4. Add `tests/test_repo_boundary.py`: for every tracked `.py`, assert it is either imported by a
+   cron-run entry point or listed in an explicit allowlist with a role and an owner. A new stray
+   script then fails a test instead of quietly joining the repo.
+5. Resolve the still-open §3.6 question about `whatsapp-bridge/` (in the repo, or `.gitignore`).
+
+**Out of scope, deliberate:** the separate idea of feeding calendar data into the load forecast
+(occupancy, away periods, EV windows) is *not* this card. If it is ever built it belongs inside this
+repo as a read-only `calendar_features` adapter with a cache so planning never blocks on network
+auth — and with a fixture proving the features are stable when the calendar is unreachable.
+
+**Risk:** low for the code (moves, no logic change); medium for operations because of the cron path
+coupling in step 3. **Effort:** ~2h.
+
+### Why the R1–R7 round did not catch it
+
+It was seen — three times — and still not classified, because the round had no membership axis:
+
+1. **The scope was complexity, not purpose.** PLANS.md describes the source as "an AST-metric review
+   of the live revision with a manual read of the largest units". Selection therefore ranked files by
+   size, duplication and hygiene *within the planner's execution path*. A 180-line standalone CLI
+   scores well on all three: small, few dependencies, already docstringed. The metrics could not
+   express "this file does not belong to this system".
+2. **`nextcloud_calendar.py` is named three times in `docs/refactoring-review.md`.**
+   §3.6 calls it "the documented CalDAV helper" among seven untracked scripts; §4.1 flags its unused
+   `zoneinfo` import; §4.4 lists its `query_events` among the 23 functions missing docstrings. So it
+   was read closely — but each of those findings is about the *file's quality*, not its *tenure*.
+3. **§3.6's remedy settled the question in the wrong direction.** It proposed "add them to git (one
+   commit, no logic change)". Tracking `nextcloud_calendar.py` made it a permanent member by default
+   and closed the finding without ever asking whether it belonged. The one place membership *was*
+   questioned was a directory — "decide deliberately whether `whatsapp-bridge/` belongs in the repo
+   or in `.gitignore`" — and that is still open today.
+4. **Duplication was the only route by which non-optimizer code entered scope.** R6/TASK-26
+   consolidated "the two Nextcloud log report generators", which proves Nextcloud-adjacent code was
+   fair game — but only via the `generate_report`/`load_a` twin analysis. A CalDAV helper with no
+   twin had nothing to be deduplicated against, so no card was generated for it.
+5. **The round's success criterion was behaviour-preservation with a golden planner output.** That is
+   the right rule for a live control path, and it also means anything outside the planner has no
+   fixture to fail and no golden output to protect. Files with no planner footprint were
+   structurally invisible to the exit criteria.
+
+**Root cause, one line:** the round asked "is this code good?" on three well-chosen axes and never
+asked "is this code part of this system?" — and its one attempt to raise that question was answered
+with version control instead of classification. Step 4 above (a boundary test) is the durable fix:
+it converts a judgement that was never made into a check that fails by default.
 
 ## Detailed Implementation Breakdown
 ### Task 1: Timestamped Backup Creation
