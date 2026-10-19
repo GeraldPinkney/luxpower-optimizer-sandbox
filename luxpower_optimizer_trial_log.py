@@ -116,6 +116,10 @@ def stage1_gate(rows=None, days=GATE_DAYS, max_err=GATE_MAX_SOC_ERR_PTS):
     usable = usable[-days:]
     ok = 0
     detail = []
+    if not usable:
+        detail.append(
+            f"no qualifying days: {len(rows)} stored day(s) but none carry a SoC error "
+            f"from forecast parser v2 (the gate needs rows stamped by the parser fix)")
     for r in usable:
         try:
             err = abs(float(r["soc_err_pts"]))
@@ -143,9 +147,37 @@ def already_logged(day):
         return any(r.get("operating_day") == day.isoformat() for r in csv.DictReader(f))
 
 
+class SchemaDriftError(RuntimeError):
+    """The trial CSV was created under a different column set than FIELDS."""
+
+
 def append_row(row):
+    """Append one operating day, refusing to write if the file's schema has drifted.
+
+    DictWriter appends using the *current* FIELDS order, and csv cannot tell that
+    the header it wrote earlier had fewer columns. So adding a field after the
+    file exists silently shifts every value after it into the wrong column and
+    drops the tail - which happened once, when `forecast_parser_version` and
+    `stage1_gate` were added and the next row was written with 24 values under a
+    22-column header. Values afterwards read under the wrong names.
+
+    Data collected for a trial cannot be repaired by guessing, so this now fails
+    loudly and leaves the file untouched. To change the schema deliberately:
+    migrate the existing rows first - see tools/repair_trial_csv_schema.py,
+    which did exactly this for the 22 -> 24 column change.
+    """
     os.makedirs(os.path.dirname(TRIAL_CSV), exist_ok=True)
-    new = not os.path.exists(TRIAL_CSV)
+    new = not os.path.exists(TRIAL_CSV) or os.path.getsize(TRIAL_CSV) == 0
+    if not new:
+        with open(TRIAL_CSV, newline="") as f:
+            existing = next(csv.reader(f), [])
+        if existing != FIELDS:
+            raise SchemaDriftError(
+                f"{TRIAL_CSV} header has {len(existing)} columns but FIELDS has {len(FIELDS)}. "
+                f"Missing: {[c for c in FIELDS if c not in existing]}; "
+                f"unexpected: {[c for c in existing if c not in FIELDS]}. "
+                "Refusing to append a misaligned row - migrate the file first."
+            )
     with open(TRIAL_CSV, "a", newline="") as f:
         w = csv.DictWriter(f, fieldnames=FIELDS, extrasaction="ignore")
         if new:
@@ -153,10 +185,48 @@ def append_row(row):
         w.writerow(row)
 
 
+def read_logged_row(day):
+    """Return the stored row for an operating day, or None.
+
+    A day can legitimately have more than one row: `--force` re-measures a day
+    and appends. The newest measurement is the authoritative one, so take the
+    last match - and say so on stderr, because a silently ambiguous row is how
+    a trial report ends up quoting stale numbers.
+    """
+    if not os.path.exists(TRIAL_CSV):
+        return None
+    matches = []
+    with open(TRIAL_CSV, newline="") as f:
+        for r in csv.DictReader(f):
+            if r.get("operating_day") == day.isoformat():
+                matches.append(r)
+    if len(matches) > 1:
+        print(f"WARNING: {len(matches)} rows for operating day {day}; using the newest "
+              f"(logged_at {matches[-1].get('logged_at')!r})", file=sys.stderr)
+    return matches[-1] if matches else None
+
+
+def report_logged_day(day):
+    """Re-report an operating day that is already in the CSV. True if it was there.
+
+    The daily cron message is the operator's only view of the trial, and the row
+    is written once but read many times - so a manual or earlier run having
+    logged the day must not turn the scheduled report into a bare
+    "nothing to do". The numbers are the stored ones; nothing is refetched.
+    """
+    row = read_logged_row(day)
+    if not row:
+        return False
+    report(row, day, None)
+    return True
+
+
 def evaluate(env, day, force=False):
     """Score one operating day: the planner's published expectation against what HA recorded.
     """
     if already_logged(day) and not force:
+        if report_logged_day(day):
+            return None
         print(f"{day} already logged - nothing to do.")
         return None
 
@@ -192,7 +262,11 @@ def evaluate(env, day, force=False):
 
     expected_solar = fnum(p1, "solar_forecast_today_kwh")
     expected_soc_1530 = fnum(p1, "virtual_soc")
-    expected_export = fnum(p2, "exportable_surplus_kwh", 0.0)
+    # A missing Pass 2 row means "no export was planned", not "zero export was
+    # planned": defaulting to 0.0 scored every kWh actually exported as error
+    # against a baseline that never existed, and made an aborted pass look like
+    # a successful forecast.
+    expected_export = fnum(p2, "exportable_surplus_kwh")
     expected_savings = None
     for r in (p1, p2):
         v = fnum(r, "estimated_savings_gbp")
@@ -220,6 +294,8 @@ def evaluate(env, day, force=False):
         notes.append("NO_PASS2_ROW")
     if actual_soc_1530 is None:
         notes.append("NO_SOC_AT_1530")
+    if min_soc_evening is None:
+        notes.append("NO_EVENING_SOC")
     if held_solar:
         notes.append(f"solar held {int(held_solar)}s")
     if held_export_peak:
@@ -244,13 +320,18 @@ def evaluate(env, day, force=False):
         "actual_export_kwh_peak": actual_export,
         "actual_export_total_kwh": actual_export_day,
         "export_outside_peak_kwh": round(actual_export_day - actual_export, 3),
-        "export_err_pct": round((actual_export - expected_export) / expected_export * 100.0, 1) if expected_export else None,
+        "export_err_pct": (round((actual_export - expected_export) / expected_export * 100.0, 1)
+                           if expected_export else None),
         "expected_savings_gbp": round(expected_savings, 2) if expected_savings is not None else None,
         "actual_cash_gbp": actual_cash,
         "cash_err_gbp": round(actual_cash - expected_savings, 2) if expected_savings is not None else None,
         "peak_import_kwh": actual_import_peak,
         "min_soc_evening": min_soc_evening,
-        "floor_breach": (min_soc_evening is not None and min_soc_evening < TRIAL_FLOOR_PERCENT),
+        # Empty means UNKNOWN (no evening SoC samples), which is not the same
+        # as "no breach": a frozen or absent SoC series used to print
+        # "-> ok" and silently pass the safety check.
+        "floor_breach": ("" if min_soc_evening is None
+                         else bool(min_soc_evening < TRIAL_FLOOR_PERCENT)),
         "ac_charge_action_expected": charge_action,
         "forecast_ok": forecast_ok,
         "forecast_parser_version": (p1 or {}).get("forecast_parser_version") or "",
@@ -261,28 +342,57 @@ def evaluate(env, day, force=False):
     return row
 
 
-def report(row, day, actual_cons):
-    """Print the day's human-readable report, then the Stage 1 gate line.
+def as_bool(v):
+    """Coerce a CSV-read value to a real bool.
+
+    Rows come back from csv as strings, so `if row["floor_breach"]` is True for
+    the string "False" - which printed a false floor BREACH the first time a
+    stored row was re-reported. Anything that reads a boolean out of a row must
+    go through this.
     """
+    if isinstance(v, bool):
+        return v
+    return str(v).strip().lower() in ("true", "1", "yes")
+
+
+def report(row, day, actual_cons=None):
+    """Print the day's human-readable report and the Stage 1 gate line.
+
+    `actual_cons` is None when re-reporting a stored row, which cannot carry a
+    consumption figure it never stored.
+    """
+    cons = f"{actual_cons} kWh" if actual_cons is not None else "not stored in this row"
     print(f"=== LuxPower Optimizer Trial - operating day {day} (READ-ONLY) ===")
     print(f"Solar forecast {row['expected_solar_kwh']} kWh vs actual {row['actual_solar_kwh']} kWh "
-          f"({row['solar_err_pct']}% err); consumption {actual_cons} kWh")
+          f"({row['solar_err_pct']}% err); consumption {cons}")
     print(f"SoC @15:30 predicted {row['expected_soc_1530']}% vs actual {row['actual_soc_1530']}% "
-          f"(err {row['soc_err_pts']} pts, within 5pts: {row['forecast_ok']})")
-    print(f"Peak-window export predicted {row['expected_export_kwh']} kWh vs actual "
-          f"{row['actual_export_kwh_peak']} kWh ({row['export_err_pct']}% err); "
-          f"day total {row['actual_export_total_kwh']} kWh, "
-          f"{row['export_outside_peak_kwh']} kWh leaked outside the peak window")
+          f"(err {row['soc_err_pts']} pts, within 5pts: {'yes' if as_bool(row['forecast_ok']) else 'no'})")
+    if str(row.get("expected_export_kwh") or "").strip() == "":
+        print(f"Peak-window export: NO PLANNED TARGET (no Pass 2 row for this day) - actual "
+              f"{row['actual_export_kwh_peak']} kWh in-window, "
+              f"{row['actual_export_total_kwh']} kWh day total, "
+              f"{row['export_outside_peak_kwh']} kWh leaked outside the peak window")
+    else:
+        print(f"Peak-window export predicted {row['expected_export_kwh']} kWh vs actual "
+              f"{row['actual_export_kwh_peak']} kWh ({row['export_err_pct']}% err); "
+              f"day total {row['actual_export_total_kwh']} kWh, "
+              f"{row['export_outside_peak_kwh']} kWh leaked outside the peak window")
     print(f"Expected saving GBP{row['expected_savings_gbp']} vs realised strategy cash GBP{row['actual_cash_gbp']} "
           f"(delta GBP{row['cash_err_gbp']}); peak-window import {row['peak_import_kwh']} kWh")
-    print(f"Evening SoC floor: min {row['min_soc_evening']}% vs floor {TRIAL_FLOOR_PERCENT}% "
-          f"-> {'BREACH' if row['floor_breach'] else 'ok'}")
+    if str(row.get("min_soc_evening") or "").strip() == "":
+        print(f"Evening SoC floor: UNKNOWN - no SoC samples in the evening window "
+              f"(floor {TRIAL_FLOOR_PERCENT}%); this is a data gap, not a pass")
+    else:
+        print(f"Evening SoC floor: min {row['min_soc_evening']}% vs floor {TRIAL_FLOOR_PERCENT}% "
+              f"-> {'BREACH' if as_bool(row['floor_breach']) else 'ok'}")
     if not row.get("forecast_parser_version"):
         print("NOTE: this day's forecast came from the pre-fix parser (v1); its "
               "forecast numbers are not comparable with later days.")
     ok, considered, detail = stage1_gate()
-    print(f"stage1_gate: {ok}/{GATE_DAYS} days within {GATE_MAX_SOC_ERR_PTS:.0f} pts "
-          f"(considering {considered}: {'; '.join(detail) if detail else 'no parser-v2 days yet'})")
+    verdict = (f"UNREADABLE - {ok}/{GATE_DAYS} but no day can count yet" if considered == 0
+               else f"{ok}/{GATE_DAYS} days within {GATE_MAX_SOC_ERR_PTS:.0f} pts")
+    print(f"stage1_gate: {verdict} (considering {considered}: "
+          f"{'; '.join(detail) if detail else 'no parser-v2 days yet'})")
     if row["notes"]:
         print(f"Notes: {row['notes']}")
 

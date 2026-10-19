@@ -19,59 +19,124 @@ The optimization engine prioritizes **Minimizing Grid Spend** above **Maximizing
 ## Kanban Board
 
 ```
-+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
-| TO DO                             | IN PROGRESS                       | IN TESTING / VERIFICATION         | DONE                              |
-+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
-| [TASK-5] Post-Planning Analysis   | [TASK-29] Daily kanban review &   | [PRs #3-#8] open, awaiting owner  | [TASK-0] Initial Diagnostic       |
-|     Script Implementation         |     performance triage (cron      |     review/merge                  | [TASK-1] Timestamped Backups      |
-| [TASK-6] Scheduled Cron Jobs for  |     08:30, active from 17 Oct)    |                                   | [TASK-2] Real-Time Physical SoC & |
-|     Post-Pass Review              |                                   |                                   |     Drift Calibration Loop        |
-| [TASK-8] Automated WebDAV Chart   |                                   |                                   | [TASK-3] Date-Aware Tariff Engine |
-|     Sync Hook                     |                                   |                                   | [TASK-4] Median Load Profiling &  |
-| [TASK-14] Credential Relocation   |                                   |                                   |     Outlier Guard                 |
-|     to env file                   |                                   |                                   | [TASK-7] Verification Suite &     |
-| [TASK-15] Read-Only LuxPower      |                                   |                                   |     Rollback Safety Guard         |
-|     Client + Fixtures             |                                   |                                   | [TASK-9] Architecture Review      |
-| [TASK-16] Dry-Run Executor (plan  |                                   |                                   |     (readability review 17 Oct;   |
-|     -> change set)                |                                   |                                   |     follow-up TASK-21-27)         |
-| [TASK-17] Interlocks & Safety     |                                   |                                   | [TASK-10] Stage 0                 |
-|     Rails                         |                                   |                                   |     Expectation-vs-Actual Trial   |
-| [TASK-18] Snapshot, Auto-Revert & |                                   |                                   |     Harness (merged)              |
-|     Rollback Drill                |                                   |                                   | [TASK-11] Stage 1 Twin Accuracy   |
-| [TASK-19] Supervised First Live   |                                   |                                   |     (merged)                      |
-|     Write                         |                                   |                                   | [TASK-12] Stage 2 Kanban Cards &  |
-| [TASK-20] 7-Day Live Trial &      |                                   |                                   |     Secrets Audit                 |
-|     Scored Comparison             |                                   |                                   | [TASK-13] Stage 2 Control Path:   |
-| [TASK-21] R1 Polish Pass          |                                   |                                   |     cloud read verified, write    |
-|     (imports, whitespace,         |                                   |                                   |     propagation proven 17 Oct     |
-|     docstrings)                   |                                   |                                   |     (dongle fallback)             |
-| [TASK-22] R2 Named Thresholds &   |                                   |                                   | [TASK-28] Write Allowlist: 3      |
-|     Infeasibility Merge           |                                   |                                   |     settings approved & wired     |
-| [TASK-23] R3 De-duplicate HA      |                                   |                                   |     (PRs #5, #8)                  |
-|     Primitives                    |                                   |                                   |                                   |
-| [TASK-24] R4 Decompose            |                                   |                                   |                                   |
-|     run_optimization,             |                                   |                                   |                                   |
-|     single-source schema          |                                   |                                   |                                   |
-| [TASK-25] R5 Dashboard Template   |                                   |                                   |                                   |
-|     Extraction                    |                                   |                                   |                                   |
-| [TASK-26] R6 Nextcloud Report     |                                   |                                   |                                   |
-|     Consolidation                 |                                   |                                   |                                   |
-| [TASK-27] R7 Code-Version         |                                   |                                   |                                   |
-|     Stamping in Artifacts         |                                   |                                   |                                   |
-| [TASK-30] Forced-Discharge        |                                   |                                   |                                   |
-|     Controller: sell peak surplus |                                   |                                   |                                   |
-|     when it pays AND the reserve  |                                   |                                   |                                   |
-|     covers demand to 02:00 above  |                                   |                                   |                                   |
-|     the 20% floor; plus           |                                   |                                   |                                   |
-|     attribution of the inverter's |                                   |                                   |                                   |
-|     own 16:00-19:00 schedule      |                                   |                                   |                                   |
-|     (approved 17 Oct; allowlist   |                                   |                                   |                                   |
-|     wired in PR #8)               |                                   |                                   |                                   |
-+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
++-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
+| TO DO                             | IN PROGRESS                       | IN TESTING / VERIFICATION         | DONE                              | PROPOSED (needs nod)              |
++-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
+| [TASK-5] Post-Planning Analysis   | [TASK-29] Daily kanban review &   | [TASK-11] Gate 0/4 and cannot     | [TASK-0] Initial Diagnostic       | [P-31] Export-leakage guard:      |
+|     Script                        |     performance triage (cron      |     count: history CSV header     |                                   |     alert when more than 2 kWh    |
+|     (luxpower_post_analysis.py)   |     08:30, run 19 Oct)            |     names 12 columns, rows are    | [TASK-1] Timestamped Backups      |     leaves the battery outside    |
+|                                   |                                   |     12/14/20 wide, so             |                                   |     16:00-19:00 with no           |
+| [TASK-6] Scheduled Cron Jobs for  | [TASK-30] Forced-discharge        |     forecast_parser_version reads | [TASK-2] Real-Time Physical SoC & |     curtailment reason (18 Oct:   |
+|     Post-Pass Review              |     controller: impl d7f0b39 now  |     empty every day. Twin code    |     Drift Calibration Loop        |     6.457 kWh of 6.464).          |
+|                                   |     on origin (branch             |     b1c0802 is merged.            |                                   |                                   |
+| [TASK-8] Automated WebDAV Chart   |     stage2-allowlist-soc-limit),  |                                   | [TASK-3] Date-Aware Tariff Engine | [P-32] History-CSV schema         |
+|     Sync Hook                     |     no PR yet; writes gated on    | [TASK-10] Trial halted 18 Oct     |                                   |     contract: named header,       |
+|                                   |     gate 4/4 and the battery      |     06:29 on owner's instruction  | [TASK-4] Median Load Profiling &  |     append guard, repair tool,    |
+| [TASK-14] Credential Relocation   |     fault clearing                |     (W000 battery comms failure): |     Outlier Guard                 |     and a test that stage1_gate   |
+|     to env file                   |                                   |     both passes (3b8531604bb2,    |                                   |     counts a real parser-v2 day.  |
+|                                   |                                   |     cad8602a8489) and the trial   | [TASK-7] Verification Suite &     |                                   |
+| [TASK-15] Read-Only LuxPower      |                                   |     log (63a580a194b9) are        |     Rollback Safety Guard         | [P-33] Twin metric provenance:    |
+|     Client + Fixtures             |                                   |     paused. No day logged since   |                                   |     virtual_soc (37) and plan     |
+|                                   |                                   |     17 Oct.                       | [TASK-9] Architecture Review      |     expected_soc_1530 (62.4)      |
+| [TASK-16] Dry-Run Executor (plan  |                                   |                                   |     (docs/refactoring-review.md,  |     disagree, and a frozen SoC is |
+|     -> change set)                |                                   |                                   |     PR #3)                        |     scored as forecast skill. Fix |
+|                                   |                                   |                                   |                                   |     fields before any bias refit. |
+| [TASK-17] Interlocks & Safety     |                                   |                                   | [TASK-12] Stage 2 Kanban Cards &  |                                   |
+|     Rails                         |                                   |                                   |     Secrets Audit (71418a3)       | [P-34] Deploy-parity check: alert |
+|                                   |                                   |                                   |                                   |     when live tree HEAD differs   |
+| [TASK-18] Snapshot, Auto-Revert & |                                   |                                   | [TASK-13] Control Path: cloud     |     from origin/main (today       |
+|     Rollback Drill                |                                   |                                   |     read + write propagation      |     b1c0802 vs 2dd76d2).          |
+|                                   |                                   |                                   |     proven (e57cbfd)              |                                   |
+| [TASK-19] Supervised First Live   |                                   |                                   |                                   | [P-35] Fault-aware pass gating:   |
+|     Write (gated on gate 4/4)     |                                   |                                   | [TASK-21] R1 Polish Pass (PR #6,  |     skip charge/export passes     |
+|                                   |                                   |                                   |     merge 85928b6)                |     when battery SoC has not      |
+| [TASK-20] 7-Day Live Trial &      |                                   |                                   |                                   |     advanced for 2h or a W000 is  |
+|     Scored Comparison             |                                   |                                   | [TASK-22] R2 Named Thresholds &   |     open, and alert on the first  |
+|                                   |                                   |                                   |     Infeasibility Merge (PR #6)   |     stale reading.                |
+| [TASK-24] R4 Decompose            |                                   |                                   |                                   |                                   |
+|     run_optimization,             |                                   |                                   | [TASK-23] R3 De-duplicate HA      | [P-36] Trial harness fails open:  |
+|     single-source schema          |                                   |                                   |     Primitives (PR #6)            |     missing evening SoC reports   |
+|                                   |                                   |                                   |                                   |     'floor ok' and a missing Pass |
+| [TASK-25] R5 Dashboard Template   |                                   |                                   | [TASK-28] Write Allowlist: 3      |     2 becomes 0 kWh expected      |
+|     Extraction                    |                                   |                                   |     settings approved & wired     |     export. Require UNKNOWN and a |
+|                                   |                                   |                                   |     (c5b2c07)                     |     gate verdict that names       |
+| [TASK-26] R6 Nextcloud Report     |                                   |                                   |                                   |     missing data.                 |
+|     Consolidation                 |                                   |                                   |                                   |                                   |
+|                                   |                                   |                                   |                                   |                                   |
+| [TASK-27] R7 Code-Version         |                                   |                                   |                                   |                                   |
+|     Stamping in Artifacts         |                                   |                                   |                                   |                                   |
++-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
 ```
 
-## Detailed Implementation Breakdown
+### Board state — 19 Oct 08:30 (daily review run TASK-29)
 
+Three facts the board now reflects, each verified against git, the job store and live
+telemetry, not the plan text:
+
+1. **The trial is halted on purpose, because the battery is faulted.** At 06:28 on 18 Oct the
+   owner messaged "Cancel any optimiser runs. This is because the inverter is broken and the
+   batter..." and within 40 seconds all three jobs were paused: Pass 1 `3b8531604bb2`, Pass 2
+   `cad8602a8489`, Trial Log `63a580a194b9` (`paused_at` 2026-10-18T06:29:02/03/04). The
+   open event is `W000 Communication failure with battery`, muted in
+   `.luxpower_alert_mute.json` with a "notify once on recovery" note. `sensor.luxpower_battery_soc`
+   has been frozen at 71% since 18 Oct 04:07 BST (29 h and counting) while solar and load still
+   update, i.e. the inverter is running solar-only with no usable BMS link. There is no Pass 2
+   row for 18 Oct and no Pass 1 row for 19 Oct, so the 18 Oct figures in this run's report were
+   reconstructed read-only from HA and deliberately NOT appended to the trial CSV. The previous
+   board's "paused with no reason recorded" was wrong - the pause is deliberate and stays until
+   the owner says otherwise.
+2. **The Stage 1 gate cannot count a single day.** `stage1_gate()` reads
+   `forecast_parser_version` from `logs/luxpower_optimizer_history.csv` with `csv.DictReader`, but
+   that file's header names 12 columns while its rows carry 12, 14 and 20 values - the version is
+   an unnamed tail field, so the key is always `""` and every day is filtered out. Gate is 0/4 by
+   construction, considering **0** days. Moot until runs resume, but it is the next thing any
+   resumed day will hit. The same drift family was already fixed for the *trial* CSV by 5979ac9
+   (`trial-log-schema-guard`, on origin, still unreviewed).
+3. **Merged work is not deployed.** The live tree `/opt/data/scripts` sits on `main` at `b1c0802`;
+   `origin/main` is `2dd76d2`, four merges ahead (PRs #3-#6). Cron executes the working tree, so
+   the merged refactors and the golden fixture are not what runs. TASK-30's implementation
+   (`d7f0b39`) is now pushed to `origin/feature/stage2-allowlist-soc-limit` (yesterday it was
+   local-only) but has no PR and is not in `main`.
+
+### Accepted cards — 19 Oct (owner approved: "Yes, work on these today")
+
+P-31, P-32, P-33, P-34, P-35 and P-36 are **accepted**, not proposed. Status of each after
+today's work (branch `feature/trial-integrity-and-gate`):
+
+- **P-32 (history-CSV schema contract) — DONE.** `luxpower_common.guard_csv_header()` refuses to
+  append when a file's header does not match the code, and the optimizer history writer now calls
+  it before every write. `tools/repair_optimizer_history_schema.py` migrates the live file
+  losslessly: row width (12/14/20 values) identifies which of the three schema versions a row was
+  written under, every legacy value is asserted to survive at its own column name, unknown widths
+  abort the run rather than being guessed, and `--apply` takes a timestamped backup first. Proven
+  on a copy of the live file: 38 rows, 38 migrated, 4 carry a readable `forecast_parser_version`
+  afterwards. The gate's data path is now real — a parser-v2 day scores 1/4 in a fixture instead
+  of every day being filtered out by construction.
+- **P-36 (harness fails open) — DONE.** Three specific defects closed and tested: a missing Pass 2
+  row no longer becomes "0 kWh expected export" (so an aborted pass can never look like an
+  accurate forecast); a missing evening SoC is stored as unknown and printed as `UNKNOWN — no SoC
+  samples`, not `-> ok`; and `stage1_gate` now says `UNREADABLE — 0/4 but no day can count yet`
+  with the reason, instead of a bare 0/4.
+- **P-35 / heartbeat (new `luxpower_trial_heartbeat.py`) — DONE (read-only).** Alerts once per
+  condition, announces recovery, and re-alerts on recurrence. Detects: paused optimizer jobs,
+  an expected pass with no row, battery SoC unchanged for >2 h, an unreadable SoC sensor, and
+  reports any active muted fault as context. On the live system today it immediately flags the
+  three paused jobs and a 29.3 h-frozen SoC — the 30-hour silent halt that this whole check exists
+  because of.
+- **Installer hand-off — DONE.** `docs/installer-battery-fault-checklist.md`: verified symptom
+  data, the CAN/RS485 topology and DIP tables from HANCHU's manual, an ordered seven-step check
+  list, three explicit "do not"s, and the questions to put to HANCHU and LuxPower.
+- **P-31 / P-33 — still open, deliberately.** Both are ratio-style metrics computed from data
+  that is currently meaningless (a frozen SoC and a halted trial). P-33's real blocker is
+  provenance: `virtual_soc` (37) and plan `expected_soc_1530` (62.4) come from different sources,
+  so a bias refit would be fitting a defect. P-31's leakage figure (6.457 kWh on 18 Oct) is a
+  solar-only artefact, not a strategy failure.
+
+Still outstanding and NOT done today: P-34 (deploy parity — the live tree is on `b1c0802` while
+`origin/main` is `2dd76d2`; cron executes the working tree, so this needs an owner decision on
+when to roll the live tree forward), and TASK-30's `d7f0b39`, which still has no PR.
+
+## Detailed Implementation Breakdown
 ### Task 1: Timestamped Backup Creation
 - Copy `/opt/data/scripts/luxpower_optimizer.py` to `/opt/data/scripts/backups/luxpower_optimizer.py.bak.$(date +%Y%m%dT%H%M%S)`.
 - Ensure fallback restoration path is verified.
@@ -124,11 +189,18 @@ The optimization engine prioritizes **Minimizing Grid Spend** above **Maximizing
 
 ## Stage 0 / Stage 1: Trial Instrumentation & Twin Accuracy
 
-### TASK-10 - Expectation-vs-Actual Trial Harness (Stage 0) - DONE
+### TASK-10 - Expectation-vs-Actual Trial Harness (Stage 0) - HALTED
 Read-only harness (`luxpower_optimizer_trial_log.py`, `luxpower_trial_log.sh`) logging one row per
 operating day (02:00 -> 02:00): forecast vs actual solar, predicted vs actual SoC@15:30, peak-window
 export, exported-energy leakage outside 16:00-19:00, evening SoC floor breach, expected vs realised
 cash. Cron job `63a580a194b9` runs daily at 08:00 and prints a `stage1_gate: N/4 days` line.
+**Halted 18 Oct 06:29 with both passes, at the owner's instruction while the battery BMS link was
+down (`W000`). Last logged day is 17 Oct. Do not re-enable before the fault clears.**
+
+Known fail-open defects to fix with P-36: `min_value_between` returning `None` is rendered as
+"floor ok" rather than unknown, a missing Pass 2 row becomes `expected_export = 0.0`, and
+`expected_soc_1530` is taken from the history CSV's `virtual_soc` (37.0 for 18 Oct) while the plan
+artifact's `expected_soc_1530` was 62.4 - two different quantities under one label.
 
 ### TASK-11 - Twin Forecast Accuracy (Stage 1) - IN VERIFICATION
 Root cause of the 60-point afternoon SoC error: the forecast parser collapsed today's, tomorrow's
@@ -161,6 +233,8 @@ inverter, changing **only** the six approved settings: `ac_charge_enable`, `ac_c
 (reserved - the 16:00-19:00 window is not moved for now). The charge window was *already*
 02:00-05:00, so enable+window alone would have changed nothing; the SOC limits are the levers that
 actually modulate behaviour. Export power limits and the export window remain not approved.
+Implementation `d7f0b39` (six-setting allowlist) is on `origin/feature/stage2-allowlist-soc-limit`
+with no PR yet; nothing can be exercised while the trial is halted and no writes are permitted.
 
 **Forced-discharge controller (TASK-30, approved 17 Oct):** the optimiser may lower the inverter's
 forced-discharge SOC limit - fixed at 70% since before the trial, which caps peak export at ~3.0 kWh

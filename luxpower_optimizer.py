@@ -369,20 +369,20 @@ def write_plan_artifact(plan):
 
 def log_execution_csv(record):
     """Append one execution row, writing the header only when the file is new.
+
+    Refuses to append when the file's header does not match the current schema.
+    The live file was created under the 12-column v1 schema while the code
+    writes 20 columns, so every row for months went in misaligned: `status`
+    read back as `soc_drift_percent`, `forecast_parser_version` never existed
+    as a readable column at all, and the Stage 1 gate - which counts only rows
+    stamped with the current parser version - could never count a single day.
     """
     os.makedirs(os.path.dirname(CSV_LOG_FILE), exist_ok=True)
-    write_header = not os.path.exists(CSV_LOG_FILE)
-    headers = [
-        "timestamp", "execution_pass", "physical_soc", "virtual_soc",
-        "solar_forecast_today_kwh", "target_cutoff_soc", "ac_charge_action",
-        "exportable_surplus_kwh", "export_target_watts", "arbitrage_viable",
-        "estimated_savings_gbp", "status", "soc_drift_percent", "calibration_event",
-        "forecast_parser_version", "anchor_soc", "anchor_source",
-        "solar_calibration_factor", "calibration_days", "feasible",
-    ]
+    lpc.guard_csv_header(CSV_LOG_FILE, lpc.HISTORY_CSV_FIELDS, label="optimizer history")
+    new = not os.path.exists(CSV_LOG_FILE) or os.path.getsize(CSV_LOG_FILE) == 0
     with open(CSV_LOG_FILE, "a", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=headers, extrasaction="ignore")
-        if write_header:
+        writer = csv.DictWriter(f, fieldnames=lpc.HISTORY_CSV_FIELDS, extrasaction="ignore")
+        if new:
             writer.writeheader()
         writer.writerow(record)
 

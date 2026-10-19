@@ -8,9 +8,11 @@ time-weighted energy integration, tariff tiers and the operating-day window.
 Duplicated copies of these drifted apart once already.
 """
 
+import csv
 import datetime
 import json
 import math
+import os
 import sys
 import urllib.parse
 import urllib.request
@@ -281,3 +283,75 @@ def update_ha_sensor(ha_config, entity_id, state_val, attributes=None):
     except Exception as e:
         print(f"Failed to update HA entity {entity_id}: {e}", file=sys.stderr)
         return False
+
+
+# --------------------------------------------------------------------------
+# CSV schema contracts
+# --------------------------------------------------------------------------
+# Both CSVs this suite writes are append-only, and DictWriter writes using the
+# *current* field list. Adding a column to the code therefore does not change a
+# header that already exists: the next row goes in with more values than the
+# header has, every value past the insertion point reads back under the wrong
+# name, and the tail is dropped. That happened to both files.
+
+class SchemaDriftError(RuntimeError):
+    """A CSV file was created under a different column set than the code expects."""
+
+
+# Column sets the optimizer history CSV has been written under, in the order they
+# were introduced. Row width identifies which one a given row was written with,
+# which is the only evidence available - the file has one header, written by the
+# first version.
+HISTORY_CSV_SCHEMA_VERSIONS = {
+    12: ("v1", (
+        "timestamp", "execution_pass", "physical_soc", "virtual_soc",
+        "solar_forecast_today_kwh", "target_cutoff_soc", "ac_charge_action",
+        "exportable_surplus_kwh", "export_target_watts", "arbitrage_viable",
+        "estimated_savings_gbp", "status",
+    )),
+    14: ("v2", (
+        "timestamp", "execution_pass", "physical_soc", "virtual_soc",
+        "solar_forecast_today_kwh", "target_cutoff_soc", "ac_charge_action",
+        "exportable_surplus_kwh", "export_target_watts", "arbitrage_viable",
+        "estimated_savings_gbp", "status", "soc_drift_percent", "calibration_event",
+    )),
+    20: ("v3", (
+        "timestamp", "execution_pass", "physical_soc", "virtual_soc",
+        "solar_forecast_today_kwh", "target_cutoff_soc", "ac_charge_action",
+        "exportable_surplus_kwh", "export_target_watts", "arbitrage_viable",
+        "estimated_savings_gbp", "status", "soc_drift_percent", "calibration_event",
+        "forecast_parser_version", "anchor_soc", "anchor_source",
+        "solar_calibration_factor", "calibration_days", "feasible",
+    )),
+}
+
+# Current optimizer history schema. Single source of truth: the writer, the
+# readers and the repair tool must all agree, and the Stage 1 gate reads
+# forecast_parser_version from this file.
+HISTORY_CSV_FIELDS = HISTORY_CSV_SCHEMA_VERSIONS[20][1]
+
+
+def schema_for_width(width):
+    """(version_label, fields) for a row of `width` values, or (None, None)."""
+    return HISTORY_CSV_SCHEMA_VERSIONS.get(width, (None, None))
+
+
+def guard_csv_header(path, fields, label="CSV"):
+    """Raise SchemaDriftError unless `path` is new/empty or already matches `fields`.
+
+    Called before every append. Silently writing a misaligned row into an
+    append-only trial record is worse than failing the run: the values stay
+    plausible and the damage is only visible much later, if at all.
+    """
+    if not os.path.exists(path) or os.path.getsize(path) == 0:
+        return
+    with open(path, newline="") as f:
+        existing = next(csv.reader(f), [])
+    if existing != list(fields):
+        raise SchemaDriftError(
+            f"{label} {path} header has {len(existing)} columns but the code writes "
+            f"{len(fields)}. Missing: {[c for c in fields if c not in existing]}; "
+            f"unexpected: {[c for c in existing if c not in fields]}. "
+            "Refusing to append a misaligned row - migrate the file first "
+            "(tools/repair_optimizer_history_schema.py for the history CSV)."
+        )
