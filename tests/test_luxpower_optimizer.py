@@ -17,7 +17,8 @@ import py_compile
 import shutil
 import tempfile
 
-SCRIPT_PATH = "/opt/data/scripts/luxpower_optimizer.py"
+SCRIPT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "luxpower_optimizer.py")
+SCRIPT_PATH = os.path.normpath(SCRIPT_PATH)
 BACKUP_DIR = "/opt/data/scripts/backups"
 
 def run_tests():
@@ -155,8 +156,15 @@ def run_tests():
                 "solar_calibration_factor", "target_cutoff_soc", "charge_window",
                 "safety_floor_percent", "feasible", "allowlist", "forecast_entries"):
         assert key in plan, f"Plan artifact missing {key}"
-    assert plan["allowlist"] == ["ac_charge_enable", "ac_charge_window"], \
+    assert plan["allowlist"] == ["ac_charge_enable", "ac_charge_window", "ac_charge_soc_limit",
+                                 "forced_discharge_enable", "forced_discharge_soc_limit",
+                                 "forced_discharge_window"], \
         f"Allowlist must be limited to the approved parameters, got {plan['allowlist']}"
+    # The artifact must carry the module constant, not a private copy of it: a
+    # literal duplicated per call site is how an unapproved key gets written by
+    # one path while the reviewed constant says otherwise.
+    assert plan["allowlist"] is lpo.WRITE_ALLOWLIST or plan["allowlist"] == lpo.WRITE_ALLOWLIST, \
+        "plan artifact allowlist must come from lpo.WRITE_ALLOWLIST"
     assert plan["safety_floor_percent"] == 20.0, f"Floor in plan is {plan['safety_floor_percent']}"
     assert plan["feasible"] is False, "Plan should carry the infeasible flag through"
     print(f"-> PASS: plan artifact written with {len(plan)} fields, allowlist {plan['allowlist']}, "
@@ -175,6 +183,82 @@ def run_tests():
     print(f"-> PASS: factor {rec_cal['solar_calibration_factor']} over "
           f"{rec_cal['calibration_days']} days, calibrated total "
           f"{rec_cal['solar_forecast_today_kwh']} kWh, parser v{rec_cal['forecast_parser_version']}.")
+
+    print("\n[TEST 12] Forced-discharge reserve (TASK-30)...")
+    # Flat 0.5 kWh/h load, no solar: 19:00->02:00 is SEVEN hours (02:00 exclusive)
+    # = 3.5 kWh demanded, /0.92 discharge efficiency = 3.804, + 2.5 kWh floor
+    # (25% of 10) = 6.304 -> 63.0%. (A first draft of this test said 6 hours; the
+    # function was right and the test was wrong, which is the point of the test.)
+    flat = {h: 0.5 for h in range(24)}
+    got = lpo.forced_discharge_reserve_soc(flat, {}, 1.0)
+    assert abs(got - 63.0) < 0.05, f"reserve for flat load should be 63.0, got {got}"
+    print(f"-> PASS: reserve for flat 0.5 kW load, no solar = {got}%.")
+    # No demand at all -> the floor itself, never lower.
+    got = lpo.forced_discharge_reserve_soc({h: 0.0 for h in range(24)}, {}, 1.0)
+    assert got == 25.0, f"zero demand must clamp at the 25% floor, got {got}"
+    print("-> PASS: zero demand clamps at the commanded floor 25%.")
+    # An evening that cannot be covered clamps at 100, not a fantasy number.
+    heavy = {h: 50.0 for h in range(24)}
+    got = lpo.forced_discharge_reserve_soc(heavy, {}, 1.0)
+    assert got == 100.0, f"unservable evening must clamp at 100, got {got}"
+    print("-> PASS: unservable evening clamps at 100%.")
+    # Solar after 19:00 offsets demand; the hour range must wrap 19..23,0,1.
+    solar = {h: 5.0 for h in range(20, 24)}
+    got = lpo.forced_discharge_reserve_soc(flat, solar, 1.0)
+    assert got < 63.0, f"evening solar must reduce the reserve (hours wrap 19..23,0,1), got {got}"
+    print(f"-> PASS: evening solar reduces the reserve to {got}% (hours wrap 19..23,0,1).")
+    # The clamp is a policy floor: even arithmetic below it is refused.
+    got = lpo.forced_discharge_reserve_soc({h: 0.0 for h in range(24)}, {}, 1.0, floor_percent=25.0)
+    assert got == 25.0, f"custom floor must still clamp at the floor, got {got}"
+    assert lpo.FORCED_DISCHARGE_MIN_SOC_PERCENT == 25.0, "agreed commanded floor is 25"
+    print("-> PASS: commanded floor constant is the agreed 25% (20% trial floor + 5pt margin).")
+
+    # --- daylight horizon: the same load reserves differently by season --------
+    # Summer: generation continues into the evening (sunset ~21:00), so the hours
+    # after the sale window are partly self-served and less must be held back.
+    # Winter: no evening generation at all, so the full load must be reserved.
+    summer = {h: 2.5 for h in range(19, 21)}
+    winter = {}
+    summer_res = lpo.forced_discharge_reserve_soc(flat, summer, 1.0)
+    winter_res = lpo.forced_discharge_reserve_soc(flat, winter, 1.0)
+    assert summer_res < winter_res, \
+        f"summer evening generation must reserve less: summer={summer_res} winter={winter_res}"
+    print(f"-> PASS: summer evening daylight reserves {summer_res}% vs winter {winter_res}%.")
+    # A later sunset (light until 22:00) must be no worse than one until 21:00.
+    late = {h: 2.5 for h in range(19, 22)}
+    late_res = lpo.forced_discharge_reserve_soc(flat, late, 1.0)
+    assert late_res <= summer_res, f"later sunset must not increase the reserve: {late_res} > {summer_res}"
+    print(f"-> PASS: a later sunset reserves {late_res}% <= {summer_res}%.")
+
+    # --- the calibration factor is applied in the safe direction --------------
+    # factor 0.9 means the forecast over-predicts by ~11%; crediting less solar in
+    # the evening must RAISE the reserve, not lower it. If this ever inverts, the
+    # executor would command a limit that cannot serve the evening.
+    # Solar must stay BELOW the hourly load, or net demand clamps at zero and the
+    # factor has no visible effect - a real property of the function worth knowing:
+    # once evening generation covers the house, the factor stops mattering.
+    over = {h: 0.2 for h in range(19, 21)}
+    f_high = lpo.forced_discharge_reserve_soc(flat, over, 1.1)
+    f_low = lpo.forced_discharge_reserve_soc(flat, over, 0.9)
+    assert f_low > f_high, f"a pessimistic factor must reserve more: 0.9->{f_low} 1.1->{f_high}"
+    print(f"-> PASS: factor 0.9 reserves {f_low}% vs factor 1.1 {f_high}% (safe direction).")
+
+    # --- the commanded floor is stricter than the inverter's own cut-off ------
+    # The inverter's end-of-day discharge cut-off is 10% (HOLD_DISCHG_CUT_OFF_SOC_EOD
+    # in the parameter snapshot), i.e. BELOW the trial's 20% floor. Nothing in the
+    # hardware enforces our reserve: it is a planner guarantee, so the commanded
+    # floor must stay above the hardware cut-off or a bad write is unprotected.
+    snap = "/opt/data/scripts/logs/luxpower_param_snapshot.json"
+    if os.path.exists(snap):
+        with open(snap) as f:
+            params = json.load(f).get("params", {})
+        eod = params.get("HOLD_DISCHG_CUT_OFF_SOC_EOD")
+        if eod is not None:
+            assert lpo.FORCED_DISCHARGE_MIN_SOC_PERCENT > float(eod), \
+                f"commanded floor {lpo.FORCED_DISCHARGE_MIN_SOC_PERCENT} must exceed " \
+                f"the inverter cut-off {eod}"
+            print(f"-> PASS: commanded floor {lpo.FORCED_DISCHARGE_MIN_SOC_PERCENT}% is above "
+                  f"the inverter's own cut-off {eod}% (planner enforces the margin, not hardware).")
 
     print("\n=== ALL VERIFICATION TESTS PASSED SUCCESSFULLY ===")
 

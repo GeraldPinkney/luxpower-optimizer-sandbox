@@ -58,7 +58,11 @@
     "plan": {
       "allowlist": [
         "ac_charge_enable",
-        "ac_charge_window"
+        "ac_charge_window",
+        "ac_charge_soc_limit",
+        "forced_discharge_enable",
+        "forced_discharge_soc_limit",
+        "forced_discharge_window"
       ],
       "anchor_soc": 30.0,
       "anchor_source": "physical",
@@ -71,6 +75,7 @@
       "export_window": null,
       "exportable_surplus_kwh": null,
       "feasible": true,
+      "forced_discharge_reserve_soc": 75.0,
       "forecast_entries": [
         {
           "entity": "sensor.solar_forecast",
@@ -179,7 +184,11 @@
     "plan": {
       "allowlist": [
         "ac_charge_enable",
-        "ac_charge_window"
+        "ac_charge_window",
+        "ac_charge_soc_limit",
+        "forced_discharge_enable",
+        "forced_discharge_soc_limit",
+        "forced_discharge_window"
       ],
       "anchor_soc": 42.0,
       "anchor_source": "physical",
@@ -192,6 +201,7 @@
       "export_window": null,
       "exportable_surplus_kwh": null,
       "feasible": true,
+      "forced_discharge_reserve_soc": 75.0,
       "forecast_entries": [
         {
           "entity": "sensor.solar_forecast",
@@ -300,7 +310,11 @@
     "plan": {
       "allowlist": [
         "ac_charge_enable",
-        "ac_charge_window"
+        "ac_charge_window",
+        "ac_charge_soc_limit",
+        "forced_discharge_enable",
+        "forced_discharge_soc_limit",
+        "forced_discharge_window"
       ],
       "anchor_soc": 42.0,
       "anchor_source": "physical",
@@ -313,6 +327,7 @@
       "export_window": null,
       "exportable_surplus_kwh": null,
       "feasible": true,
+      "forced_discharge_reserve_soc": 75.0,
       "forecast_entries": [
         {
           "entity": "sensor.solar_forecast",
@@ -421,7 +436,11 @@
     "plan": {
       "allowlist": [
         "ac_charge_enable",
-        "ac_charge_window"
+        "ac_charge_window",
+        "ac_charge_soc_limit",
+        "forced_discharge_enable",
+        "forced_discharge_soc_limit",
+        "forced_discharge_window"
       ],
       "anchor_soc": 22.0,
       "anchor_source": "physical",
@@ -434,6 +453,7 @@
       "export_window": null,
       "exportable_surplus_kwh": null,
       "feasible": false,
+      "forced_discharge_reserve_soc": 100.0,
       "forecast_entries": [
         {
           "entity": "sensor.solar_forecast",
@@ -546,7 +566,11 @@
     "plan": {
       "allowlist": [
         "ac_charge_enable",
-        "ac_charge_window"
+        "ac_charge_window",
+        "ac_charge_soc_limit",
+        "forced_discharge_enable",
+        "forced_discharge_soc_limit",
+        "forced_discharge_window"
       ],
       "anchor_soc": 82.0,
       "anchor_source": "physical",
@@ -559,6 +583,7 @@
       },
       "exportable_surplus_kwh": 0.0,
       "feasible": true,
+      "forced_discharge_reserve_soc": 75.0,
       "forecast_entries": [
         {
           "entity": "sensor.solar_forecast",
@@ -674,7 +699,11 @@
     "plan": {
       "allowlist": [
         "ac_charge_enable",
-        "ac_charge_window"
+        "ac_charge_window",
+        "ac_charge_soc_limit",
+        "forced_discharge_enable",
+        "forced_discharge_soc_limit",
+        "forced_discharge_window"
       ],
       "anchor_soc": 46.0,
       "anchor_source": "physical",
@@ -687,6 +716,7 @@
       },
       "exportable_surplus_kwh": 0.0,
       "feasible": true,
+      "forced_discharge_reserve_soc": 75.0,
       "forecast_entries": [
         {
           "entity": "sensor.solar_forecast",
@@ -800,7 +830,11 @@
     "plan": {
       "allowlist": [
         "ac_charge_enable",
-        "ac_charge_window"
+        "ac_charge_window",
+        "ac_charge_soc_limit",
+        "forced_discharge_enable",
+        "forced_discharge_soc_limit",
+        "forced_discharge_window"
       ],
       "anchor_soc": 46.0,
       "anchor_source": "physical",
@@ -813,6 +847,7 @@
       },
       "exportable_surplus_kwh": 0.0,
       "feasible": true,
+      "forced_discharge_reserve_soc": 75.0,
       "forecast_entries": [
         {
           "entity": "sensor.solar_forecast",

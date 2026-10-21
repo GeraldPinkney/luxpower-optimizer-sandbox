@@ -41,9 +41,69 @@ MAX_PLAUSIBLE_LOAD_W = 15000.0    # higher = sensor glitch, dropped not clamped
 # Hardware & System Constants
 BATTERY_CAPACITY_KWH = 10.0      # Usable battery capacity (kWh)
 MIN_BUFFER_PERCENT = 20.0         # Minimum safety reserve floor (%) - agreed for 17-23 Oct trial
+
+# The only settings a Stage 2 executor may ever write, in the order they were
+# approved. Nothing else may be added without explicit approval, and the write
+# client must refuse any key not in this list rather than trusting its caller.
+#   ac_charge_enable     -> FUNC_AC_CHARGE                     (approved 17 Oct)
+#   ac_charge_window     -> HOLD_AC_CHARGE_{START,END}_{HOUR,MINUTE} (approved 17 Oct)
+#   ac_charge_soc_limit  -> HOLD_AC_CHARGE_SOC_LIMIT           (approved 17 Oct)
+# ac_charge_soc_limit was added because the inverter's AC charge window is
+# ALREADY 02:00-05:00, so enable+window alone would change nothing - the SOC
+# limit is the only allowlisted lever that actually modulates the charge.
+#
+#   forced_discharge_enable    -> FUNC_FORCED_DISCHG_EN               (approved 17 Oct)
+#   forced_discharge_soc_limit -> HOLD_FORCED_DISCHG_SOC_LIMIT        (approved 17 Oct)
+#   forced_discharge_window    -> HOLD_FORCED_DISCHARGE_{START,END}_{HOUR,MINUTE}
+#                                                        (approved 17 Oct, RESERVED:
+#   the 16:00-19:00 window is not moved for now - one lever at a time)
+#
+# forced discharge is the DISCHARGE-side lever: the inverter sells the battery
+# down to its SOC limit during 16:00-19:00. It has been fixed at 70% since
+# before the trial, capping peak export at ~3.0 kWh while the plan predicted
+# 5.53 - the export shortfall is the cap, not the model. The optimiser may
+# lower that limit, but NEVER below FORCED_DISCHARGE_MIN_SOC_PERCENT.
+WRITE_ALLOWLIST = ["ac_charge_enable", "ac_charge_window", "ac_charge_soc_limit",
+                   "forced_discharge_enable", "forced_discharge_soc_limit",
+                   "forced_discharge_window"]
+
+# Commanded forced-discharge floor: the trial's 20% safety floor plus a 5-point
+# forecast-error margin, agreed 17 Oct. REVIEW when the evening SoC error rate
+# falls under the Stage 1 gate threshold - until then the executor must refuse
+# to command any limit below this, whatever the arithmetic says.
+FORCED_DISCHARGE_MIN_SOC_PERCENT = 25.0
 ETA_CHARGE = 0.94                # Battery charge efficiency
 ETA_DISCHARGE = 0.92             # Battery discharge efficiency
 ETA_RTL = ETA_CHARGE * ETA_DISCHARGE # Round-trip efficiency (~86.5%)
+
+
+def forced_discharge_reserve_soc(load_profile, solar_forecast, solar_factor,
+                                 floor_percent=None, start_hour=19, end_hour=2):
+    """Lowest SoC the inverter may be driven to while selling the evening peak.
+
+    The forced-discharge window (16:00-19:00) sells the battery down to this
+    limit; after 19:00 the house runs on the battery until 02:00. So the limit
+    must leave enough energy to serve 19:00->02:00 demand - at discharge
+    efficiency, since each kWh delivered draws 1/ETA_DISCHARGE from the battery -
+    plus the safety reserve floor. Returns a percentage clamped to
+    [floor_percent, 100].
+
+    This is the value the executor writes to HOLD_FORCED_DISCHG_SOC_LIMIT, and
+    the reason a fixed 70% limit both under-sells the peak and over-states what
+    is safe on a heavy evening: the true reserve moves with the forecast.
+    """
+    if floor_percent is None:
+        floor_percent = FORCED_DISCHARGE_MIN_SOC_PERCENT
+    hours = list(range(start_hour, 24)) + list(range(0, end_hour))
+    demand_kwh = 0.0
+    for h in hours:
+        net = (load_profile.get(h, DEFAULT_HOURLY_LOAD_KWH)
+               - solar_forecast.get(h, 0.0) * solar_factor)
+        if net > 0:
+            demand_kwh += net / ETA_DISCHARGE
+    reserve_kwh = demand_kwh + (BATTERY_CAPACITY_KWH * floor_percent / 100.0)
+    return min(100.0, max(floor_percent,
+                          round(reserve_kwh / BATTERY_CAPACITY_KWH * 100.0, 1)))
 
 INVERTER_MAX_POWER_W = 3000.0    # Max inverter charge/discharge power (W)
 
@@ -481,6 +541,12 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True):
     min_buffer_kwh = (MIN_BUFFER_PERCENT / 100.0) * BATTERY_CAPACITY_KWH
     previous_virtual_end_of_day = virtual_state.get("virtual_soc_end_of_day")
 
+    # TASK-30: the evening reserve floor, computed from this pass's own forecast.
+    # Stored in the plan artifact; the executor writes it to the inverter later,
+    # behind the interlocks, once the Stage 1 gate passes.
+    forced_discharge_reserve = forced_discharge_reserve_soc(
+        load_profile, solar_forecast, solar_factor)
+
     if mode == "PASS_1_MORNING":
         # Anchor on the observed physical SoC in both modes. Dry-run previously
         # re-anchored each morning to the previous evening's *simulation*, so the
@@ -560,7 +626,8 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True):
             "expected_soc_1530": virtual_soc_1530,
             "exportable_surplus_kwh": None, "export_window": None,
             "safety_floor_percent": MIN_BUFFER_PERCENT, "feasible": feasible,
-            "allowlist": ["ac_charge_enable", "ac_charge_window"],
+            "forced_discharge_reserve_soc": forced_discharge_reserve,
+            "allowlist": WRITE_ALLOWLIST,
             "status": pass_status,
         }
 
@@ -641,7 +708,8 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True):
             "export_window": {"start": f"{lpc.PEAK_WINDOW[0]:02d}:00",
                               "end": f"{lpc.PEAK_WINDOW[1]:02d}:00"},
             "safety_floor_percent": MIN_BUFFER_PERCENT, "feasible": True,
-            "allowlist": ["ac_charge_enable", "ac_charge_window"],
+            "forced_discharge_reserve_soc": forced_discharge_reserve,
+            "allowlist": WRITE_ALLOWLIST,
             "status": record["status"],
         }
 
