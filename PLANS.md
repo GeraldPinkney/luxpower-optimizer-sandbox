@@ -138,6 +138,91 @@ Still outstanding and NOT done today: P-34 (deploy parity — the live tree is o
 `origin/main` is `2dd76d2`; cron executes the working tree, so this needs an owner decision on
 when to roll the live tree forward), and TASK-30's `d7f0b39`, which still has no PR.
 
+### Accepted cards — 20 Oct (owner approved: "Yes, add new tasks 40 & 41")
+
+#### P-40 — Push and tag `d7f0b39` before the approved controller can be lost
+
+**Risk: none. Effort: ~5 minutes. Do this first.**
+
+Verified 21 Oct: `refs/heads/feature/stage2-allowlist-soc-limit` **no longer exists on origin**, and
+`git branch -r --contains d7f0b39` returns **0** remote branches while `git tag --contains d7f0b39`
+returns **0** tags. TASK-30's approved forced-discharge reserve (allowlist extended to six settings)
+survives only as a *local* branch — present in four local clones on 21 Oct, so not lost today, but
+nothing on the remote references it. A re-clone, a disk loss, or a `git gc --prune` in the last clone
+holding it takes it away permanently, and an approved Stage 2 controller is not reconstructible from a
+description.
+
+**Do:** push the branch to origin, create an annotated tag, and record both here.
+
+- `git push origin feature/stage2-allowlist-soc-limit`
+- `git tag -a stage2-allowlist-soc-limit-d7f0b39 d7f0b39 -m "TASK-30 forced-discharge reserve, approved 16 Oct; unmerged, preserved"`, then `git push origin --tags`
+- Verify: `git ls-remote origin | grep -c d7f0b39` is non-zero and `git branch -r --contains d7f0b39` is non-empty.
+- Optional follow-up (not this card): open the PR so it stops being an orphan branch. Merge decision
+  stays with the owner.
+
+#### P-41 — Read-only shadow Pass 1, so forecaster evidence accrues while the battery is faulted
+
+**Effort: ~3h.**
+
+Four operating days are now dark and the Stage 1 gate clock restarts from zero on resume. But the
+*solar* half of the forecaster can still be measured while the battery is dead, because it does not
+depend on the BMS at all: over the last five usable days the forecast has run a median **+38%**
+over-forecast (2.085 kWh actual on 20 Oct against an 820 W peak, weather-driven). That is real,
+actionable evidence sitting unused, and every further paused day throws more of it away.
+
+**Do:** run the forecasting path in a read-only shadow mode that:
+1. makes no inverter writes and cannot be confused with a control action (the six-setting allowlist is
+   untouched, and no optimizer pass is executed);
+2. appends to a **separate** shadow CSV — never the trial CSV — carrying `data_quality=SHADOW` and the
+   code-version stamp, so shadow rows can never be counted as measured days;
+3. scores **solar forecast error only**. SoC, export and cash require a live battery and must be left
+   blank, not zero (the P-36 lesson: absence is not a measurement);
+4. is scheduled so a run that silently stops is itself a heartbeat condition.
+
+**Explicit non-goal:** this does not resume the trial. It accrues forecaster evidence and nothing else.
+Anything that could be mistaken for the Stage 1 gate counting a day is out of scope.
+
+#### P-42 — Return to service after the HANCHU battery replacement
+
+**Status: scheduled, not actionable until the owner is physically present.** Recorded 21 Oct on the
+owner's instruction: *"I've organised a battery replacement by hanchu, but it will not be until I am
+back. I cannot resolve the battery restart either until I am physically present."*
+
+The owner returns **30 Oct**, so the bank is expected to be replaced on or after **31 Oct**: the system
+runs battery-less for a further ~10 days and the trial stays paused for that whole window. **Nothing on
+the board may assume a battery, a moving SoC, or a resumable trial before then.** No remote restart will
+be attempted — LuxPower's W000 guidance (cable, battery brand, contact them) is exhausted, and the fault
+is now a hardware replacement rather than a diagnostic problem.
+
+Days **18 Oct – replacement date are void**: faulted, never scored, never counted by the Stage 1 gate.
+
+**When the new bank is fitted, in this order:**
+1. **Physical verification** (installer, `docs/installer-battery-fault-checklist.md`): CAN lead to the
+   primary unit's CAN port, primary DIP `6:ON` / `1-5:OFF`, subordinate addresses, RS485 chain, all
+   units powered in order (primary first).
+2. **Live BMS proof, not absence-of-alarm**: `bmsCharge true`, `bmsDischarge true`, `maxChgCurr > 0`,
+   `tBat` plausible (not the 0 °C seen throughout the fault), reported module count = 3, `W000`/`W004`
+   closed. A closed event alone is not proof; the BMS permission flags are.
+3. **SoC liveness for 24 h** before any day is scored — the gate must not see a frozen number twice.
+4. **Deploy + migrate in one window**: live tree to merged `main`, then the history CSV migration, then
+   confirm the heartbeat is green *before* the optimizer runs.
+5. **Resume the jobs** in order: Pass 1 (02:00), Pass 2 (15:30), Trial Log (08:00); verify a row lands
+   for the next operating day before leaving it unattended. Clear `.luxpower_known_outage.json` first.
+6. **Clear the W000 mute** and confirm the single recovery notice fired.
+7. **Calibration decision**: with the BMS link healthy a full-charge calibration is meaningful — but it
+   is the inverter's periodic feature, not a HANCHU mode (HANCHU publishes none). Run it once after
+   replacement to reset SOC, not as a fix.
+8. **Re-baseline, do not back-fill**: the gate clock restarts on the first clean day. Void days stay
+   void; nothing is reconstructed into the trial CSV.
+
+**Effort:** ~1h of engineering around an installer visit. **Risk:** medium — it touches cron, the live
+tree and the trial record in one window, which is why it is one runbook rather than four changes.
+
+**Not yet accepted, needs a nod:** P-38 and P-39 (P-38 has since been delivered in PR #12).
+
+**Also still unowned:** nothing on this board tracks the hardware escalation itself beyond the installer
+checklist; the case follows the replacement booked with HANCHU.
+
 ## Repo boundary
 
 ### P-37 — Extract non-optimizer tooling, and make repo membership a checked property
