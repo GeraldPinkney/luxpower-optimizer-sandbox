@@ -32,14 +32,36 @@ import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import luxpower_common as lpc  # noqa: E402
+import luxpower_watch  # noqa: E402
 from luxpower_common import load_ha_env  # noqa: E402
 
-SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
-HISTORY_CSV = os.path.join(SCRIPTS_DIR, "logs", "luxpower_optimizer_history.csv")
-JOBS_JSON = os.path.join(os.path.dirname(SCRIPTS_DIR), "cron", "jobs.json")
-STATE_FILE = os.path.join(SCRIPTS_DIR, ".luxpower_heartbeat_state.json")
-MUTE_FILE = os.path.join(SCRIPTS_DIR, ".luxpower_alert_mute.json")
+# The data this check reads is NOT the code it ships with. Resolving paths from
+# __file__ meant that running the same code from a git worktree looked in the
+# worktree for logs/ and cron/jobs.json and reported "history CSV missing" -
+# a false alarm caused by the check itself, which is the one thing a monitor
+# must never do. The canonical locations are the live tree and the cron store;
+# both are overridable for tests and for a future relocation.
+CANONICAL_DATA_DIR = "/opt/data/scripts"
+CANONICAL_JOBS = "/opt/data/cron/jobs.json"
 SOC_ENTITY = "sensor.luxpower_battery_soc"
+
+
+def resolve_paths(data_dir=None, jobs_file=None):
+    """Where the heartbeat reads its inputs from. Never derived from __file__."""
+    d = data_dir or os.environ.get("LUXPOWER_DATA_DIR") or CANONICAL_DATA_DIR
+    return {
+        "data_dir": d,
+        "history": os.path.join(d, "logs", "luxpower_optimizer_history.csv"),
+        "state": os.path.join(d, ".luxpower_heartbeat_state.json"),
+        "mute": (os.environ.get("LUXPOWER_ALERT_MUTE")
+                 or os.path.join(d, ".luxpower_alert_mute.json")),
+        "outage": os.path.join(d, ".luxpower_known_outage.json"),
+        "jobs": jobs_file or os.environ.get("LUXPOWER_CRON_JOBS") or CANONICAL_JOBS,
+    }
+
+
+# Conditions that are the *expected* state during a known, scheduled outage.
+OUTAGE_SUPPRESSED = ("jobs_paused", "soc_stale", "pass_missing")
 
 STALE_HOURS = 2.0
 # When each pass should already have written a row, as local time.
@@ -62,7 +84,7 @@ def save_state(path, state):
     os.replace(tmp, path)
 
 
-def read_passes(day, path=HISTORY_CSV):
+def read_passes(day, path):
     """Set of execution_pass values logged for the operating day `day`."""
     seen = set()
     if not os.path.exists(path):
@@ -93,7 +115,7 @@ def missing_passes(day, now, passes):
     return out
 
 
-def paused_optimizer_jobs(path=JOBS_JSON):
+def paused_optimizer_jobs(path):
     """Names of optimizer cron jobs that exist but are paused."""
     if not os.path.exists(path):
         return [], f"cron jobs file not found at {path}"
@@ -146,31 +168,46 @@ def soc_state(env, entity=SOC_ENTITY):
     return value, age, None
 
 
-def active_faults(path=None):
-    """Fault keys the watcher is currently suppressing (i.e. still active)."""
-    path = path or MUTE_FILE
+def active_faults(path):
+    """Fault keys the watcher is currently suppressing (i.e. still active).
+
+    Delegates to luxpower_watch.load_mutes so there is exactly one parser for the
+    mute file. Re-implementing it here produced a context line containing a raw
+    Python dict, because the on-disk shape is a list of {key, muted_at} rows and
+    not a {key: bool} map.
+    """
+    return [m["key"] for m in luxpower_watch.load_mutes(path)]
+
+
+def known_outage(path):
+    """The scheduled-outage window, if one is declared. None when absent/expired-only."""
     try:
         with open(path) as f:
-            state = json.load(f)
+            data = json.load(f)
     except (OSError, ValueError):
-        return []
-    if isinstance(state, dict):
-        muted = state.get("muted", state)
-        if isinstance(muted, dict):
-            return [k for k, v in muted.items() if v]
-        if isinstance(muted, list):
-            return [str(v) for v in muted if v]
-    return []
+        return None
+    if not isinstance(data, dict) or not data.get("until"):
+        return None
+    try:
+        until = datetime.datetime.fromisoformat(str(data["until"])).date()
+    except ValueError:
+        return None
+    return {"reason": data.get("reason", "scheduled outage"),
+            "until": until,
+            "suppresses": tuple(data.get("suppresses") or OUTAGE_SUPPRESSED)}
 
 
-def check(now=None, env=None, state_path=STATE_FILE, history=HISTORY_CSV, jobs=JOBS_JSON,
-          soc_reader=None):
+def check(now=None, env=None, paths=None, soc_reader=None, data_dir=None, jobs_file=None):
     """Return (alert_lines, conditions, state). Only the SoC read touches the network."""
     now = now or datetime.datetime.now()
     env = env if env is not None else load_ha_env()
+    paths = paths or resolve_paths(data_dir, jobs_file)
     conditions = []
 
-    paused, job_err = paused_optimizer_jobs(jobs)
+    outage = known_outage(paths["outage"])
+    suppressed = set(outage["suppresses"]) if outage else set()
+
+    paused, job_err = paused_optimizer_jobs(paths["jobs"])
     if job_err:
         conditions.append(("jobs_unreadable", [job_err]))
     elif paused:
@@ -179,9 +216,11 @@ def check(now=None, env=None, state_path=STATE_FILE, history=HISTORY_CSV, jobs=J
             "the trial is not accruing days while these are paused"]))
 
     day = now.date() if now.time() >= datetime.time(2, 0) else (now.date() - datetime.timedelta(days=1))
-    passes, hist_err = read_passes(day, history)
+    passes, hist_err = read_passes(day, paths["history"])
     if hist_err:
-        conditions.append(("history_unreadable", [hist_err]))
+        # never suppressed: a missing data path is a surprise even mid-outage
+        conditions.append(("history_unreadable", [
+            hist_err, f"data dir in use: {paths['data_dir']}"]))
     else:
         missing = missing_passes(day, now, passes)
         if missing:
@@ -198,12 +237,24 @@ def check(now=None, env=None, state_path=STATE_FILE, history=HISTORY_CSV, jobs=J
             f"(currently {value:.0f}%, alert threshold {STALE_HOURS:.0f}h)",
             "a live battery moves; a frozen reading means the BMS link or the sync is dead"]))
 
-    faults = active_faults()
+    # A scheduled outage that should have ended: the reason to expect silence is
+    # gone, so say so rather than continuing to suppress.
+    if outage and now.date() > outage["until"]:
+        conditions.append(("outage_expired", [
+            f"known outage window ended {outage['until']} ({outage['reason']}) - "
+            f"expected resumption has not been confirmed, so normal alerting resumes",
+        ]))
+
+    faults = active_faults(paths["mute"])
     context = [f"active suppressed fault: {f}" for f in faults]
 
-    state = load_state(state_path)
+    state = load_state(paths["state"])
     lines = []
     for key, msgs in conditions:
+        expected = key in suppressed and not (outage and now.date() > outage["until"])
+        if expected:
+            state.pop(key, None)      # expected during the outage: keep no alert history
+            continue
         if state.get(key):
             continue                                   # already alerted
         state[key] = now.isoformat(timespec="seconds")
@@ -211,9 +262,9 @@ def check(now=None, env=None, state_path=STATE_FILE, history=HISTORY_CSV, jobs=J
         lines.extend("  " + m for m in msgs[1:])
         if context:
             lines.extend("  [" + c + "]" for c in context)
-    # clear conditions that no longer apply, so a recurrence alerts again
+    active = {k for k, _ in conditions if k not in suppressed or (outage and now.date() > outage["until"])}
     for key in list(state.keys()):
-        if key not in {k for k, _ in conditions}:
+        if key not in active:
             lines.append(f"TRIAL HEARTBEAT: recovered - {key}")
             del state[key]
     return lines, conditions, state
@@ -223,13 +274,17 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--no-state", action="store_true", help="report without reading/writing state")
     ap.add_argument("--now", help="ISO timestamp to evaluate against (testing)")
+    ap.add_argument("--data-dir", help=f"data root (default {CANONICAL_DATA_DIR})")
+    ap.add_argument("--jobs-file", help=f"cron job store (default {CANONICAL_JOBS})")
     args = ap.parse_args(argv)
 
     now = datetime.datetime.fromisoformat(args.now) if args.now else None
-    state_path = os.devnull if args.no_state else STATE_FILE
-    lines, _, state = check(now=now, state_path=state_path)
+    paths = resolve_paths(args.data_dir, args.jobs_file)
+    if args.no_state:
+        paths["state"] = os.devnull
+    lines, _, state = check(now=now, paths=paths)
     if lines and not args.no_state:
-        save_state(STATE_FILE, state)
+        save_state(paths["state"], state)
     if lines:
         print("\n".join(lines))
     return 0
