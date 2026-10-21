@@ -272,6 +272,22 @@ why `inverter_size` is now set to 3600 on the production entry: the cap models t
   planner consumes the sum of all entries. Total kWp held constant at 4000 for the shape test, so any
   improvement is attributable to orientation alone.
 - Stale duplicate entry `01M33W7F1SAZJG7M0QZZCFAPMK` deleted (owner approved).
+- 21 Oct result: actual 2.31 kWh by 16:00 against 3.96 (south) and 3.56 (EW); **RMSE identical at
+  0.194**, so one heavily clouded day cannot separate the orientations. Only accumulated days can.
+- **Open contradiction on array size**: measured DC peak 3789 W (15 Oct) is unreachable for 4 kWp of
+  east-west panels, implying the array is larger than the configured 4000 W — yet daily harvest
+  (11.65 kWh on 19 Oct) is closer to what 4 kWp delivers. Panel nameplate wattage is required to settle
+  whether `modules_power` is understated and how much the 3600 W inverter clips.
+- Two probe bugs found and fixed before the data was used: hour buckets were UTC while forecast stamps
+  are local (one hour out during BST), and a partial day held its last reading into the future.
+- **No clear-sky day exists anywhere in the record (12–21 Oct).** Every day is spiky with passing cloud,
+  so orientation cannot be fitted yet; a hand-rolled clear-sky irradiance model was tried and rejected
+  because it implied an absurd 11–19 kWp, i.e. the model was wrong, not the array.
+- The only model-independent fact: observed PV reached **3789 W**, above the 3600 W AC rating, so the
+  sensor reads DC and the array is comfortably larger than 3.6 kWp. Anything beyond that is inference.
+- Capacity is therefore **fitted, not assumed**: groups support `scales` (candidate installed kWp as a
+  multiplier on the summed plane curve) and `cap_w` (inverter ceiling), so orientation and array size are
+  estimated together from measured output once enough days accumulate.
 - `tools/forecast_plane_probe.py` snapshots every entry's hourly curve per day and scores it against
   measured PV, splitting morning (07–11) from evening (16–21) so the two hypotheses separate.
 

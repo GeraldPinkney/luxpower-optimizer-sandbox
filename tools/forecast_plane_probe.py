@@ -163,18 +163,34 @@ def capture(day=None, env=None, fetch_fn=None, capture_csv=CAPTURE_CSV, planes_f
 
 
 def load_groups(path=GROUPS_JSON):
-    """{group_name: [entry_id, ...]} — several planes scored as one forecast.
+    """Group definitions: planes scored as one forecast, at one or more scales.
 
-    An east-west array is physically two planes, and the planner consumes their
-    *sum*, so a group must be scored as a sum rather than plane by plane.
+    An east-west array is physically two planes and the planner consumes their
+    *sum*, so a group is scored as a sum. A group may also list `scales`
+    (multipliers on the summed curve, i.e. candidate installed kWp) and a
+    `cap_w` (inverter AC ceiling, because a bigger array clips); those two are
+    fitted from measured output instead of assumed from a nameplate.
+
+    Accepted shapes:
+        {"EW": ["id1", "id2"]}
+        {"EW": {"entries": ["id1", "id2"], "scales": [1.0, 2.0], "cap_w": 3600}}
     """
     if not os.path.exists(path):
         return {}
     try:
         with open(path) as f:
-            return {k: list(v) for k, v in json.load(f).items()}
+            raw = json.load(f)
     except (OSError, ValueError):
         return {}
+    out = {}
+    for name, spec in raw.items():
+        if isinstance(spec, list):
+            out[name] = {"entries": list(spec), "scales": [1.0], "cap_w": None}
+        elif isinstance(spec, dict):
+            out[name] = {"entries": list(spec.get("entries", [])),
+                         "scales": list(spec.get("scales") or [1.0]),
+                         "cap_w": spec.get("cap_w")}
+    return out
 
 
 def _score_curve(curve_kwh, actual_by_hour, day, entry_id, label, score_csv, done):
@@ -205,14 +221,14 @@ def _score_curve(curve_kwh, actual_by_hour, day, entry_id, label, score_csv, don
 
 
 def score_day(day, env=None, capture_csv=CAPTURE_CSV, score_csv=SCORE_CSV, history_fn=None,
-              groups=None):
+              groups=None, tz=None):
     """Score every captured plane curve, plus every configured group, for `day`."""
     env = env or load_env()
     history_fn = history_fn or lpc.fetch_history
     groups = load_groups() if groups is None else groups
     start, end = lpc.window_bounds(day, lpc.DAY_START_HOUR, lpc.DAY_START_HOUR + 24)
     samples = history_fn(env, SOLAR_POWER_ENTITY, start, end)
-    actual_by_hour = hourly_kwh(samples, start, end)
+    actual_by_hour = hourly_kwh(samples, start, end, tz=tz)
     done = {(r["operating_day"], r["entry_id"]) for r in _read(score_csv)}
     captured = [r for r in _read(capture_csv) if r["operating_day"] == day.isoformat()]
     rows = []
@@ -224,22 +240,43 @@ def score_day(day, env=None, capture_csv=CAPTURE_CSV, score_csv=SCORE_CSV, histo
                            score_csv, done)
         if row:
             rows.append(row)
-    for name, members in groups.items():
-        merged = {}
-        for member in members:
+    for name, spec in groups.items():
+        base = {}
+        for member in spec["entries"]:
             for h, kwh in per_entry.get(member, {}).items():
-                merged[h] = merged.get(h, 0.0) + kwh
-        row = _score_curve(merged, actual_by_hour, day, f"group:{name}",
-                           f"group:{name}({len(members)} planes)", score_csv, done)
-        if row:
-            rows.append(row)
+                base[h] = base.get(h, 0.0) + kwh
+        if not base:
+            continue
+        for scale in spec["scales"]:
+            merged = {h: kwh * scale for h, kwh in base.items()}
+            if spec["cap_w"]:
+                # Hourly average power above the AC ceiling cannot be delivered.
+                merged = {h: min(kwh, spec["cap_w"] / 1000.0) for h, kwh in merged.items()}
+            tag = f"x{scale:g}" if scale != 1.0 else ""
+            cap = f"/cap{int(spec['cap_w'])}" if spec["cap_w"] else ""
+            row = _score_curve(merged, actual_by_hour, day, f"group:{name}{tag}{cap}",
+                               f"group:{name}({len(spec['entries'])} planes){tag}{cap}",
+                               score_csv, done)
+            if row:
+                rows.append(row)
     return rows
 
 
-def hourly_kwh(samples, start, end):
-    """{hour: kWh} from (datetime, watts) samples, zero-order hold per hour bucket."""
+def hourly_kwh(samples, start, end, tz=None):
+    """{hour: kWh} from (datetime, watts) samples, zero-order hold per hour bucket.
+
+    `fetch_history` returns UTC timestamps while Forecast.Solar stamps are local,
+    so samples must be converted to local time before bucketing or every hour is
+    attributed one hour early during BST.
+    """
     total = {}
-    pts = sorted((ts, float(v)) for ts, v in samples if v is not None)
+    tz = tz or datetime.datetime.now().astimezone().tzinfo
+    start, end = start.astimezone(tz), end.astimezone(tz)
+    # Never integrate past the present: a partial day would otherwise hold the
+    # last reading for hours that have not happened yet and inflate the actual.
+    now = datetime.datetime.now().astimezone(tz)
+    end = min(end, now)
+    pts = sorted((ts.astimezone(tz), float(v)) for ts, v in samples if v is not None)
 
     def add(lo, hi, watts):
         cur = lo

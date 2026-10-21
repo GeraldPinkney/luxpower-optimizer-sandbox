@@ -115,7 +115,8 @@ def test_group_scores_planes_as_one_forecast():
                (datetime.datetime(2026, 10, 20, 10, 0, tzinfo=TZ), 0.0),
                (datetime.datetime(2026, 10, 20, 17, 0, tzinfo=TZ), 1000.0),
                (datetime.datetime(2026, 10, 20, 19, 0, tzinfo=TZ), 0.0)]
-    rows = probe.score_day(DAY, env={}, capture_csv=cap, score_csv=sc, groups={"EW": ["EAST", "WEST"]},
+    rows = probe.score_day(DAY, env={}, capture_csv=cap, score_csv=sc,
+                           groups={"EW": {"entries": ["EAST", "WEST"], "scales": [1.0], "cap_w": None}},
                            history_fn=lambda e, entity, s, t: samples)
     group = [r for r in rows if r["entry_id"] == "group:EW"]
     assert len(group) == 1, rows
@@ -125,6 +126,49 @@ def test_group_scores_planes_as_one_forecast():
     assert g["morning_forecast_kwh"] == 1.5 and g["morning_actual_kwh"] == 1.4, g
     assert g["evening_forecast_kwh"] == 2.0 and g["evening_actual_kwh"] == 2.0, g
     assert len([r for r in rows if r["entry_id"] in ("EAST", "WEST")]) == 2, rows
+
+
+def test_group_scale_and_cap_fit_capacity_from_actuals():
+    """Doubling a plane's kWp doubles its curve; the AC cap flattens the peak."""
+    tmp = tempfile.mkdtemp()
+    cap, sc = os.path.join(tmp, "cap.csv"), os.path.join(tmp, "score.csv")
+    # 2 kWh in one hour = 2000 W average, i.e. an unclipped hour at the cap.
+    probe.capture(DAY, env={}, fetch_fn=lambda e: [("WEST", resp(DAY, {12: 2000}))],
+                  capture_csv=cap, planes_fn=lambda e: {"WEST": {"azimuth": 270, "declination": 25,
+                                                                "modules_power": 2000,
+                                                                "damping_morning": 0.0,
+                                                                "damping_evening": 0.0,
+                                                                "inverter_size": None}})
+    samples = [(datetime.datetime(2026, 10, 20, 12, 0, tzinfo=TZ), 2500.0),
+               (datetime.datetime(2026, 10, 20, 13, 0, tzinfo=TZ), 0.0)]
+    groups = {"EW": {"entries": ["WEST"], "scales": [1.0, 2.0], "cap_w": 3600}}
+    rows = probe.score_day(DAY, env={}, capture_csv=cap, score_csv=sc, groups=groups,
+                           history_fn=lambda e, entity, s, t: samples)
+    by_id = {r["entry_id"]: r for r in rows}
+    assert by_id["group:EW/cap3600"]["forecast_kwh"] == 2.0, rows   # 2000 W, under the cap
+    assert by_id["group:EWx2/cap3600"]["forecast_kwh"] == 3.6, rows  # 4000 W clipped to 3600
+    assert by_id["group:EWx2/cap3600"]["bias_ratio"] > by_id["group:EW/cap3600"]["bias_ratio"]
+
+
+def test_hourly_kwh_uses_local_hours_not_utc():
+    """fetch_history returns UTC; a 22:00Z sample on BST is 23:00 local."""
+    utc = datetime.timezone.utc
+    start = datetime.datetime(2026, 10, 20, 2, 0, tzinfo=TZ)
+    end = start + datetime.timedelta(hours=24)
+    samples = [(datetime.datetime(2026, 10, 20, 22, 0, tzinfo=utc), 1000.0),
+               (datetime.datetime(2026, 10, 20, 23, 0, tzinfo=utc), 0.0)]
+    by_hour = probe.hourly_kwh(samples, start, end, tz=TZ)
+    assert round(by_hour.get(23, 0.0), 3) == 1.0, by_hour
+    assert round(by_hour.get(22, 0.0), 3) == 0.0, by_hour
+
+
+def test_hourly_kwh_does_not_integrate_into_the_future():
+    """Scoring a partial day must stop at now, not hold the last value to 02:00."""
+    start = datetime.datetime.now().astimezone() - datetime.timedelta(hours=3)
+    end = start + datetime.timedelta(hours=24)
+    samples = [(start, 1000.0)]                      # one reading, no updates since
+    by_hour = probe.hourly_kwh(samples, start, end)
+    assert 0 < sum(by_hour.values()) <= 3.05, by_hour
 
 
 def test_hourly_kwh_splits_across_hour_boundary():
