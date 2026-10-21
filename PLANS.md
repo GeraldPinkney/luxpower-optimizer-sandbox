@@ -255,12 +255,23 @@ and time-of-day curve matters: over-crediting just 2 evening hours can lower the
   `damping_evening` would shrink the 19:00–02:00 reserve the wrong way. Leave evening damping at `0`
   until evening-specific evidence exists; damping the morning is the candidate fix.
 
-**A/B/C experiment running (entries created 21 Oct, production entry untouched):**
+**Owner facts (21 Oct): 20 panels, split 10–10 east–west (approx); inverter 3600 W.**
 
-- baseline `01M33W72VYB0GG6ZG729VB8KQ7` — az180 / dec25 / 4000 W, no damping (unchanged)
-- **T-A** `01M5F953BAQPQMFJT3NETRC055` — az**200** / dec25 / 4000 W, inverter 3600 → tests the west-shift hypothesis
-- **T-B** `01M5F954VQAC3JCBD7P2ZGV9DP` — az180 / dec25 / 4000 W, **damping_morning 0.35**, inverter 3600 → tests shading
-- Captured curves for 21 Oct: baseline 4.425, T-A 4.887, T-B 4.594 kWh. Scoring begins 22 Oct.
+That invalidates the single south plane outright: an east-west array produces a broad, late-peaking,
+double-humped curve that no due-south plane can reproduce. Measured DC peak was **3789 W on 15 Oct**
+while the plane claims 4000 W total, which a 4 kWp east-west array cannot reach in October — so the
+configured `modules_power` is suspect as well. The inverter caps harvested energy regardless, which is
+why `inverter_size` is now set to 3600 on the production entry: the cap models the physical limit.
+
+**E/W experiment (production entry left as control):**
+
+- baseline `01M33W72VYB0GG6ZG729VB8KQ7` — az180 / dec25 / 4000 W / **inverter 3600** (control)
+- **EAST** `01M5F9K2EB0JZNVT7YCVQAZV0M` — az**90** / dec25 / **2000 W** (half the configured total)
+- **WEST** `01M5F9K4DDRXFCVGXQK06D3G5B` — az**270** / dec25 / **2000 W**
+- `logs/forecast_plane_groups.json` defines group **EW = EAST+WEST**, scored as a *sum* because the
+  planner consumes the sum of all entries. Total kWp held constant at 4000 for the shape test, so any
+  improvement is attributable to orientation alone.
+- Stale duplicate entry `01M33W7F1SAZJG7M0QZZCFAPMK` deleted (owner approved).
 - `tools/forecast_plane_probe.py` snapshots every entry's hourly curve per day and scores it against
   measured PV, splitting morning (07–11) from evening (16–21) so the two hypotheses separate.
 

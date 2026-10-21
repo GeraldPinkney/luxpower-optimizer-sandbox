@@ -87,7 +87,7 @@ def test_score_splits_morning_and_evening_and_is_idempotent():
                (datetime.datetime(2026, 10, 20, 10, 0, tzinfo=TZ), 0.0),
                (datetime.datetime(2026, 10, 20, 17, 0, tzinfo=TZ), 2000.0),
                (datetime.datetime(2026, 10, 20, 18, 0, tzinfo=TZ), 0.0)]
-    rows = probe.score_day(DAY, env={}, capture_csv=cap, score_csv=sc,
+    rows = probe.score_day(DAY, env={}, capture_csv=cap, score_csv=sc, groups={},
                            history_fn=lambda e, entity, s, t: samples)
     assert len(rows) == 1, rows
     r = rows[0]
@@ -96,9 +96,35 @@ def test_score_splits_morning_and_evening_and_is_idempotent():
     assert r["bias_ratio"] == 1.2, r
     assert r["morning_actual_kwh"] == 0.5 and r["evening_actual_kwh"] == 2.0, r
     assert r["morning_forecast_kwh"] == 1.0 and r["evening_forecast_kwh"] == 2.0, r
-    again = probe.score_day(DAY, env={}, capture_csv=cap, score_csv=sc,
+    again = probe.score_day(DAY, env={}, capture_csv=cap, score_csv=sc, groups={},
                             history_fn=lambda e, entity, s, t: samples)
     assert again == [], "scoring twice must not duplicate rows"
+
+
+def test_group_scores_planes_as_one_forecast():
+    """An east-west array is two planes but one forecast: the group must sum them."""
+    tmp = tempfile.mkdtemp()
+    cap, sc = os.path.join(tmp, "cap.csv"), os.path.join(tmp, "score.csv")
+    entries = [("EAST", resp(DAY, {8: 1000, 9: 500})), ("WEST", resp(DAY, {17: 2000}))]
+    planes = {"EAST": {"azimuth": 90, "declination": 25, "modules_power": 2000,
+                       "damping_morning": 0.0, "damping_evening": 0.0, "inverter_size": None},
+              "WEST": {"azimuth": 270, "declination": 25, "modules_power": 2000,
+                       "damping_morning": 0.0, "damping_evening": 0.0, "inverter_size": None}}
+    probe.capture(DAY, env={}, fetch_fn=lambda e: entries, capture_csv=cap, planes_fn=lambda e: planes)
+    samples = [(datetime.datetime(2026, 10, 20, 8, 0, tzinfo=TZ), 700.0),
+               (datetime.datetime(2026, 10, 20, 10, 0, tzinfo=TZ), 0.0),
+               (datetime.datetime(2026, 10, 20, 17, 0, tzinfo=TZ), 1000.0),
+               (datetime.datetime(2026, 10, 20, 19, 0, tzinfo=TZ), 0.0)]
+    rows = probe.score_day(DAY, env={}, capture_csv=cap, score_csv=sc, groups={"EW": ["EAST", "WEST"]},
+                           history_fn=lambda e, entity, s, t: samples)
+    group = [r for r in rows if r["entry_id"] == "group:EW"]
+    assert len(group) == 1, rows
+    g = group[0]
+    assert g["forecast_kwh"] == 3.5, g                  # 1.5 east + 2.0 west
+    assert g["actual_kwh"] == 3.4, g                    # 1.4 (700W for 2h) + 2.0 (1000W for 2h)
+    assert g["morning_forecast_kwh"] == 1.5 and g["morning_actual_kwh"] == 1.4, g
+    assert g["evening_forecast_kwh"] == 2.0 and g["evening_actual_kwh"] == 2.0, g
+    assert len([r for r in rows if r["entry_id"] in ("EAST", "WEST")]) == 2, rows
 
 
 def test_hourly_kwh_splits_across_hour_boundary():

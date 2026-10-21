@@ -36,6 +36,7 @@ from ha import load_env                                # noqa: E402
 LOGS = os.path.join(SCRIPTS_DIR, "logs")
 CAPTURE_CSV = os.path.join(LOGS, "forecast_planes_capture.csv")
 SCORE_CSV = os.path.join(LOGS, "forecast_planes_scores.csv")
+GROUPS_JSON = os.path.join(LOGS, "forecast_plane_groups.json")
 SOLAR_POWER_ENTITY = "sensor.luxpower_solar_power"
 
 CAPTURE_FIELDS = [
@@ -161,41 +162,77 @@ def capture(day=None, env=None, fetch_fn=None, capture_csv=CAPTURE_CSV, planes_f
     return rows
 
 
-def score_day(day, env=None, capture_csv=CAPTURE_CSV, score_csv=SCORE_CSV, history_fn=None):
-    """Score every captured entry curve for `day` against measured PV."""
+def load_groups(path=GROUPS_JSON):
+    """{group_name: [entry_id, ...]} — several planes scored as one forecast.
+
+    An east-west array is physically two planes, and the planner consumes their
+    *sum*, so a group must be scored as a sum rather than plane by plane.
+    """
+    if not os.path.exists(path):
+        return {}
+    try:
+        with open(path) as f:
+            return {k: list(v) for k, v in json.load(f).items()}
+    except (OSError, ValueError):
+        return {}
+
+
+def _score_curve(curve_kwh, actual_by_hour, day, entry_id, label, score_csv, done):
+    """Score one forecast curve against the measured hourly PV."""
+    if (day.isoformat(), entry_id) in done:
+        return None
+    morning_f = sum(v for h, v in curve_kwh.items() if h in MORNING_HOURS)
+    morning_a = sum(v for h, v in actual_by_hour.items() if h in MORNING_HOURS)
+    evening_f = sum(v for h, v in curve_kwh.items() if h in EVENING_HOURS)
+    evening_a = sum(v for h, v in actual_by_hour.items() if h in EVENING_HOURS)
+    pairs = [(curve_kwh[h], actual_by_hour[h]) for h in sorted(curve_kwh) if h in actual_by_hour]
+    mae_w = (sum(abs(f - a) for f, a in pairs) / len(pairs) * 1000.0) if pairs else None
+    total_f = round(sum(curve_kwh.values()), 3)
+    total_a = round(sum(actual_by_hour.values()), 3)
+    row = {
+        "scored_at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+        "operating_day": day.isoformat(), "entry_id": entry_id, "label": label,
+        "forecast_kwh": total_f, "actual_kwh": total_a,
+        "error_pct": round((total_f - total_a) / total_a * 100.0, 1) if total_a > 0.05 else "",
+        "bias_ratio": round(total_f / total_a, 3) if total_a > 0.05 else "",
+        "morning_forecast_kwh": round(morning_f, 3), "morning_actual_kwh": round(morning_a, 3),
+        "evening_forecast_kwh": round(evening_f, 3), "evening_actual_kwh": round(evening_a, 3),
+        "mae_w": round(mae_w, 1) if mae_w is not None else "",
+        "hours_scored": len(pairs),
+    }
+    _append(score_csv, SCORE_FIELDS, row)
+    return row
+
+
+def score_day(day, env=None, capture_csv=CAPTURE_CSV, score_csv=SCORE_CSV, history_fn=None,
+              groups=None):
+    """Score every captured plane curve, plus every configured group, for `day`."""
     env = env or load_env()
     history_fn = history_fn or lpc.fetch_history
+    groups = load_groups() if groups is None else groups
     start, end = lpc.window_bounds(day, lpc.DAY_START_HOUR, lpc.DAY_START_HOUR + 24)
     samples = history_fn(env, SOLAR_POWER_ENTITY, start, end)
     actual_by_hour = hourly_kwh(samples, start, end)
-    actual_total = round(sum(actual_by_hour.values()), 3)
-    done = {r["entry_id"] for r in _read(score_csv) if r["operating_day"] == day.isoformat()}
+    done = {(r["operating_day"], r["entry_id"]) for r in _read(score_csv)}
+    captured = [r for r in _read(capture_csv) if r["operating_day"] == day.isoformat()]
     rows = []
-    for r in _read(capture_csv):
-        if r["operating_day"] != day.isoformat() or r["entry_id"] in done:
-            continue
-        curve = {int(k): float(v) for k, v in json.loads(r["hourly_wh_json"]).items()}
-        forecast = {h: wh / 1000.0 for h, wh in curve.items()}
-        morning_f = sum(v for h, v in forecast.items() if h in MORNING_HOURS)
-        morning_a = sum(v for h, v in actual_by_hour.items() if h in MORNING_HOURS)
-        evening_f = sum(v for h, v in forecast.items() if h in EVENING_HOURS)
-        evening_a = sum(v for h, v in actual_by_hour.items() if h in EVENING_HOURS)
-        pairs = [(forecast[h], actual_by_hour[h]) for h in sorted(forecast) if h in actual_by_hour]
-        mae_w = (sum(abs(f - a) for f, a in pairs) / len(pairs) * 1000.0) if pairs else None
-        total_f = round(sum(forecast.values()), 3)
-        row = {
-            "scored_at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
-            "operating_day": day.isoformat(), "entry_id": r["entry_id"], "label": r.get("label", ""),
-            "forecast_kwh": total_f, "actual_kwh": actual_total,
-            "error_pct": round((total_f - actual_total) / actual_total * 100.0, 1) if actual_total > 0.05 else "",
-            "bias_ratio": round(total_f / actual_total, 3) if actual_total > 0.05 else "",
-            "morning_forecast_kwh": round(morning_f, 3), "morning_actual_kwh": round(morning_a, 3),
-            "evening_forecast_kwh": round(evening_f, 3), "evening_actual_kwh": round(evening_a, 3),
-            "mae_w": round(mae_w, 1) if mae_w is not None else "",
-            "hours_scored": len(pairs),
-        }
-        _append(score_csv, SCORE_FIELDS, row)
-        rows.append(row)
+    per_entry = {}
+    for r in captured:
+        curve = {int(k): float(v) / 1000.0 for k, v in json.loads(r["hourly_wh_json"]).items()}
+        per_entry[r["entry_id"]] = curve
+        row = _score_curve(curve, actual_by_hour, day, r["entry_id"], r.get("label", ""),
+                           score_csv, done)
+        if row:
+            rows.append(row)
+    for name, members in groups.items():
+        merged = {}
+        for member in members:
+            for h, kwh in per_entry.get(member, {}).items():
+                merged[h] = merged.get(h, 0.0) + kwh
+        row = _score_curve(merged, actual_by_hour, day, f"group:{name}",
+                           f"group:{name}({len(members)} planes)", score_csv, done)
+        if row:
+            rows.append(row)
     return rows
 
 
