@@ -223,6 +223,67 @@ tree and the trial record in one window, which is why it is one runbook rather t
 **Also still unowned:** nothing on this board tracks the hardware escalation itself beyond the installer
 checklist; the case follows the replacement booked with HANCHU.
 
+### P-43 — Audit Forecast.Solar setup and calibrate the evening forecast separately
+
+**Status: accepted (owner: "Agree to add task for evening shift").** Read-only review began 21 Oct.
+
+The forced-discharge reserve protects the house from 19:00 to 02:00 using the solar forecast
+multiplied by `solar_factor`. It uses the **same calibrated hourly curve** as the planner; the earlier
+concern that the reserve used an uncalibrated curve was incorrect. The real limitation is that the
+factor is a **single whole-day median** learned from completed parser-v2 trial rows, and currently
+returns `1.0` because no qualifying days exist. That leaves the reserve on raw forecast values during
+a known over-forecast period. In summer, however, there can be generation until ~21:00, so a seasonal
+and time-of-day curve matters: over-crediting just 2 evening hours can lower the reserve too far.
+
+**Live facts verified read-only (21 Oct):**
+
+- Production entry `01M33W72VYB0GG6ZG729VB8KQ7`: **azimuth 180, declination 25, modules_power 4000,
+  options empty** — no damping, **no inverter size**. Read from
+  `/api/diagnostics/config_entry/<id>`; HA's azimuth scale is 0=N/90=E/180=S/270=W, and Forecast.Solar's
+  API uses 0=south/+90=west, so HA 180 is a due-south plane.
+- A second entry `01M33W7F1SAZJG7M0QZZCFAPMK` has the **same plane** and data frozen at 12–13 Oct with
+  its entities disabled by the device registry: a stale duplicate. The planner already filters stamps
+  by day, so it contributes nothing today. Delete only after checking dashboard/automation references.
+- The LXP 3.6K cannot deliver more than 3600 W AC, but the plane is free to forecast up to 4000 W of DC
+  output, so `inverter_size` is unset where it should cap unrealistic peaks.
+- **Measured on 21 Oct (cloudy, so weather-confounded)**: forecast 4.425 kWh; actual hourly against
+  forecast ran **0.14–0.43x through 07:00–11:00** and **1.57–1.59x through 13:00–14:00**. The residual
+  error is a *shape* error (mornings over-predicted, afternoons under-predicted), not a uniform scale
+  error. Two candidate causes: the array faces west of due south, or it is shaded in the morning —
+  which are exactly what an azimuth change and `damping_morning` fix respectively.
+- **Consequence for TASK-30:** the evening is *under*-forecast today, so setting
+  `damping_evening` would shrink the 19:00–02:00 reserve the wrong way. Leave evening damping at `0`
+  until evening-specific evidence exists; damping the morning is the candidate fix.
+
+**A/B/C experiment running (entries created 21 Oct, production entry untouched):**
+
+- baseline `01M33W72VYB0GG6ZG729VB8KQ7` — az180 / dec25 / 4000 W, no damping (unchanged)
+- **T-A** `01M5F953BAQPQMFJT3NETRC055` — az**200** / dec25 / 4000 W, inverter 3600 → tests the west-shift hypothesis
+- **T-B** `01M5F954VQAC3JCBD7P2ZGV9DP` — az180 / dec25 / 4000 W, **damping_morning 0.35**, inverter 3600 → tests shading
+- Captured curves for 21 Oct: baseline 4.425, T-A 4.887, T-B 4.594 kWh. Scoring begins 22 Oct.
+- `tools/forecast_plane_probe.py` snapshots every entry's hourly curve per day and scores it against
+  measured PV, splitting morning (07–11) from evening (16–21) so the two hypotheses separate.
+
+**Do:**
+1. Confirm the physical plane properties with the owner: panel count/kWp, compass bearing, tilt, and any
+   tree/chimney shading (morning vs evening). Do not infer these from the forecast curve alone.
+2. Keep the per-plane capture running daily and let the A/B/C scores accumulate; promote a variant to the
+   production entry only when it beats the baseline on both mean bias and MAE across several days.
+3. Set `inverter_size` to 3600 on the production entry once the plane itself is settled — it is a physical
+   fact, not a fit, and only trims peaks the inverter cannot reach.
+4. Fit the evening factor for **hours after the 16:00 peak window through 21:00** from accumulating
+   hourly evidence, and feed it into `forced_discharge_reserve_soc()` with the monotonicity tests below.
+5. Keep SoC, export and cash out of this fit: it is a PV-only forecast correction, independent of the
+   dead battery. No inverter writes in this task.
+
+**Acceptance:** a fixture covers an autumn no-evening-sun curve, a summer curve with generation
+through ~21:00, and a forecast over-prediction near sunset; the fitted reserve is no less safe than
+the conservative fallback. A live audit report lists plane settings and cites how each setting
+matches the actual install. No HA or inverter mutation.
+
+**Effort:** ~3h plus the UI settings/diagnostics review. **Risk:** low (read-only until separately
+approved).
+
 ## Repo boundary
 
 ### P-37 — Extract non-optimizer tooling, and make repo membership a checked property
