@@ -213,6 +213,53 @@ def run_tests():
     assert lpo.FORCED_DISCHARGE_MIN_SOC_PERCENT == 25.0, "agreed commanded floor is 25"
     print("-> PASS: commanded floor constant is the agreed 25% (20% trial floor + 5pt margin).")
 
+    # --- daylight horizon: the same load reserves differently by season --------
+    # Summer: generation continues into the evening (sunset ~21:00), so the hours
+    # after the sale window are partly self-served and less must be held back.
+    # Winter: no evening generation at all, so the full load must be reserved.
+    summer = {h: 2.5 for h in range(19, 21)}
+    winter = {}
+    summer_res = lpo.forced_discharge_reserve_soc(flat, summer, 1.0)
+    winter_res = lpo.forced_discharge_reserve_soc(flat, winter, 1.0)
+    assert summer_res < winter_res, \
+        f"summer evening generation must reserve less: summer={summer_res} winter={winter_res}"
+    print(f"-> PASS: summer evening daylight reserves {summer_res}% vs winter {winter_res}%.")
+    # A later sunset (light until 22:00) must be no worse than one until 21:00.
+    late = {h: 2.5 for h in range(19, 22)}
+    late_res = lpo.forced_discharge_reserve_soc(flat, late, 1.0)
+    assert late_res <= summer_res, f"later sunset must not increase the reserve: {late_res} > {summer_res}"
+    print(f"-> PASS: a later sunset reserves {late_res}% <= {summer_res}%.")
+
+    # --- the calibration factor is applied in the safe direction --------------
+    # factor 0.9 means the forecast over-predicts by ~11%; crediting less solar in
+    # the evening must RAISE the reserve, not lower it. If this ever inverts, the
+    # executor would command a limit that cannot serve the evening.
+    # Solar must stay BELOW the hourly load, or net demand clamps at zero and the
+    # factor has no visible effect - a real property of the function worth knowing:
+    # once evening generation covers the house, the factor stops mattering.
+    over = {h: 0.2 for h in range(19, 21)}
+    f_high = lpo.forced_discharge_reserve_soc(flat, over, 1.1)
+    f_low = lpo.forced_discharge_reserve_soc(flat, over, 0.9)
+    assert f_low > f_high, f"a pessimistic factor must reserve more: 0.9->{f_low} 1.1->{f_high}"
+    print(f"-> PASS: factor 0.9 reserves {f_low}% vs factor 1.1 {f_high}% (safe direction).")
+
+    # --- the commanded floor is stricter than the inverter's own cut-off ------
+    # The inverter's end-of-day discharge cut-off is 10% (HOLD_DISCHG_CUT_OFF_SOC_EOD
+    # in the parameter snapshot), i.e. BELOW the trial's 20% floor. Nothing in the
+    # hardware enforces our reserve: it is a planner guarantee, so the commanded
+    # floor must stay above the hardware cut-off or a bad write is unprotected.
+    snap = "/opt/data/scripts/logs/luxpower_param_snapshot.json"
+    if os.path.exists(snap):
+        with open(snap) as f:
+            params = json.load(f).get("params", {})
+        eod = params.get("HOLD_DISCHG_CUT_OFF_SOC_EOD")
+        if eod is not None:
+            assert lpo.FORCED_DISCHARGE_MIN_SOC_PERCENT > float(eod), \
+                f"commanded floor {lpo.FORCED_DISCHARGE_MIN_SOC_PERCENT} must exceed " \
+                f"the inverter cut-off {eod}"
+            print(f"-> PASS: commanded floor {lpo.FORCED_DISCHARGE_MIN_SOC_PERCENT}% is above "
+                  f"the inverter's own cut-off {eod}% (planner enforces the margin, not hardware).")
+
     print("\n=== ALL VERIFICATION TESTS PASSED SUCCESSFULLY ===")
 
 if __name__ == "__main__":
