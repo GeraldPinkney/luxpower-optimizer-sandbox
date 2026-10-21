@@ -47,6 +47,13 @@ GUARDED = ["FUNC_FORCED_DISCHG_EN",
            "HOLD_FORCED_DISCHARGE_END_HOUR", "HOLD_FORCED_DISCHARGE_END_MINUTE"]
 SNAPSHOT_FILE = f"{LOGS}/luxpower_forced_discharge_write_snapshot.json"
 
+# Fields that are not byte-stable between two reads of an unchanged inverter, so
+# they must not be reported as collateral change:
+#   HOLD_TIME / inverterRuntimeDeviceTime - the device clock, which ticks
+#   valueFrame                            - an opaque packed copy of the register
+#                                           block that embeds that clock
+VOLATILE = {"valueFrame", "HOLD_TIME", "inverterRuntimeDeviceTime"}
+
 
 def in_window(now=None):
     """True while forced discharge could act, in which case refuse to touch it."""
@@ -123,13 +130,16 @@ def main(argv=None):
 
         # collateral check: nothing else may have moved
         changed = {k: (params.get(k), back.get(k)) for k in params
-                   if k != TARGET and params.get(k) != back.get(k)}
+                   if k != TARGET and k not in VOLATILE and params.get(k) != back.get(k)}
+        volatile_seen = [k for k in params if k in VOLATILE and params.get(k) != back.get(k)]
         audit(action="test_forced_discharge_write_collateral", inverter_sn=sn,
               changed={k: list(v) for k, v in changed.items()})
         if changed:
             print(f"WARNING: {len(changed)} other parameter(s) changed: {changed}")
         else:
             print("collateral check: no other parameter changed")
+        if volatile_seen:
+            print(f"known-volatile fields seen changing (expected): {', '.join(sorted(volatile_seen))}")
     print(f"audit log: {AUDIT_LOG}")
     return 0 if ok else 1
 

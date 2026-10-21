@@ -322,3 +322,27 @@ value change and needs explicit approval, unlike the same-value probe.**
 
 Audit trail: every attempt appends a JSON line to `logs/luxpower_write_audit.log`, so the first write
 this system ever made is recorded with its before/after values and raw response.
+
+## TASK-30 write path — result (21 Oct, 13:51)
+
+`HOLD_FORCED_DISCHG_SOC_LIMIT` is writable by this account and the write **propagates**:
+`70 -> 69`, read back `69`, then reverted `-> 70`, read back `70`. Probe:
+`tools/test_forced_discharge_write.py` (dry-run by default; `--execute` to run).
+
+Guards it applies, in order: refuse to run inside the 16:00-19:00 forced-discharge window, so the
+value cannot affect behaviour while it is briefly changed; refuse to write the enable bit
+(`FUNC_FORCED_DISCHG_EN`) or any window field; refuse any value below
+`FORCED_DISCHARGE_MIN_SOC_PERCENT` (25); snapshot all 196 parameters first; revert unconditionally in
+a `finally` and verify by read-back; diff the register block afterwards, excluding the fields that
+are not byte-stable (`HOLD_TIME`, `inverterRuntimeDeviceTime`, and `valueFrame`, which is an opaque
+packed copy of the block that embeds the device clock).
+
+Two facts this established that the design must respect:
+
+1. **Propagation is parameter-specific evidence, not API-wide.** The 17 Oct test proved the API
+   propagates at all (spare AC-charge window slot); this proves *these* registers do. A parameter can
+   still be individually refused, so each new register needs its own proof before it is written live.
+2. **The inverter's own end-of-day cut-off is `HOLD_DISCHG_CUT_OFF_SOC_EOD = 10`**, which is *below*
+   the trial's 20% floor. Nothing in the hardware enforces the reserve: the 25% command floor is a
+   planner guarantee. A bad write is therefore unprotected, which is why the floor is enforced in
+   code before the value is ever addressed.
