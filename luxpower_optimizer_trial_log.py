@@ -55,6 +55,9 @@ FIELDS = [
     "peak_import_kwh", "min_soc_evening", "floor_breach",
     "ac_charge_action_expected", "forecast_ok", "forecast_parser_version",
     "stage1_gate", "notes",
+    # P-39: quarantine evidence. A day can only count towards the gate if these
+    # say the SoC series was actually alive; a frozen reading is not a measurement.
+    "data_quality", "soc_liveness",
 ]
 
 MAX_SAMPLE_GAP_S = lpc.MAX_SAMPLE_GAP_S
@@ -110,9 +113,17 @@ def stage1_gate(rows=None, days=GATE_DAYS, max_err=GATE_MAX_SOC_ERR_PTS):
                 rows = list(csv.DictReader(f))
     # Strict parser-version gate: legacy rows predate the fix and must not count
     # towards the exit gate.
+    # P-39: a faulted day is quarantined. A frozen SoC still yields a number, and
+    # that number could land inside the tolerance by luck; counting it would
+    # manufacture forecast skill out of a dead sensor. Rows written before this
+    # column existed default to MEASURED, which is correct for them: those days
+    # ran with a live battery.
+    quarantined = [r for r in rows
+                   if (r.get("data_quality") or "MEASURED").strip().upper() == "FAULTED"]
     usable = [r for r in rows
               if r.get("soc_err_pts") not in (None, "")
-              and (r.get("forecast_parser_version") or "").strip() in ("2", "2.0")]
+              and (r.get("forecast_parser_version") or "").strip() in ("2", "2.0")
+              and (r.get("data_quality") or "MEASURED").strip().upper() != "FAULTED"]
     usable = usable[-days:]
     ok = 0
     detail = []
@@ -120,6 +131,9 @@ def stage1_gate(rows=None, days=GATE_DAYS, max_err=GATE_MAX_SOC_ERR_PTS):
         detail.append(
             f"no qualifying days: {len(rows)} stored day(s) but none carry a SoC error "
             f"from forecast parser v2 (the gate needs rows stamped by the parser fix)")
+        if quarantined:
+            detail.append(f"{len(quarantined)} day(s) quarantined as FAULTED "
+                          f"(frozen or missing SoC) and cannot count")
     for r in usable:
         try:
             err = abs(float(r["soc_err_pts"]))
@@ -260,6 +274,10 @@ def evaluate(env, day, force=False):
     actual_soc_1530 = value_at(soc_hist, p15_30)
     min_soc_evening = min_value_between(soc_hist, peak_start, day_end)
 
+    # P-39: is the SoC series an observation or a stuck number?
+    liveness_status, liveness_detail = soc_liveness(soc_hist, solar_start, day_end)
+    quality = data_quality_for(liveness_status)
+
     expected_solar = fnum(p1, "solar_forecast_today_kwh")
     expected_soc_1530 = fnum(p1, "virtual_soc")
     # A missing Pass 2 row means "no export was planned", not "zero export was
@@ -296,6 +314,8 @@ def evaluate(env, day, force=False):
         notes.append("NO_SOC_AT_1530")
     if min_soc_evening is None:
         notes.append("NO_EVENING_SOC")
+    if quality != "MEASURED":
+        notes.append(f"SOC_{liveness_status}")
     if held_solar:
         notes.append(f"solar held {int(held_solar)}s")
     if held_export_peak:
@@ -335,6 +355,8 @@ def evaluate(env, day, force=False):
         "ac_charge_action_expected": charge_action,
         "forecast_ok": forecast_ok,
         "forecast_parser_version": (p1 or {}).get("forecast_parser_version") or "",
+        "data_quality": quality,
+        "soc_liveness": f"{liveness_status}: {liveness_detail}",
         "notes": "; ".join(notes),
     }
     append_row(row)
@@ -353,6 +375,41 @@ def as_bool(v):
     if isinstance(v, bool):
         return v
     return str(v).strip().lower() in ("true", "1", "yes")
+
+
+SOC_FROZEN_HOURS = 6.0
+
+
+def soc_liveness(samples, start, end):
+    """Describe whether the SoC series moved during the window.
+
+    The HA recorder only stores a row when a value *changes*, so a battery whose
+    BMS link is dead produces a single sample that then sits there for days. A
+    frozen series used to sail through the harness: the reading exists, so it was
+    scored as an observation, and a frozen 71% that happened to land within five
+    points of the prediction would have passed the Stage 1 gate - the one metric
+    the whole trial exists to measure.
+
+    Returns (status, detail) where status is:
+      MEASURED - the value changed at least once, so it is a real observation
+      FROZEN   - one distinct value held for >= SOC_FROZEN_HOURS: a dead sensor
+      MISSING  - no samples in the window at all
+    """
+    if not samples:
+        return "MISSING", "no SoC samples in the window"
+    values = [v for _, v in samples]
+    distinct = len(set(values))
+    span_h = (samples[-1][0] - samples[0][0]).total_seconds() / 3600.0
+    if distinct <= 1 and span_h >= SOC_FROZEN_HOURS:
+        return "FROZEN", (f"single value {values[0]}% held for {span_h:.1f}h "
+                          f"({len(samples)} sample(s))")
+    return "MEASURED", (f"{distinct} distinct value(s) over {span_h:.1f}h "
+                        f"({len(samples)} sample(s))")
+
+
+def data_quality_for(liveness_status):
+    """Trial-row quality: only MEASURED SoC can count towards the gate."""
+    return "MEASURED" if liveness_status == "MEASURED" else "FAULTED"
 
 
 def report(row, day, actual_cons=None):
@@ -385,6 +442,12 @@ def report(row, day, actual_cons=None):
     else:
         print(f"Evening SoC floor: min {row['min_soc_evening']}% vs floor {TRIAL_FLOOR_PERCENT}% "
               f"-> {'BREACH' if as_bool(row['floor_breach']) else 'ok'}")
+    quality = (row.get("data_quality") or "MEASURED").strip().upper()
+    if quality == "FAULTED":
+        print(f"Day quality: FAULTED - {row.get('soc_liveness') or 'no SoC liveness evidence'}")
+        print("             this day is quarantined and cannot count towards the Stage 1 gate")
+    else:
+        print(f"Day quality: MEASURED ({row.get('soc_liveness') or 'liveness not recorded'})")
     if not row.get("forecast_parser_version"):
         print("NOTE: this day's forecast came from the pre-fix parser (v1); its "
               "forecast numbers are not comparable with later days.")
