@@ -315,7 +315,12 @@ approved).
 
 ### P-37 — Extract non-optimizer tooling, and make repo membership a checked property
 
-**Status: open (raised 19 Oct).** Not part of the R1–R7 refactor round; see "why it was missed" below.
+**Status: DONE (21 Oct).** Evidence: `tests/test_repo_boundary.py` passes over 36 tracked scripts
+(9 reachable from cron, 36 classified); Nextcloud tooling now lives in `/opt/data/nextcloud-tools/`
+with its own git repo and its own passing tests; the two prompt-driven Nextcloud jobs point at the
+new home; `sync_nextcloud_log.py` is a documented shim because cron resolves `script` relative to
+this directory; `whatsapp-bridge/` is gitignored with the rationale recorded. Full inventory in
+`docs/script-inventory.md`. Raised 19 Oct; see below for why the R1–R7 round missed it. Not part of the R1–R7 refactor round; see "why it was missed" below.
 
 `/opt/data/scripts` is not "the optimizer repo" in practice, it is a flat scripts directory that
 happens to hold the optimizer. Of the 16 tracked `.py` files, only five are cron-executed and
