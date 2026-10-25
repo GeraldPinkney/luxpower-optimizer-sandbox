@@ -178,7 +178,7 @@ def run_tests():
         for h in range(8, 19)}})]
     rec_cal = lpo.run_optimization(mode="PASS_1_MORNING", dry_run=True)
     assert "solar_calibration_factor" in rec_cal, "Calibration factor not recorded"
-    assert rec_cal["forecast_parser_version"] == 2, "Parser version not stamped"
+    assert rec_cal["forecast_parser_version"] == 3, "Parser version not stamped"
     assert rec_cal["solar_forecast_today_kwh"] > 0, "Calibrated total missing"
     print(f"-> PASS: factor {rec_cal['solar_calibration_factor']} over "
           f"{rec_cal['calibration_days']} days, calibrated total "
@@ -263,4 +263,14 @@ def run_tests():
     print("\n=== ALL VERIFICATION TESTS PASSED SUCCESSFULLY ===")
 
 if __name__ == "__main__":
-    run_tests()
+    # P-46: this suite drives the planner with a synthetic "e1" entry. The
+    # EW-group entry filter is tested in tests/test_forecast_group_filter.py,
+    # so force the legacy all-entries path here.
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    import luxpower_optimizer as lpo
+    _saved_groups_json = lpo.FORECAST_GROUPS_JSON
+    lpo.FORECAST_GROUPS_JSON = os.path.join(tempfile.gettempdir(), "no-such-groups.json")
+    try:
+        run_tests()
+    finally:
+        lpo.FORECAST_GROUPS_JSON = _saved_groups_json

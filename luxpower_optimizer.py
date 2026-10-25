@@ -31,7 +31,17 @@ PLAN_FILE = "/opt/data/scripts/logs/luxpower_optimizer_plan.json"
 # whose forecast came from the current parser: version 1 collapsed today's,
 # tomorrow's and a stalled entry's stamps together and repeatedly used a
 # four-day-old curve, so its forecast column is not calibration data.
-FORECAST_PARSER_VERSION = 2
+# P-46: parser version 3 - the forecast now uses only the EW plane-group entries
+# (filtered + scaled + AC-capped per forecast_plane_groups.json) instead of
+# summing every forecast_solar config entry, which double-counted the roof via
+# the legacy south single-plane model. solar_calibration_factor() only trusts
+# rows stamped with this version.
+FORECAST_PARSER_VERSION = 3
+
+# Only this group's entries contribute to the planner's solar forecast.
+FORECAST_GROUP_NAME = "EW"
+FORECAST_GROUPS_JSON = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                    "logs", "forecast_plane_groups.json")
 
 SOLAR_FACTOR_CLAMP = (0.6, 1.8)
 SOLAR_FACTOR_MIN_DAYS = 3
@@ -320,6 +330,34 @@ def fetch_forecast_entries(ha_env):
     return asyncio.run(_forecast_entries(ha_env))
 
 
+def load_forecast_group(path=None, name=None):
+    """The plane group the planner's solar forecast is built from.
+
+    Returns (name, {"entries": [...], "forecast_scale": s, "cap_w": w}) or
+    None if the config is missing/unreadable - in which case the forecast
+    falls back to legacy all-entries behaviour and the detail dict says so,
+    so a broken config cannot silently zero the forecast.
+    """
+    path = path or FORECAST_GROUPS_JSON
+    name = name or FORECAST_GROUP_NAME
+    try:
+        with open(path) as f:
+            raw = json.load(f)
+    except (OSError, ValueError) as e:
+        print(f"Warning: forecast group config unreadable ({e}); "
+              "falling back to all forecast_solar entries.", file=sys.stderr)
+        return None
+    spec = raw.get(name)
+    if not spec or not spec.get("entries"):
+        print(f"Warning: no '{name}' group in {path}; falling back to all "
+              "forecast_solar entries.", file=sys.stderr)
+        return None
+    scale = float(spec.get("forecast_scale") or 1.0)
+    cap_w = spec.get("cap_w")
+    return name, {"entries": list(spec["entries"]), "forecast_scale": scale,
+                  "cap_w": float(cap_w) if cap_w else None}
+
+
 def get_hourly_solar_forecast(ha_env, day=None, return_detail=False):
     """Hourly solar energy forecast (kWh) for `day` (default today, local).
 
@@ -334,12 +372,24 @@ def get_hourly_solar_forecast(ha_env, day=None, return_detail=False):
     2. accumulates (never overwrites) per hour across entries,
     3. prefers wh_period (integrated Wh) over watts (average power),
     4. reports which entries contributed and which were filtered out.
+    5. P-46 (parser v3): only the EW plane-group entries from
+       logs/forecast_plane_groups.json contribute, summed then multiplied by
+       the group's `forecast_scale` (the x1.25 capacity fit) and capped per
+       hour at the group's `cap_w` AC ceiling - the same accounting the plane
+       probe validates. The legacy south single-plane entry models the same
+       roof; summing it with the EW planes over-forecast by 40-80%.
     """
     day = day or datetime.datetime.now().astimezone().date()
     hourly = {}
-    detail = {"day": str(day), "entries": {}}
+    group = load_forecast_group()
+    detail = {"day": str(day), "group": group[0] if group else "legacy_all",
+              "entries": {}}
     try:
         for entry_id, resp in fetch_forecast_entries(ha_env):
+            if group is not None and entry_id not in group[1]["entries"]:
+                detail["entries"][entry_id[:12]] = {
+                    "used": False, "reason": f"not in '{FORECAST_GROUP_NAME}' group"}
+                continue
             wh = resp.get("wh_period", {}) or {}
             watts = resp.get("watts", {}) or {}
             stamps = sorted(set(list(wh.keys()) + list(watts.keys())))
@@ -358,6 +408,7 @@ def get_hourly_solar_forecast(ha_env, day=None, return_detail=False):
                 used += 1
                 total_kwh += kwh
             detail["entries"][entry_id[:12]] = {
+                "used": True,
                 "stamps": len(stamps), "dates_seen": dates, "stamps_used_for_day": used,
                 "total_kwh_this_day": round(total_kwh, 3),
                 "stale": bool(dates) and day.isoformat() not in dates,
@@ -365,6 +416,16 @@ def get_hourly_solar_forecast(ha_env, day=None, return_detail=False):
     except Exception as e:
         print(f"Warning: Forecast.Solar WebSocket query failed ({e}).", file=sys.stderr)
         return ({}, detail) if return_detail else {}
+
+    if group is not None:
+        # Same order as the plane probe: sum, then scale, then AC cap.
+        scale = group[1]["forecast_scale"]
+        cap_kwh = group[1]["cap_w"] / 1000.0 if group[1]["cap_w"] else None
+        hourly = {h: kwh * scale for h, kwh in hourly.items()}
+        if cap_kwh:
+            hourly = {h: min(kwh, cap_kwh) for h, kwh in hourly.items()}
+        detail["scale"] = scale
+        detail["cap_w"] = group[1]["cap_w"]
 
     hourly = {h: round(v, 3) for h, v in hourly.items()}
     return (hourly, detail) if return_detail else hourly

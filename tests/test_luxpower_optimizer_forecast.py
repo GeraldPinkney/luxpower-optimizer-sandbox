@@ -125,11 +125,11 @@ def run_calibration_tests():
                 w.writerow(r)
 
     write([{"operating_day": "2026-10-17", "expected_solar_kwh": 10.0, "actual_solar_kwh": 13.0,
-            "notes": "", "forecast_parser_version": 2},
+            "notes": "", "forecast_parser_version": 3},
            {"operating_day": "2026-10-18", "expected_solar_kwh": 10.0, "actual_solar_kwh": 12.0,
-            "notes": "", "forecast_parser_version": 2},
+            "notes": "", "forecast_parser_version": 3},
            {"operating_day": "2026-10-19", "expected_solar_kwh": 10.0, "actual_solar_kwh": 14.0,
-            "notes": "", "forecast_parser_version": 2}])
+            "notes": "", "forecast_parser_version": 3}])
     factor, days, src = lpo.solar_calibration_factor(trial_csv=path)
     check("median of 1.2/1.3/1.4 = 1.3", abs(factor - 1.3) < 1e-9, f"got {factor}")
     check("3 usable days reported", days == 3, f"got {days}")
@@ -158,23 +158,23 @@ def run_calibration_tests():
 
     print("\n[TEST 8b] Clamping and minimum-day rule...")
     write([{"operating_day": "2026-10-17", "expected_solar_kwh": 10.0, "actual_solar_kwh": 10.0,
-            "notes": "", "forecast_parser_version": 2}])
+            "notes": "", "forecast_parser_version": 3}])
     factor, days, src = lpo.solar_calibration_factor(trial_csv=path)
     check("one day is below min_days -> 1.0", factor == 1.0 and days == 1, f"got {factor}/{days}")
 
     write([{"operating_day": f"2026-10-{d}", "expected_solar_kwh": 10.0, "actual_solar_kwh": 100.0,
-            "notes": "", "forecast_parser_version": 2} for d in (17, 18, 19)])
+            "notes": "", "forecast_parser_version": 3} for d in (17, 18, 19)])
     factor, _, _ = lpo.solar_calibration_factor(trial_csv=path)
     check("absurd ratio clamped to 1.8", factor == 1.8, f"got {factor}")
 
     write([{"operating_day": f"2026-10-{d}", "expected_solar_kwh": 10.0, "actual_solar_kwh": 1.0,
-            "notes": "", "forecast_parser_version": 2} for d in (17, 18, 19)])
+            "notes": "", "forecast_parser_version": 3} for d in (17, 18, 19)])
     factor, _, _ = lpo.solar_calibration_factor(trial_csv=path)
     check("absurd low ratio clamped to 0.6", factor == 0.6, f"got {factor}")
 
     print("\n[TEST 9] Near-zero forecasts are not calibration data...")
     write([{"operating_day": f"2026-10-{d}", "expected_solar_kwh": 0.2, "actual_solar_kwh": 9.0,
-            "notes": "", "forecast_parser_version": 2} for d in (17, 18, 19)])
+            "notes": "", "forecast_parser_version": 3} for d in (17, 18, 19)])
     factor, days, _ = lpo.solar_calibration_factor(trial_csv=path)
     check("expected <= 0.5 kWh rows skipped", factor == 1.0 and days == 0, f"got {factor}/{days}")
 
@@ -220,9 +220,18 @@ def run_load_tests():
 
 if __name__ == "__main__":
     print("=== Stage 1 Forecast & Load Model Verification Suite ===")
-    run_forecast_tests()
-    run_calibration_tests()
-    run_load_tests()
+    # P-46: these tests verify the per-entry mechanics (day filter, accumulate,
+    # staleness) using synthetic entry ids. The EW-group filter is a separate
+    # concern covered by tests/test_forecast_group_filter.py, so force the
+    # legacy all-entries path here by pointing the group config at nothing.
+    saved_groups_json = lpo.FORECAST_GROUPS_JSON
+    lpo.FORECAST_GROUPS_JSON = os.path.join(tempfile.gettempdir(), "no-such-groups.json")
+    try:
+        run_forecast_tests()
+        run_calibration_tests()
+        run_load_tests()
+    finally:
+        lpo.FORECAST_GROUPS_JSON = saved_groups_json
     print()
     if FAILURES:
         print(f"=== {len(FAILURES)} TEST(S) FAILED: {', '.join(FAILURES)} ===")
