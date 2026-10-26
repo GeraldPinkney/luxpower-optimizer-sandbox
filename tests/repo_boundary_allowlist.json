@@ -57,6 +57,7 @@
   "tests/backtest_twin_accuracy.py": {"role": "test", "owner": "optimizer",
     "reason": "offline backtest of the Stage 1 twin"},
   "tests/test_faulted_quarantine.py": {"role": "test", "owner": "optimizer", "reason": "P-39"},
+  "tests/test_forecast_group_filter.py": {"role": "test", "owner": "optimizer", "reason": "P-46 EW-group forecast filter"},
   "tests/test_forecast_plane_probe.py": {"role": "test", "owner": "optimizer", "reason": "P-43"},
   "tests/test_ha_primitives.py": {"role": "test", "owner": "optimizer", "reason": "HA primitives"},
   "tests/test_history_csv_schema.py": {"role": "test", "owner": "optimizer", "reason": "schema contract"},
@@ -66,5 +67,6 @@
   "tests/test_planner_golden.py": {"role": "test", "owner": "optimizer", "reason": "golden output fixture"},
   "tests/test_repo_boundary.py": {"role": "test", "owner": "optimizer", "reason": "this test"},
   "tests/test_shadow_forecast.py": {"role": "test", "owner": "optimizer", "reason": "shadow scorer"},
+  "tests/test_sync_nextcloud_log.py": {"role": "test", "owner": "home-infra", "reason": "P-48 append-only nextcloud.log sync"},
   "tests/test_trial_heartbeat.py": {"role": "test", "owner": "optimizer", "reason": "heartbeat"}
 }

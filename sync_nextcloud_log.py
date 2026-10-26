@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
+"""Cron shim (job 7ae80a8095ae): delegates to the real sync in nextcloud-tools.
+
+The real implementation lives in /opt/data/nextcloud-tools/sync_nextcloud_log.py
+(append-only sync of nextcloud.log into the nginx-proxy-manager container for
+CrowdSec, P-48). Keeping one implementation means the offset state file and the
+logic cannot drift between copies. See docs/script-inventory.md.
 """
-Syncs /var/nextcloud/data/nextcloud.log from bensonnextcloud (192.168.178.166)
-into /data/logs/nextcloud.log in nginx-proxy-manager container for CrowdSec.
-Runs silently on success; outputs to stderr on error.
-"""
-import subprocess
+import runpy
 import sys
 
-def main():
-    cmd = (
-        'ssh -o BatchMode=yes -o ConnectTimeout=10 hermes@192.168.178.166 '
-        '"sudo cat /var/nextcloud/data/nextcloud.log" | '
-        'docker exec -i nginx-proxy-manager tee /data/logs/nextcloud.log > /dev/null'
-    )
-    res = subprocess.run(cmd, shell=True, capture_output=True, text=True)
-    if res.returncode != 0:
-        sys.stderr.write(f"Error syncing nextcloud.log: {res.stderr}\n")
-        sys.exit(1)
-
-if __name__ == "__main__":
-    main()
+REAL = "/opt/data/nextcloud-tools/sync_nextcloud_log.py"
+sys.argv = [REAL]
+runpy.run_path(REAL, run_name="__main__")
