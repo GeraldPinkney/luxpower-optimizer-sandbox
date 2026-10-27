@@ -176,7 +176,9 @@ def test_hourly_kwh_splits_across_hour_boundary():
     end = start + datetime.timedelta(hours=24)
     samples = [(datetime.datetime(2026, 10, 20, 10, 30, tzinfo=TZ), 1000.0),
                (datetime.datetime(2026, 10, 20, 11, 10, tzinfo=TZ), 0.0)]
-    by_hour = probe.hourly_kwh(samples, start, end)
+    # Pin the tz: hourly_kwh defaults to the machine's local zone, which
+    # flipped from BST to GMT on 26 Oct and made this test environment-dependent.
+    by_hour = probe.hourly_kwh(samples, start, end, tz=TZ)
     assert round(by_hour.get(10, 0.0), 3) == 0.5, by_hour
     # The 1000 W sample is held until the 0.0 sample at 11:10, so the first ten
     # minutes of hour 11 belong to it: 1000 W * 10 min = 0.1667 kWh, not zero.
