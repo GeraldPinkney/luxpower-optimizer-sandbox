@@ -26,7 +26,11 @@
     "reason": "Pass 2 evening planner run (paused during the battery fault)"},
   "luxpower_trial_log.sh": {"role": "cron_entry", "owner": "optimizer", "cron_job": "63a580a194b9",
     "reason": "Stage 0 trial logger (paused during the battery fault)"},
-  "forecast_plane_probe_daily.sh": {"role": "cron_entry", "owner": "optimizer", "cron_job": "8d9a3e13be9b",
+  "forecast_daily_review.sh": {
+  "role": "cron_entry", "owner": "optimizer", "cron_job": "8ba21e13338e",
+  "reason": "daily forecast performance review + Open-Meteo alternative (P-41, Hermes cron 09:20)"
+ },
+ "forecast_plane_probe_daily.sh": {"role": "cron_entry", "owner": "optimizer", "cron_job": "8d9a3e13be9b",
     "reason": "daily per-plane Forecast.Solar scoring (P-43)"},
   "luxpower_optimizer.py": {"role": "library", "owner": "optimizer",
     "reason": "the planner; run by the pass shells and imported by every optimizer tool"},
