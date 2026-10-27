@@ -58,6 +58,11 @@
     "reason": "offline backtest of the Stage 1 twin"},
   "tests/test_faulted_quarantine.py": {"role": "test", "owner": "optimizer", "reason": "P-39"},
   "tests/test_forecast_group_filter.py": {"role": "test", "owner": "optimizer", "reason": "P-46 EW-group forecast filter"},
+  "tools/forecast_daily_review.py": {
+    "role": "cli_tool", "owner": "optimizer",
+    "reason": "daily forecast performance review + Open-Meteo alternative side-by-side (P-41)"},
+  "tests/test_forecast_daily_review.py": {
+    "role": "test", "owner": "optimizer", "reason": "P-41 daily forecast review"},
   "tests/test_forecast_plane_probe.py": {"role": "test", "owner": "optimizer", "reason": "P-43"},
   "tests/test_ha_primitives.py": {"role": "test", "owner": "optimizer", "reason": "HA primitives"},
   "tests/test_history_csv_schema.py": {"role": "test", "owner": "optimizer", "reason": "schema contract"},
