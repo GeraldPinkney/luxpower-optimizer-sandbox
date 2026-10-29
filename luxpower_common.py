@@ -336,6 +336,31 @@ def schema_for_width(width):
     return HISTORY_CSV_SCHEMA_VERSIONS.get(width, (None, None))
 
 
+def atomic_write_json(path, obj):
+    """Write `obj` to `path` as JSON via a temp file + os.replace, so a crash
+    mid-write can never leave a torn/partial JSON artifact behind (TASK-34).
+
+    The temp file lands in the same directory (same filesystem, so the rename
+    is atomic) and carries the pid to keep concurrent writers apart.
+    """
+    directory = os.path.dirname(path)
+    os.makedirs(directory, exist_ok=True)
+    tmp = f"{path}.tmp.{os.getpid()}"
+    try:
+        with open(tmp, "w") as f:
+            json.dump(obj, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return path
+
+
 def guard_csv_header(path, fields, label="CSV"):
     """Raise SchemaDriftError unless `path` is new/empty or already matches `fields`.
 

@@ -226,11 +226,12 @@ def load_virtual_state():
 
 def save_virtual_state(state):
     """Persist the digital twin's state for the next pass to read.
+
+    Atomic (temp + rename, TASK-34): a crash mid-write must not leave torn
+    JSON for the next pass to choke on.
     """
     try:
-        os.makedirs(os.path.dirname(VIRTUAL_STATE_FILE), exist_ok=True)
-        with open(VIRTUAL_STATE_FILE, "w") as f:
-            json.dump(state, f, indent=2)
+        lpc.atomic_write_json(VIRTUAL_STATE_FILE, state)
     except Exception as e:
         print(f"Warning: Failed to save virtual state: {e}", file=sys.stderr)
 
@@ -479,10 +480,7 @@ def solar_calibration_factor(min_days=SOLAR_FACTOR_MIN_DAYS, max_days=SOLAR_FACT
 def write_plan_artifact(plan):
     """Persist the machine-readable plan Stage 2 executes and Stage 0 scores."""
     try:
-        os.makedirs(os.path.dirname(PLAN_FILE), exist_ok=True)
-        with open(PLAN_FILE, "w") as f:
-            json.dump(plan, f, indent=2)
-        return PLAN_FILE
+        return lpc.atomic_write_json(PLAN_FILE, plan)
     except OSError as e:
         print(f"Warning: failed to write plan artifact: {e}", file=sys.stderr)
         return None

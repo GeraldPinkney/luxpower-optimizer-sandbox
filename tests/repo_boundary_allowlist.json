@@ -62,6 +62,8 @@
     "reason": "offline backtest of the Stage 1 twin"},
   "tests/test_faulted_quarantine.py": {"role": "test", "owner": "optimizer", "reason": "P-39"},
   "tests/test_forecast_group_filter.py": {"role": "test", "owner": "optimizer", "reason": "P-46 EW-group forecast filter"},
+  "tests/test_atomic_write_json.py": {
+    "role": "test", "owner": "optimizer", "reason": "TASK-34 atomic artifact writes"},
   "tools/forecast_daily_review.py": {
     "role": "cli_tool", "owner": "optimizer",
     "reason": "daily forecast performance review + Open-Meteo alternative side-by-side (P-41)"},
