@@ -6,78 +6,247 @@
     "(cron contract wrapper around code that lives elsewhere), test (suite).",
     "`cron_job` must match the job that runs it, so drift fails the test in both directions."
   ],
-  "backup_watchdog.py": {"role": "cron_entry", "owner": "home-infra", "cron_job": "638b38e25a40",
-    "reason": "daily rsync/backup watchdog, unrelated to the optimizer"},
-  "container_update_check.py": {"role": "cron_entry", "owner": "home-infra", "cron_job": "32bc5dfc4bce",
-    "reason": "Docker registry update check for the homelab, unrelated to the optimizer"},
-  "sync_nextcloud_log.py": {"role": "shim_external", "owner": "home-infra", "cron_job": "7ae80a8095ae",
-    "reason": "cron requires a script under this directory; implementation lives in /opt/data/nextcloud-tools"},
-  "luxpower_watch.py": {"role": "cron_entry", "owner": "optimizer", "cron_job": "6ae0822d5f69",
-    "reason": "hourly inverter active-event watcher"},
-  "luxpower_ha_sync.py": {"role": "cron_entry", "owner": "optimizer", "cron_job": "142cc16de963",
-    "reason": "2-minute telemetry sync into Home Assistant"},
-  "luxpower_trial_heartbeat.py": {"role": "cron_entry", "owner": "optimizer", "cron_job": "f225ccf978c6",
-    "reason": "hourly trial watchdog"},
-  "luxpower_shadow_forecast.py": {"role": "cron_entry", "owner": "optimizer", "cron_job": "7ffcd69b9010",
-    "reason": "daily shadow forecast capture then score"},
-  "luxpower_sim_pass1.sh": {"role": "cron_entry", "owner": "optimizer", "cron_job": "3b8531604bb2",
-    "reason": "Pass 1 morning planner run (paused during the battery fault)"},
-  "luxpower_sim_pass2.sh": {"role": "cron_entry", "owner": "optimizer", "cron_job": "cad8602a8489",
-    "reason": "Pass 2 evening planner run (paused during the battery fault)"},
-  "luxpower_trial_log.sh": {"role": "cron_entry", "owner": "optimizer", "cron_job": "63a580a194b9",
-    "reason": "Stage 0 trial logger (paused during the battery fault)"},
+  "backup_watchdog.py": {
+    "role": "cron_entry",
+    "owner": "home-infra",
+    "cron_job": "638b38e25a40",
+    "reason": "daily rsync/backup watchdog, unrelated to the optimizer"
+  },
+  "container_update_check.py": {
+    "role": "cron_entry",
+    "owner": "home-infra",
+    "cron_job": "32bc5dfc4bce",
+    "reason": "Docker registry update check for the homelab, unrelated to the optimizer"
+  },
+  "sync_nextcloud_log.py": {
+    "role": "shim_external",
+    "owner": "home-infra",
+    "cron_job": "7ae80a8095ae",
+    "reason": "cron requires a script under this directory; implementation lives in /opt/data/nextcloud-tools"
+  },
+  "luxpower_watch.py": {
+    "role": "cron_entry",
+    "owner": "optimizer",
+    "cron_job": "6ae0822d5f69",
+    "reason": "hourly inverter active-event watcher"
+  },
+  "luxpower_ha_sync.py": {
+    "role": "cron_entry",
+    "owner": "optimizer",
+    "cron_job": "142cc16de963",
+    "reason": "2-minute telemetry sync into Home Assistant"
+  },
+  "luxpower_trial_heartbeat.py": {
+    "role": "cron_entry",
+    "owner": "optimizer",
+    "cron_job": "f225ccf978c6",
+    "reason": "hourly trial watchdog"
+  },
+  "luxpower_shadow_forecast.py": {
+    "role": "cron_entry",
+    "owner": "optimizer",
+    "cron_job": "7ffcd69b9010",
+    "reason": "daily shadow forecast capture then score"
+  },
+  "luxpower_sim_pass1.sh": {
+    "role": "cron_entry",
+    "owner": "optimizer",
+    "cron_job": "3b8531604bb2",
+    "reason": "Pass 1 morning planner run (paused during the battery fault)"
+  },
+  "luxpower_sim_pass2.sh": {
+    "role": "cron_entry",
+    "owner": "optimizer",
+    "cron_job": "cad8602a8489",
+    "reason": "Pass 2 evening planner run (paused during the battery fault)"
+  },
+  "luxpower_trial_log.sh": {
+    "role": "cron_entry",
+    "owner": "optimizer",
+    "cron_job": "63a580a194b9",
+    "reason": "Stage 0 trial logger (paused during the battery fault)"
+  },
   "forecast_daily_review.sh": {
-  "role": "cron_entry", "owner": "optimizer", "cron_job": "8ba21e13338e",
-  "reason": "daily forecast performance review + Open-Meteo alternative (P-41, Hermes cron 09:20)"
- },
- "forecast_plane_probe_daily.sh": {"role": "cron_entry", "owner": "optimizer", "cron_job": "8d9a3e13be9b",
-    "reason": "daily per-plane Forecast.Solar scoring (P-43)"},
-  "luxpower_optimizer.py": {"role": "library", "owner": "optimizer",
-    "reason": "the planner; run by the pass shells and imported by every optimizer tool"},
-  "luxpower_common.py": {"role": "library", "owner": "optimizer",
-    "reason": "shared HA/history/tariff primitives"},
-  "luxpower_optimizer_trial_log.py": {"role": "library", "owner": "optimizer",
-    "reason": "trial harness; run by luxpower_trial_log.sh"},
-  "ha.py": {"role": "library", "owner": "optimizer",
-    "reason": "Home Assistant env loading and publishing primitives"},
-  "generate_solar_charts.py": {"role": "cli_tool", "owner": "optimizer",
-    "reason": "builds the LuxPower dashboard HTML for Nextcloud"},
-  "github_device_auth_poll.py": {"role": "cli_tool", "owner": "dev-tooling",
-    "reason": "one-off GitHub device-flow helper, run by hand"},
-  "nextcloud_restore_drill.sh": {"role": "ops", "owner": "home-infra",
-    "reason": "manual backup restore drill, not scheduled"},
-  "tools/forecast_plane_probe.py": {"role": "cli_tool", "owner": "optimizer",
-    "reason": "per-plane Forecast.Solar accuracy probe (P-43)"},
-  "tools/probe_write_path.py": {"role": "cli_tool", "owner": "optimizer",
-    "reason": "read-only cloud write-path probe"},
-  "tools/repair_optimizer_history_schema.py": {"role": "cli_tool", "owner": "optimizer",
-    "reason": "history CSV schema repair"},
-  "tools/repair_trial_csv_schema.py": {"role": "cli_tool", "owner": "optimizer",
-    "reason": "trial CSV schema repair"},
-  "tools/test_forced_discharge_write.py": {"role": "cli_tool", "owner": "optimizer",
-    "reason": "supervised forced-discharge register write test (TASK-30)"},
-  "tools/test_write_propagation.py": {"role": "cli_tool", "owner": "optimizer",
-    "reason": "cloud write propagation test"},
-  "tests/backtest_twin_accuracy.py": {"role": "test", "owner": "optimizer",
-    "reason": "offline backtest of the Stage 1 twin"},
-  "tests/test_faulted_quarantine.py": {"role": "test", "owner": "optimizer", "reason": "P-39"},
-  "tests/test_forecast_group_filter.py": {"role": "test", "owner": "optimizer", "reason": "P-46 EW-group forecast filter"},
+    "role": "cron_entry",
+    "owner": "optimizer",
+    "cron_job": "8ba21e13338e",
+    "reason": "daily forecast performance review + Open-Meteo alternative (P-41, Hermes cron 09:20)"
+  },
+  "forecast_plane_probe_daily.sh": {
+    "role": "cron_entry",
+    "owner": "optimizer",
+    "cron_job": "8d9a3e13be9b",
+    "reason": "daily per-plane Forecast.Solar scoring (P-43)"
+  },
+  "luxpower_optimizer.py": {
+    "role": "library",
+    "owner": "optimizer",
+    "reason": "the planner; run by the pass shells and imported by every optimizer tool"
+  },
+  "luxpower_common.py": {
+    "role": "library",
+    "owner": "optimizer",
+    "reason": "shared HA/history/tariff primitives"
+  },
+  "luxpower_optimizer_trial_log.py": {
+    "role": "library",
+    "owner": "optimizer",
+    "reason": "trial harness; run by luxpower_trial_log.sh"
+  },
+  "ha.py": {
+    "role": "library",
+    "owner": "optimizer",
+    "reason": "Home Assistant env loading and publishing primitives"
+  },
+  "generate_solar_charts.py": {
+    "role": "cli_tool",
+    "owner": "optimizer",
+    "reason": "builds the LuxPower dashboard HTML for Nextcloud"
+  },
+  "github_device_auth_poll.py": {
+    "role": "cli_tool",
+    "owner": "dev-tooling",
+    "reason": "one-off GitHub device-flow helper, run by hand"
+  },
+  "nextcloud_restore_drill.sh": {
+    "role": "ops",
+    "owner": "home-infra",
+    "reason": "manual backup restore drill, not scheduled"
+  },
+  "tools/forecast_plane_probe.py": {
+    "role": "cli_tool",
+    "owner": "optimizer",
+    "reason": "per-plane Forecast.Solar accuracy probe (P-43)"
+  },
+  "tools/probe_write_path.py": {
+    "role": "cli_tool",
+    "owner": "optimizer",
+    "reason": "read-only cloud write-path probe"
+  },
+  "tools/repair_optimizer_history_schema.py": {
+    "role": "cli_tool",
+    "owner": "optimizer",
+    "reason": "history CSV schema repair"
+  },
+  "tools/repair_trial_csv_schema.py": {
+    "role": "cli_tool",
+    "owner": "optimizer",
+    "reason": "trial CSV schema repair"
+  },
+  "tools/test_forced_discharge_write.py": {
+    "role": "cli_tool",
+    "owner": "optimizer",
+    "reason": "supervised forced-discharge register write test (TASK-30)"
+  },
+  "tools/test_write_propagation.py": {
+    "role": "cli_tool",
+    "owner": "optimizer",
+    "reason": "cloud write propagation test"
+  },
+  "tests/backtest_twin_accuracy.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "offline backtest of the Stage 1 twin"
+  },
+  "tests/test_faulted_quarantine.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "P-39"
+  },
+  "tests/test_forecast_group_filter.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "P-46 EW-group forecast filter"
+  },
   "tests/test_atomic_write_json.py": {
-    "role": "test", "owner": "optimizer", "reason": "TASK-34 atomic artifact writes"},
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "TASK-34 atomic artifact writes"
+  },
   "tools/forecast_daily_review.py": {
-    "role": "cli_tool", "owner": "optimizer",
-    "reason": "daily forecast performance review + Open-Meteo alternative side-by-side (P-41)"},
+    "role": "cli_tool",
+    "owner": "optimizer",
+    "reason": "daily forecast performance review + Open-Meteo alternative side-by-side (P-41)"
+  },
   "tests/test_forecast_daily_review.py": {
-    "role": "test", "owner": "optimizer", "reason": "P-41 daily forecast review"},
-  "tests/test_forecast_plane_probe.py": {"role": "test", "owner": "optimizer", "reason": "P-43"},
-  "tests/test_ha_primitives.py": {"role": "test", "owner": "optimizer", "reason": "HA primitives"},
-  "tests/test_history_csv_schema.py": {"role": "test", "owner": "optimizer", "reason": "schema contract"},
-  "tests/test_luxpower_optimizer.py": {"role": "test", "owner": "optimizer", "reason": "planner"},
-  "tests/test_luxpower_optimizer_forecast.py": {"role": "test", "owner": "optimizer", "reason": "forecast and load"},
-  "tests/test_luxpower_optimizer_trial_log.py": {"role": "test", "owner": "optimizer", "reason": "trial harness"},
-  "tests/test_planner_golden.py": {"role": "test", "owner": "optimizer", "reason": "golden output fixture"},
-  "tests/test_repo_boundary.py": {"role": "test", "owner": "optimizer", "reason": "this test"},
-  "tests/test_shadow_forecast.py": {"role": "test", "owner": "optimizer", "reason": "shadow scorer"},
-  "tests/test_sync_nextcloud_log.py": {"role": "test", "owner": "home-infra", "reason": "P-48 append-only nextcloud.log sync"},
-  "tests/test_trial_heartbeat.py": {"role": "test", "owner": "optimizer", "reason": "heartbeat"}
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "P-41 daily forecast review"
+  },
+  "tests/test_forecast_plane_probe.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "P-43"
+  },
+  "tests/test_ha_primitives.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "HA primitives"
+  },
+  "tests/test_history_csv_schema.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "schema contract"
+  },
+  "tests/test_luxpower_optimizer.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "planner"
+  },
+  "tests/test_luxpower_optimizer_forecast.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "forecast and load"
+  },
+  "tests/test_luxpower_optimizer_trial_log.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "trial harness"
+  },
+  "tests/test_planner_golden.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "golden output fixture"
+  },
+  "tests/test_repo_boundary.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "this test"
+  },
+  "tests/test_shadow_forecast.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "shadow scorer"
+  },
+  "tests/test_sync_nextcloud_log.py": {
+    "role": "test",
+    "owner": "home-infra",
+    "reason": "P-48 append-only nextcloud.log sync"
+  },
+  "tests/test_trial_heartbeat.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "heartbeat"
+  },
+  "container_log_watchdog.py": {
+    "role": "cron_entry",
+    "owner": "home-infra",
+    "cron_job": "a57e764fb3fa",
+    "reason": "Docker stdout-capture freeze watchdog (P-53): crowdsec froze for 17 days unnoticed; silent-on-success alert-on-failure, unrelated to the optimizer"
+  },
+  "tools/kanban.py": {
+    "role": "cli_tool",
+    "owner": "gerald",
+    "reason": "CSV-backed kanban board CLI (3640ff4): renders/validates/edits board/tasks.csv, no cron"
+  },
+  "tests/test_kanban.py": {
+    "role": "test",
+    "owner": "gerald",
+    "reason": "tests for tools/kanban.py"
+  },
+  "tests/test_container_log_watchdog.py": {
+    "role": "test",
+    "owner": "home-infra",
+    "reason": "tests for container_log_watchdog.py"
+  }
 }
