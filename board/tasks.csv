@@ -1,0 +1,39 @@
+id,title,status,priority,owner,evidence,notes,updated
+TASK-0,Initial Diagnostic,done,,,,,19 Oct
+TASK-5,Post-Planning Analysis Script (luxpower_post_analysis.py),todo,,,,,19 Oct
+TASK-29,"Daily kanban review & performance triage (cron 08:30, run 19 Oct)",in_progress,,,,,19 Oct
+TASK-1,Timestamped Backups,done,,,,,19 Oct
+TASK-6,Scheduled Cron Jobs for Post-Pass Review,todo,,,,,19 Oct
+TASK-2,Real-Time Physical SoC & Drift Calibration Loop,done,,,,,19 Oct
+P-31,Export-leakage guard: alert when more than 2 kWh leaves the battery outside 16:00-19:00 with no curtailment reason (18 Oct: 6.457 kWh of 6.464).,proposed,,,,,19 Oct
+TASK-11,"Gate 0/4 and cannot count: history CSV header names 12 columns, rows are 12/14/20 wide, so forecast_parser_version reads empty every day. Twin code b1c0802 is merged.",testing,,,,,19 Oct
+TASK-3,Date-Aware Tariff Engine,done,,,,,19 Oct
+TASK-8,Automated WebDAV Chart Sync Hook,todo,,,,,19 Oct
+TASK-30,"Forced-discharge controller: impl d7f0b39 now on origin (branch stage2-allowlist-soc-limit), no PR yet; writes gated on gate 4/4 and the battery fault clearing",in_progress,,,,,19 Oct
+TASK-4,Median Load Profiling & Outlier Guard,done,,,,,19 Oct
+TASK-14,Credential Relocation to env file,todo,,,,,19 Oct
+P-32,"History-CSV schema contract: named header, append guard, repair tool, and a test that stage1_gate counts a real parser-v2 day.",proposed,,,,,19 Oct
+TASK-7,Verification Suite & Rollback Safety Guard,done,,,,,19 Oct
+TASK-15,Read-Only LuxPower Client + Fixtures,todo,,,,,19 Oct
+TASK-10,Trial halted 18 Oct 06:29 on owner's instruction (W000 battery comms failure): both passes and the trial log are paused. No day logged since 17 Oct.,testing,,,"3b8531604bb2, cad8602a8489; 63a580a194b9",,19 Oct
+TASK-16,Dry-Run Executor (plan -> change set),todo,,,,,19 Oct
+TASK-9,Architecture Review,done,,,"docs/refactoring-review.md, PR #3",,19 Oct
+P-33,"Twin metric provenance: virtual_soc (37) and plan expected_soc_1530 (62.4) disagree, and a frozen SoC is scored as forecast skill. Fix fields before any bias refit.",proposed,,,,,19 Oct
+TASK-17,Interlocks & Safety Rails,todo,,,,,19 Oct
+TASK-12,Stage 2 Kanban Cards & Secrets Audit,done,,,71418a3,,19 Oct
+TASK-18,"Snapshot, Auto-Revert & Rollback Drill",todo,,,,,19 Oct
+P-34,Deploy-parity check: alert when live tree HEAD differs from origin/main.,proposed,,,today b1c0802 vs 2dd76d2,,19 Oct
+TASK-13,Control Path: cloud read + write propagation proven,done,,,e57cbfd,,19 Oct
+TASK-19,Supervised First Live Write (gated on gate 4/4),todo,,,,,19 Oct
+TASK-21,R1 Polish Pass,done,,,"PR #6, merge 85928b6",,19 Oct
+TASK-20,7-Day Live Trial & Scored Comparison,todo,,,,,19 Oct
+TASK-22,R2 Named Thresholds & Infeasibility Merge,done,,,PR #6,,19 Oct
+P-35,"Fault-aware pass gating: skip charge/export passes when battery SoC has not advanced for 2h or a W000 is open, and alert on the first stale reading.",proposed,,,,,19 Oct
+TASK-24,"R4 Decompose run_optimization, single-source schema",todo,,,,,19 Oct
+TASK-23,R3 De-duplicate HA Primitives,done,,,PR #6,,19 Oct
+TASK-25,R5 Dashboard Template Extraction,todo,,,,,19 Oct
+TASK-28,Write Allowlist: 3 settings approved & wired,done,,,c5b2c07,,19 Oct
+P-36,Trial harness fails open: missing evening SoC reports 'floor ok' and a missing Pass 2 becomes 0 kWh expected export. Require UNKNOWN and a gate verdict that names missing data.,proposed,,,,,19 Oct
+TASK-26,R6 Nextcloud Report Consolidation,todo,,,,,19 Oct
+TASK-27,R7 Code-Version Stamping in Artifacts,todo,,,,,19 Oct
+P-37,"Repo boundary: extract non-optimizer tooling, add a membership test (19 Oct)",proposed,,,,,19 Oct
