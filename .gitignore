@@ -13,3 +13,5 @@ cache/
 # not part of this system: a separate Node application with its own package.json and
 # tests, not deployed from here, no running process or systemd unit (P-37 decision)
 whatsapp-bridge/
+.container_log_watchdog_state.json
+.luxpower_heartbeat_state.json

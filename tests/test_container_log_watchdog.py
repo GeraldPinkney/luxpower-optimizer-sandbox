@@ -28,22 +28,32 @@ def ts(minutes_ago, msg="GET /stream 200"):
     return f"{stamp} {msg}"
 
 
+def epoch(minutes_ago):
+    return str(int((now() - datetime.timedelta(minutes=minutes_ago)).timestamp()))
+
+
 class FakeRun:
     """Stands in for subprocess.run. map: container name -> last log line."""
 
-    def __init__(self, logs=None, running=None, fail_for=()):
+    def __init__(self, logs=None, running=None, fail_for=(), access=None):
         self.logs = logs or {}
         self.running = running if running is not None else list(self.logs)
         self.fail_for = set(fail_for)
+        # container name -> newest access-log epoch seconds ("" = no files)
+        self.access = access or {}
         self.calls = []
 
     def __call__(self, cmd, capture_output=True, text=True, timeout=30):
         self.calls.append(cmd)
-        joined = " ".join(cmd)
         if any(f in cmd for f in self.fail_for):
             return subprocess.CompletedProcess(cmd, 1, "", "boom")
         if "ps" in cmd:
             return subprocess.CompletedProcess(cmd, 0, "\n".join(self.running), "")
+        if "exec" in cmd:
+            name = cmd[2]
+            if name in self.access:
+                return subprocess.CompletedProcess(cmd, 0, self.access[name], "")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
         for name in self.logs:
             if name in cmd and "logs" in cmd:
                 return subprocess.CompletedProcess(cmd, 0, self.logs[name], "")
@@ -86,6 +96,33 @@ class TestCheck(unittest.TestCase):
         conds = w.check(["crowdsec"], now=now(), run=fake)
         self.assertEqual([c["kind"] for c in conds], ["unreadable_stamp"])
 
+    # --- nginx-proxy-manager: access-log signal, NOT stdout -------------------
+    def test_npm_quiet_stdout_but_fresh_access_log_is_healthy(self):
+        # the 1 Nov false positive: 56-minute stdout gap, traffic still flowing
+        fake = FakeRun(logs={"nginx-proxy-manager": ts(56, "Completed SSL cert renew process")},
+                       access={"nginx-proxy-manager": epoch(0.5)})
+        self.assertEqual(w.check(["nginx-proxy-manager"], now=now(), run=fake), [])
+
+    def test_npm_stale_access_log_is_frozen(self):
+        fake = FakeRun(logs={"nginx-proxy-manager": ts(1)},
+                       access={"nginx-proxy-manager": epoch(90)})
+        conds = w.check(["nginx-proxy-manager"], now=now(), run=fake)
+        self.assertEqual([c["kind"] for c in conds], ["frozen"])
+        self.assertGreaterEqual(conds[0]["age"], 89.0)
+
+    def test_npm_missing_access_logs_is_a_fault(self):
+        # unlike stdout, these files ARE the CrowdSec feed: absence is a fault
+        fake = FakeRun(logs={"nginx-proxy-manager": ts(1)},
+                       access={"nginx-proxy-manager": ""})
+        conds = w.check(["nginx-proxy-manager"], now=now(), run=fake)
+        self.assertEqual([c["kind"] for c in conds], ["no_access_logs"])
+
+    def test_npm_stopped_flagged_before_signal_checks(self):
+        fake = FakeRun(logs={"nginx-proxy-manager": ts(1)}, running=[],
+                       access={"nginx-proxy-manager": epoch(0.5)})
+        conds = w.check(["nginx-proxy-manager"], now=now(), run=fake)
+        self.assertEqual([c["kind"] for c in conds], ["not_running"])
+
 
 class TestRunWatchdog(unittest.TestCase):
     def setUp(self):
@@ -122,14 +159,19 @@ class TestRunWatchdog(unittest.TestCase):
         self.assertIn("crowdsec not_running", out)
 
     def test_no_lines_never_enters_state_or_alerts(self):
-        fake = FakeRun(logs={"crowdsec": "", "nginx-proxy-manager": ts(1)})
-        rc, out = run_wd(fake, watched=("crowdsec", "nginx-proxy-manager"),
-                         state_path=self.state)
+        fake = FakeRun(logs={"crowdsec": "", "quiet": ts(1)})
+        rc, out = run_wd(fake, watched=("crowdsec", "quiet"), state_path=self.state)
         self.assertEqual(out, "")
         # state is written lazily: nothing to record means no file, or an empty
         # record if a previous run wrote one
         self.assertTrue(not os.path.exists(self.state)
                         or json.load(open(self.state))["alerted"] == {})
+
+    def test_npm_false_positive_stays_silent(self):
+        fake = FakeRun(logs={"nginx-proxy-manager": ts(56)},
+                       access={"nginx-proxy-manager": epoch(1)})
+        rc, out = run_wd(fake, watched=("nginx-proxy-manager",), state_path=self.state)
+        self.assertEqual((rc, out), (0, ""))
 
     def test_docker_failure_exits_2_with_message(self):
         rc, out = run_wd(FakeRun(running=None, fail_for=("ps",)), state_path=self.state)
