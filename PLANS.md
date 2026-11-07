@@ -18,57 +18,232 @@ The optimization engine prioritizes **Minimizing Grid Spend** above **Maximizing
 
 ## Kanban Board
 
+**Authority:** `board/tasks.csv` owns current card state; this fenced board is a
+generated view. Historical prose is evidence, not a second status ledger.
+See [board/README.md](board/README.md) for the lossless renderer, validation gates
+and non-destructive daily-review branch workflow. Never reseed from stale main.
+
 ```
 +-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
 | TO DO                             | IN PROGRESS                       | IN TESTING / VERIFICATION         | DONE                              | PROPOSED (needs nod)              |
 +-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
-| [TASK-5] Post-Planning Analysis   | [TASK-29] Daily kanban review &   | [TASK-11] Gate 0/4 and cannot     | [TASK-0] Initial Diagnostic       | [P-31] Export-leakage guard:      |
-|     Script                        |     performance triage (cron      |     count: history CSV header     |                                   |     alert when more than 2 kWh    |
-|     (luxpower_post_analysis.py)   |     08:30, run 19 Oct)            |     names 12 columns, rows are    | [TASK-1] Timestamped Backups      |     leaves the battery outside    |
-|                                   |                                   |     12/14/20 wide, so             |                                   |     16:00-19:00 with no           |
-| [TASK-6] Scheduled Cron Jobs for  | [TASK-30] Forced-discharge        |     forecast_parser_version reads | [TASK-2] Real-Time Physical SoC & |     curtailment reason (18 Oct:   |
-|     Post-Pass Review              |     controller: impl d7f0b39 now  |     empty every day. Twin code    |     Drift Calibration Loop        |     6.457 kWh of 6.464).          |
-|                                   |     on origin (branch             |     b1c0802 is merged.            |                                   |                                   |
-| [TASK-8] Automated WebDAV Chart   |     stage2-allowlist-soc-limit),  |                                   | [TASK-3] Date-Aware Tariff Engine | [P-32] History-CSV schema         |
-|     Sync Hook                     |     no PR yet; writes gated on    | [TASK-10] Trial halted 18 Oct     |                                   |     contract: named header,       |
-|                                   |     gate 4/4 and the battery      |     06:29 on owner's instruction  | [TASK-4] Median Load Profiling &  |     append guard, repair tool,    |
-| [TASK-14] Credential Relocation   |     fault clearing                |     (W000 battery comms failure): |     Outlier Guard                 |     and a test that stage1_gate   |
-|     to env file                   |                                   |     both passes (3b8531604bb2,    |                                   |     counts a real parser-v2 day.  |
-|                                   |                                   |     cad8602a8489) and the trial   | [TASK-7] Verification Suite &     |                                   |
-| [TASK-15] Read-Only LuxPower      |                                   |     log (63a580a194b9) are        |     Rollback Safety Guard         | [P-33] Twin metric provenance:    |
-|     Client + Fixtures             |                                   |     paused. No day logged since   |                                   |     virtual_soc (37) and plan     |
-|                                   |                                   |     17 Oct.                       | [TASK-9] Architecture Review      |     expected_soc_1530 (62.4)      |
-| [TASK-16] Dry-Run Executor (plan  |                                   |                                   |     (docs/refactoring-review.md,  |     disagree, and a frozen SoC is |
-|     -> change set)                |                                   |                                   |     PR #3)                        |     scored as forecast skill. Fix |
-|                                   |                                   |                                   |                                   |     fields before any bias refit. |
-| [TASK-17] Interlocks & Safety     |                                   |                                   | [TASK-12] Stage 2 Kanban Cards &  |                                   |
-|     Rails                         |                                   |                                   |     Secrets Audit (71418a3)       | [P-34] Deploy-parity check: alert |
-|                                   |                                   |                                   |                                   |     when live tree HEAD differs   |
-| [TASK-18] Snapshot, Auto-Revert & |                                   |                                   | [TASK-13] Control Path: cloud     |     from origin/main (today       |
-|     Rollback Drill                |                                   |                                   |     read + write propagation      |     b1c0802 vs 2dd76d2).          |
-|                                   |                                   |                                   |     proven (e57cbfd)              |                                   |
-| [TASK-19] Supervised First Live   |                                   |                                   |                                   | [P-35] Fault-aware pass gating:   |
-|     Write (gated on gate 4/4)     |                                   |                                   | [TASK-21] R1 Polish Pass (PR #6,  |     skip charge/export passes     |
-|                                   |                                   |                                   |     merge 85928b6)                |     when battery SoC has not      |
-| [TASK-20] 7-Day Live Trial &      |                                   |                                   |                                   |     advanced for 2h or a W000 is  |
-|     Scored Comparison             |                                   |                                   | [TASK-22] R2 Named Thresholds &   |     open, and alert on the first  |
-|                                   |                                   |                                   |     Infeasibility Merge (PR #6)   |     stale reading.                |
-| [TASK-24] R4 Decompose            |                                   |                                   |                                   |                                   |
-|     run_optimization,             |                                   |                                   | [TASK-23] R3 De-duplicate HA      | [P-36] Trial harness fails open:  |
-|     single-source schema          |                                   |                                   |     Primitives (PR #6)            |     missing evening SoC reports   |
-|                                   |                                   |                                   |                                   |     'floor ok' and a missing Pass |
-| [TASK-25] R5 Dashboard Template   |                                   |                                   | [TASK-28] Write Allowlist: 3      |     2 becomes 0 kWh expected      |
-|     Extraction                    |                                   |                                   |     settings approved & wired     |     export. Require UNKNOWN and a |
-|                                   |                                   |                                   |     (c5b2c07)                     |     gate verdict that names       |
-| [TASK-26] R6 Nextcloud Report     |                                   |                                   |                                   |     missing data.                 |
+| [TASK-5] Post-Planning Analysis   | [TASK-29] Daily kanban review &   | [TASK-11] Gate 0/4: no days       | [TASK-0] Initial Diagnostic       | [P-31] Export-leakage guard:      |
+|     Script                        |     performance triage (cron      |     logged since 17 Oct. History  |                                   |     alert when more than 2 kWh    |
+|     (luxpower_post_analysis.py)   |     08:30, run 7 Nov)             |     CSV schema repaired 21 Oct,   |                                   |     leaves the battery outside    |
+|                                   |                                   |     so parser-v2 days can count   |                                   |     16:00-19:00 with no           |
+|                                   |                                   |     once runs resume.             |                                   |     curtailment reason (18 Oct:   |
+|                                   |                                   |                                   |                                   |     6.457 kWh of 6.464).          |
++-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
+| [TASK-6] Scheduled Cron Jobs for  | [TASK-33] Single trajectory sim:  | [TASK-10] Trial halted 18 Oct     | [TASK-1] Timestamped Backups      | [P-33] Twin metric provenance:    |
+|     Post-Pass Review              |     required_grid_charge_for and  |     06:29 on owner's instruction  |                                   |     virtual_soc (37) and plan     |
+|                                   |     Pass-1 inline sim are two     |     (W000 battery comms failure): |                                   |     expected_soc_1530 (62.4)      |
+|                                   |     copies of the same battery    |     both passes and the trial log |                                   |     disagree, and a frozen SoC is |
+|                                   |     walk, different floors. One   |     are paused. No day logged     |                                   |     scored as forecast skill. Fix |
+|                                   |     function, parameterised       |     since 17 Oct.                 |                                   |     fields before any bias refit. |
+|                                   |     floor; golden-verified same   |                                   |                                   |                                   |
++-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
+| [TASK-8] Automated WebDAV Chart   | [P-42] Return to service after    | [P-41] Shadow Pass 1: read-only   | [TASK-2] Real-Time Physical SoC & | [P-49] Fold CrowdSec log review   |
+|     Sync Hook                     |     HANCHU battery replacement:   |     solar forecast scoring, cron  |     Drift Calibration Loop        |     into existing log-review      |
+|                                   |     runbook in PLANS.md (physical |     daily 09:00. v3 scores        |                                   |     work: acquis parse rates,     |
+|                                   |     check, BMS proof, SoC         |     d21-d27: -21.1/+64.1/+77.5/+2 |                                   |     whitelist hit ratio, bouncer  |
+|                                   |     liveness 24h, deploy+migrate, |     02.7/+57.4/+43.3/-39.2 pct -  |                                   |     pull health                   |
+|                                   |     resume jobs). Replacement     |     misses in both directions,    |                                   |                                   |
+|                                   |     on/after 31 Oct; owner        |     all shape. Open-Meteo LOO fit |                                   |                                   |
+|                                   |     returns 30 Oct                |     worse (41.3 vs 31.3 MAE)      |                                   |                                   |
++-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
+| [TASK-14] Credential Relocation   | [P-43] Evening/plane forecast     | [P-52] Sort the kanban migration: | [TASK-3] Date-Aware Tariff Engine | [P-55] HA sync resilience:        |
+|     to env file                   |     calibration: per-plane probe  |     3640ff4 seeded tasks.csv from |                                   |     luxpower_ha_sync has no retry |
+|                                   |     cron 00:10; EW group fitted   |     stale main PLANS.md and       |                                   |     - 5 transient cloud failures  |
+|                                   |     (x1.25-2.0 scales); d27 EWx2  |     silently dropped the 22-29    |                                   |     in 24h (read timeout, 502,    |
+|                                   |     -1.5 pct, d28 EWx2 -11.1 pct  |     Oct cards (TASK-31..34,       |                                   |     DNS) each left the SoC sensor |
+|                                   |     vs south -46.3 pct - day-type |     P-38..P-50), which the cron   |                                   |     stale for a full 2-min tick.  |
+|                                   |     gate is the candidate fix     |     had to restore by hand.       |                                   |     Add bounded retry/backoff and |
+|                                   |                                   |     Reconcile CSV board with      |                                   |     alert only on N consecutive   |
+|                                   |                                   |     PLANS.md, decide the          |                                   |     failures.                     |
+|                                   |                                   |     authoritative source going    |                                   |                                   |
+|                                   |                                   |     forward, and add a regression |                                   |                                   |
+|                                   |                                   |     test that the CSV board       |                                   |                                   |
+|                                   |                                   |     covers every card id named in |                                   |                                   |
+|                                   |                                   |     PLANS.md.                     |                                   |                                   |
++-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
+| [TASK-15] Read-Only LuxPower      |                                   |                                   | [TASK-30] Forced-discharge        | [P-56] Retire the duplicate       |
+|     Client + Fixtures             |                                   |                                   |     controller: impl d7f0b39 now  |     LuxPower entity set: the HACS |
+|                                   |                                   |                                   |     on origin (branch             |     integration (sensor.luxpower_ |
+|                                   |                                   |                                   |     stage2-allowlist-soc-limit),  |     inverter_luxpower_*) now runs |
+|                                   |                                   |                                   |     no PR yet; writes gated on    |     alongside the 2-min script    |
+|                                   |                                   |                                   |     gate 4/4 and the battery      |     (sensor.luxpower_*); both     |
+|                                   |                                   |                                   |     fault clearing                |     live, identical values - pick |
+|                                   |                                   |                                   |                                   |     one source of truth, repoint  |
+|                                   |                                   |                                   |                                   |     dashboard/automations,        |
+|                                   |                                   |                                   |                                   |     disable the other             |
++-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
+| [TASK-16] Dry-Run Executor (plan  |                                   |                                   | [TASK-4] Median Load Profiling &  |                                   |
+|     -> change set)                |                                   |                                   |     Outlier Guard                 |                                   |
++-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
+| [TASK-17] Interlocks & Safety     |                                   |                                   | [P-32] History-CSV schema         |                                   |
+|     Rails                         |                                   |                                   |     contract: named header,       |                                   |
+|                                   |                                   |                                   |     append guard, repair tool,    |                                   |
+|                                   |                                   |                                   |     and a test that stage1_gate   |                                   |
+|                                   |                                   |                                   |     counts a real parser-v2 day.  |                                   |
++-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
+| [TASK-18] Snapshot, Auto-Revert & |                                   |                                   | [TASK-7] Verification Suite &     |                                   |
+|     Rollback Drill                |                                   |                                   |     Rollback Safety Guard         |                                   |
++-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
+| [TASK-19] Supervised First Live   |                                   |                                   | [TASK-9] Architecture Review      |                                   |
+|     Write (gated on gate 4/4)     |                                   |                                   |                                   |                                   |
++-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
+| [TASK-20] 7-Day Live Trial &      |                                   |                                   | [TASK-12] Stage 2 Kanban Cards &  |                                   |
+|     Scored Comparison             |                                   |                                   |     Secrets Audit                 |                                   |
++-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
+| [TASK-24] R4 Decompose            |                                   |                                   | [P-34] Deploy-parity check: alert |                                   |
+|     run_optimization,             |                                   |                                   |     when live tree HEAD differs   |                                   |
+|     single-source schema          |                                   |                                   |     from origin/main.             |                                   |
++-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
+| [TASK-25] R5 Dashboard Template   |                                   |                                   | [TASK-13] Control Path: cloud     |                                   |
+|     Extraction                    |                                   |                                   |     read + write propagation      |                                   |
+|                                   |                                   |                                   |     proven                        |                                   |
++-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
+| [TASK-26] R6 Nextcloud Report     |                                   |                                   | [TASK-21] R1 Polish Pass          |                                   |
 |     Consolidation                 |                                   |                                   |                                   |                                   |
-|                                   |                                   |                                   |                                   |                                   |
-| [TASK-27] R7 Code-Version         |                                   |                                   |                                   |                                   |
-|     Stamping in Artifacts         |                                   |                                   |                                   | [P-37] Repo boundary: extract     |
-|                                   |                                   |                                   |                                   |     non-optimizer tooling, add a  |
-|                                   |                                   |                                   |                                   |     membership test (19 Oct)      |
++-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
+| [TASK-27] R7 Code-Version         |                                   |                                   | [TASK-22] R2 Named Thresholds &   |                                   |
+|     Stamping in Artifacts         |                                   |                                   |     Infeasibility Merge           |                                   |
++-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
+| [TASK-31] Docs refresh: README +  |                                   |                                   | [P-35] Fault-aware pass gating:   |                                   |
+|     docs/ match the merged state  |                                   |                                   |     skip charge/export passes     |                                   |
+|     - shadow pass, plane model +  |                                   |                                   |     when battery SoC has not      |                                   |
+|     capacity fit, P-37 boundary,  |                                   |                                   |     advanced for 2h or a W000 is  |                                   |
+|     outage write-proof allow-list |                                   |                                   |     open, and alert on the first  |                                   |
+|                                   |                                   |                                   |     stale reading.                |                                   |
++-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
+| [TASK-32] Structured logger: ts + |                                   |                                   | [TASK-23] R3 De-duplicate HA      |                                   |
+|     level + detail to a rotating  |                                   |                                   |     Primitives                    |                                   |
+|     file in luxpower_common;      |                                   |                                   |                                   |                                   |
+|     replaces the print()          |                                   |                                   |                                   |                                   |
+|     diagnostics                   |                                   |                                   |                                   |                                   |
++-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
+| [P-51] Implement P-41 day-type    |                                   |                                   | [TASK-28] Write Allowlist: 3      |                                   |
+|     gate: brightness-gated EW     |                                   |                                   |     settings approved & wired     |                                   |
+|     scale (full EWx2 on bright    |                                   |                                   |                                   |                                   |
+|     days, shrunk on overcast) as  |                                   |                                   |                                   |                                   |
+|     a tested feature in the       |                                   |                                   |                                   |                                   |
+|     parser-v3 path, once the      |                                   |                                   |                                   |                                   |
+|     per-plane capture evidence    |                                   |                                   |                                   |                                   |
+|     split confirms the split.     |                                   |                                   |                                   |                                   |
++-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
+|                                   |                                   |                                   | [P-36] Trial harness fails open:  |                                   |
+|                                   |                                   |                                   |     missing evening SoC reports   |                                   |
+|                                   |                                   |                                   |     'floor ok' and a missing Pass |                                   |
+|                                   |                                   |                                   |     2 becomes 0 kWh expected      |                                   |
+|                                   |                                   |                                   |     export. Require UNKNOWN and a |                                   |
+|                                   |                                   |                                   |     gate verdict that names       |                                   |
+|                                   |                                   |                                   |     missing data.                 |                                   |
++-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
+|                                   |                                   |                                   | [P-37] Repo boundary: extract     |                                   |
+|                                   |                                   |                                   |     non-optimizer tooling, add a  |                                   |
+|                                   |                                   |                                   |     membership test (19 Oct)      |                                   |
++-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
+|                                   |                                   |                                   | [TASK-34] Atomic artifact writes: |                                   |
+|                                   |                                   |                                   |     write_plan_artifact and       |                                   |
+|                                   |                                   |                                   |     save_virtual_state write temp |                                   |
+|                                   |                                   |                                   |     + rename so a crash cannot    |                                   |
+|                                   |                                   |                                   |     leave torn JSON               |                                   |
++-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
+|                                   |                                   |                                   | [P-38] Heartbeat reads live tree  |                                   |
+|                                   |                                   |                                   |     data dirs                     |                                   |
++-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
+|                                   |                                   |                                   | [P-39] Faulted days quarantined   |                                   |
+|                                   |                                   |                                   |     from scoring                  |                                   |
++-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
+|                                   |                                   |                                   | [P-40] d7f0b39 tagged on origin:  |                                   |
+|                                   |                                   |                                   |     tag stage2-allowlist-soc-limi |                                   |
+|                                   |                                   |                                   |     t-d7f0b39                     |                                   |
++-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
+|                                   |                                   |                                   | [P-44] 21 Oct 13:51 write test:   |                                   |
+|                                   |                                   |                                   |     owner-confirmed authorized;   |                                   |
+|                                   |                                   |                                   |     outage write-proofs           |                                   |
+|                                   |                                   |                                   |     allow-listed (verified +      |                                   |
+|                                   |                                   |                                   |     reverted)                     |                                   |
++-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
+|                                   |                                   |                                   | [P-45] Worktree hygiene:          |                                   |
+|                                   |                                   |                                   |     scripts-p37 and scripts-day3  |                                   |
+|                                   |                                   |                                   |     removed, branches kept        |                                   |
++-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
+|                                   |                                   |                                   | [P-46] Shadow forecast fix: main  |                                   |
+|                                   |                                   |                                   |     path summed south + EW planes |                                   |
+|                                   |                                   |                                   |     = same roof twice (17.4 vs    |                                   |
+|                                   |                                   |                                   |     8.5 kWh). Parser v3: EW group |                                   |
+|                                   |                                   |                                   |     x1.25, cap 3600 W             |                                   |
++-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
+|                                   |                                   |                                   | [P-47] Plane-probe hour-boundary  |                                   |
+|                                   |                                   |                                   |     test: tz pinned               |                                   |
++-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
+|                                   |                                   |                                   | [P-48] CrowdSec: hairpin          |                                   |
+|                                   |                                   |                                   |     whitelist + append-only       |                                   |
+|                                   |                                   |                                   |     nextcloud.log sync deployed   |                                   |
+|                                   |                                   |                                   |     and verified                  |                                   |
++-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
+|                                   |                                   |                                   | [P-50] CrowdSec container stdout  |                                   |
+|                                   |                                   |                                   |     capture dead since 12 Oct:    |                                   |
+|                                   |                                   |                                   |     docker logs frozen across     |                                   |
+|                                   |                                   |                                   |     restarts, startup banner      |                                   |
+|                                   |                                   |                                   |     never appears; json-file      |                                   |
+|                                   |                                   |                                   |     driver, log_media stdout.     |                                   |
+|                                   |                                   |                                   |     Check host container log file |                                   |
+|                                   |                                   |                                   |     first                         |                                   |
++-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
+|                                   |                                   |                                   | [P-53] Container log-capture      |                                   |
+|                                   |                                   |                                   |     watchdog: per-container       |                                   |
+|                                   |                                   |                                   |     signal policy - crowdsec      |                                   |
+|                                   |                                   |                                   |     judged on stdout (15m),       |                                   |
+|                                   |                                   |                                   |     nginx-proxy-manager on        |                                   |
+|                                   |                                   |                                   |     access-log freshness (30m);   |                                   |
+|                                   |                                   |                                   |     silent on success, alerts     |                                   |
+|                                   |                                   |                                   |     once, announces recovery      |                                   |
++-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
+|                                   |                                   |                                   | [P-54] CrowdSec acquisition:      |                                   |
+|                                   |                                   |                                   |     nextcloud.log is 100%         |                                   |
+|                                   |                                   |                                   |     unparsed (44 lines read, 44   |                                   |
+|                                   |                                   |                                   |     unparsed, 0 poured). Diagnose |                                   |
+|                                   |                                   |                                   |     the parser gap for the NPM    |                                   |
+|                                   |                                   |                                   |     nextcloud vhost log format.   |                                   |
 +-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
 ```
+
+### Board state — 28 Oct 08:30 (daily review run TASK-29)
+
+FAULTED - day 11 of the W000 outage (last valid operating day 17 Oct). SoC still frozen at
+71% (HA last update 18 Oct 03:07 UTC, ~221 h); replacement on or after 31 Oct, 4 days left.
+Nothing new broke in the last 24 h: live tree clean at `d5e7ad5` == `origin/main`; watcher,
+HA sync and heartbeat jobs all ok; pass/trial jobs still paused as expected; SoC sensor
+readable. Shadow d26 (v3): +43.3% (2nd consecutive v3 LARGE_MISS). Open-Meteo hour-profile
+fit (LOO 41.3% MAE) is worse than v3 (31.3%) - v3 stays the best available forecaster.
+Plane probe d27 (bright, actual 10.278 kWh): EWx2 -1.5% vs south_baseline -26.9% on the
+same day - the EW-group model wins where it matters. P-47 fixed and merged (PR #23).
+
+### Board state — 26 Oct 08:30 (daily review run TASK-29)
+
+FAULTED - day 9 of the W000 outage (last valid operating day 17 Oct). SoC frozen at 71%
+(HA last update 18 Oct 03:07 UTC, ~197 h). Replacement on or after 31 Oct (owner returns
+30 Oct): 5 days remain in the outage window.
+
+1. **Fourth consecutive LARGE_MISS on the main shadow path.** The 25 Oct 09:00 run scored
+   day 2026-10-24: forecast 7.527 vs actual 2.487 kWh (**+202.7% over**). Sequence now:
+   -21.1% / +64.1% / +77.5% / +202.7%. Day 24 was the predicted all-variant stress case
+   and the main path missed worst of all - the parser v3 fix (PR #21) cannot land too
+   soon; its first scored day is day 25 (27 Oct 09:00 run).
+2. **Plane probe day 25 (00:10 run, actual 11.031 kWh):** production az180 plane -7.1%,
+   EWx1.75 group +4.8%, south baseline -7.1%. First day the EW group fit and the south
+   baseline agree within a few percent - a bright, evenly-generated day separates the
+   models less than the spiky ones did.
+3. **Board repair.** The 25 Oct owner-session commits left the ASCII board corrupted:
+   repeated column-header rows inside the table and a duplicated block after the closing
+   fence. Rebuilt with `tools/render_board_v2.py` (same 35-char geometry, no card text
+   lost, all rows exactly 181 chars); pre-edit backup `PLANS.md.bak.20261026`.
+4. **Nothing new broke in the last 24 h.** Heartbeat tickers, HA 2-min sync, watch/alert,
+   backup + container watchdogs all current; probe (00:10) and shadow (09:00) on
+   schedule; live tree `02d5f98` == `origin/main` (P-48 shim, PR #22); SoC readable
+   (frozen, expected); all three optimizer jobs still paused by design.
 
 ### Board state — 19 Oct 08:30 (daily review run TASK-29)
 
@@ -179,6 +354,16 @@ actionable evidence sitting unused, and every further paused day throws more of 
    blank, not zero (the P-36 lesson: absence is not a measurement);
 4. is scheduled so a run that silently stops is itself a heartbeat condition.
 
+**Status (29 Oct, outage day 12):** shadow running daily since 23 Oct; six scored days.
+v3 (parser-v3, commit-stamped) is now missing in **both directions**: five over-forecast days
+(median +43%, worst 57.4% on 25 Oct) and one big under-forecast (27 Oct: 6.246 vs 10.278 kWh,
+**−39.2%**). Misses stay weather-shape-driven: on bright, well-sampled days the plane probe is
+near-exact (27 Oct EWx2 −1.5%), while the 28 Oct probe read EWx2 −11.1%, EWx1.75 −22.2%,
+south_baseline −46.3% (actual 7.117 kWh) — EWx2 remains the best group. The Open-Meteo
+hour-profile alternative is **dead**: LOO MAE 41.3% vs v3's 31.3%; the alt-fit scale/factors are
+evidence only. Next idea on the card: a day-type gate (shrink the estimate on low/variable days)
+needs the per-plane capture CSVs — test, don't tune.
+
 **Explicit non-goal:** this does not resume the trial. It accrues forecaster evidence and nothing else.
 Anything that could be mistaken for the Stage 1 gate counting a day is out of scope.
 
@@ -217,6 +402,16 @@ Days **18 Oct – replacement date are void**: faulted, never scored, never coun
 
 **Effort:** ~1h of engineering around an installer visit. **Risk:** medium — it touches cron, the live
 tree and the trial record in one window, which is why it is one runbook rather than four changes.
+
+**Relapse 2, ongoing (recorded 2 Nov, updated 3 Nov):** the new bank came online 31 Oct 07:03,
+charged to 69–70%, then dropped offline again by ~16:27 the same day. It flickered back briefly
+(SoC 68 at 1 Nov 12:03) but W000 reopened at 13:18:23. As of **3 Nov 08:30 (day 17 of the outage)**
+the SoC has been frozen at 68 % for **~44.5 h**, voltage at 52.2 V since 1 Nov 13:21, inverter
+status `warning`. The booked window (`until: 31 Oct`) expired three days ago, so the system is
+outside its suppression marker with no battery. This is the third bank outage of the fault and the
+second failed bank in under three weeks: the liveness clock has reset again, and the return-to-service
+plan still needs a **relapse path** (what to do if a freshly fitted bank drops within 24 h) plus a
+HANCHU escalation card. No nod yet from the owner for any runbook amendment (P-42).
 
 **Not yet accepted, needs a nod:** P-38 and P-39 (P-38 has since been delivered in PR #12).
 
@@ -310,6 +505,124 @@ matches the actual install. No HA or inverter mutation.
 
 **Effort:** ~3h plus the UI settings/diagnostics review. **Risk:** low (read-only until separately
 approved).
+
+### Board state — 22 Oct 08:30 (daily review run TASK-29)
+
+Everything in the 21 Oct afternoon burst was owner-driven (PRs merged from his GitHub, 21 Oct
+13:30 – 22 Oct 01:06), not by the daily review. Verified facts now reflected in the board:
+
+1. **Six review-accepted cards were delivered and merged**: P-37 (PR #20, live tree now
+   `7313e9d` = `origin/main` — deploy parity holds), P-38 (PR #12 heartbeat, 19 clean hourly
+   runs since), P-40 (`d7f0b39` tagged `stage2-allowlist-soc-limit-d7f0b39` on origin; note
+   `d7f0b39` itself is NOT an ancestor of `main` — TASK-30's merged implementation came in via
+   PR #16 on a separate lineage), P-41 (PR #14 + cron `7ffcd69b9010` daily 09:00; shadow
+   capture row logged 21 Oct 13:35), P-39 (PR #15, faulted days quarantined from scoring),
+   TASK-30 (PR #16; a follow-up write proof was recorded in `ae46806`).
+2. **P-43 accepted and running**: per-plane probe cron `8d9a3e13be9b` (00:10 daily) ran once,
+   ok; plane-model PRs #17/#18/#19 merged (capacity fitted from actuals, not nameplate).
+3. **One thing needs the owner's confirmation**: `logs/luxpower_write_audit.log` shows an
+   **inverter write test** on 21 Oct 13:51 (`HOLD_FORCED_DISCHG_SOC_LIMIT` 70→69, read-back
+   verified, reverted to 70, collateral `HOLD_TIME` frame touched then restored). This is a
+   write to the inverter during the declared W000 outage. It was followed by a dry-run proof
+   commit `3b0592f` and doc `ae46806`, so it looks like the planned TASK-30 write-path proof —
+   but the board cannot self-authorise an inverter write. Raised as P-44 (PROPOSED).
+4. Nothing else broke in the last 24 h: HA sync green every 2 min (14,690 runs, streak 0),
+   watch/alert and backup watchdog ok, three optimizer jobs still paused as designed, SoC
+   frozen at 71% (HA last update 18 Oct 04:07 UTC = ~100 h frozen).
+
+### Board state — 23 Oct 08:30 (daily review run TASK-29)
+
+1. **First shadow score landed clean.** The 22 Oct 09:00 run (`7ffcd69b9010`) scored operating
+   day 2026-10-21 as SHADOW: solar forecast 4.425 kWh vs actual 5.606 kWh (**-21.1%,
+   under-forecast**), 47,340 s of holds, note `LONG_SAMPLE_HOLDS`. P-39 quarantine held —
+   no faulted day entered the score file. Today's 09:00 run was pending at write time (08:30).
+2. **Per-plane probe confirms the plane model.** The 23 Oct 00:10 run scored day 2026-10-22
+   (actual 9.641 kWh): best group fit `EWx1.5/cap3600` at **-2.2%** vs the south baseline at
+   **-19.9%** — the east-west plane model is materially better than the single-south assumption.
+3. **Nothing broke in the last 24 h.** All jobs ok: HA sync every 2 min, watch/alert, backup
+   watchdog, container watchdog, per-plane probe, shadow scoring. The three optimizer jobs
+   remain paused by design; SoC frozen at 71% (HA last update 18 Oct 03:07 UTC, ~125 h).
+4. **No new merges.** `origin/main` is still `7313e9d`; the 22 Oct board update (`7123262`)
+   lives on this branch, parent = origin/main tip.
+
+### Board state — 23 Oct (owner follow-up, same day)
+
+1. **P-44 resolved by the owner** (Telegram): the 21 Oct 13:51 inverter write test
+   (`HOLD_FORCED_DISCHG_SOC_LIMIT` 70→69→70, read-back verified, collateral frame restored) was
+   **owner-authorized**, and verified-and-reverted one-shot write-path proofs are **allow-listed
+   during declared outages**. Card moved PROPOSED → DONE.
+2. **P-45 resolved by the owner**: `scripts-day3` (feature/p43-evening-forecast-calibration)
+   pruned; worktrees are now exactly `scripts` (live) and `scripts-board` (board work). Branch
+   kept. `tests/test_repo_boundary.py` re-run after the prune: ALL BOUNDARY CHECKS PASSED.
+   Card moved PROPOSED → DONE.
+
+### Board state — 25 Oct 08:30 (daily review run TASK-29)
+
+FAULTED - day 8 of the W000 outage (last valid operating day 17 Oct). SoC frozen at 71%
+(HA last update 18 Oct 03:07 UTC, ~173 h). Replacement on or after 31 Oct: 6 days remain.
+
+1. **Third consecutive LARGE_MISS on the main shadow path.** The 24 Oct 09:00 run scored
+   day 2026-10-23: forecast 7.634 vs actual 4.302 kWh (**+77.5% over**, `LARGE_MISS`).
+   Sequence now: -21.1% / +64.1% / +77.5% - always over except day 21. The variance
+   problem P-46 targets is confirmed with three points; it is not a one-off.
+2. **The plane cross-check again exonerates the EW group.** For day 23 the plane probe's
+   EWx1.25 fit was +4.7% while the main path was +77.5% - the main model said 7.6,
+   the EW group said 4.5, actual was 4.3. Two independent days now show the divergence
+   sits in the main path's own solar forecast, not in the plane scale factor.
+3. **Day 24 (scored 26 Oct) will be a stress case:** the 00:10 probe measured only
+   2.487 kWh actual and every variant over-forecast it (EWx1.25 +78%, south +63%).
+   First all-variant-large-miss day; supports cumulative-MAE promotion, not per-day.
+4. **Nothing new broke in the last 24 h.** Heartbeat tickers, HA 2-min sync, watch/alert,
+   backup + container watchdogs all current; probe and shadow runs on schedule (00:10 /
+   09:00); live tree `7313e9d` == `origin/main`; SoC readable (frozen, expected). All
+   three optimizer jobs still paused by design. splice_v2 fence assert made dynamic.
+
+### Board state — 24 Oct 08:30 (daily review run TASK-29)
+
+FAULTED - day 7 of the W000 outage (last valid operating day 17 Oct). SoC frozen at 71%
+(HA last update 18 Oct 03:07 UTC, ~148 h). Replacement on or after 31 Oct (owner returns
+30 Oct): 7 days remain in the outage window.
+
+1. **The shadow bias hypothesis is dead; the variance problem is real.** The 23 Oct 09:00
+   run scored day 2026-10-22 as SHADOW: forecast 15.819 vs actual 9.641 kWh (**+64.1%,
+   over-forecast**, note `LARGE_MISS`). Two scored days now pull in opposite directions
+   (day 21: -21.1%; day 22: +64.1%), so a single-factor bias correction is the wrong tool.
+2. **Cross-check that reframes the miss:** for the same day, the per-plane probe's best
+   group fit (EWx1.5, merged code `7313e9d`) forecast **9.429 vs 9.641 actual (-2.2%)**
+   while the main shadow forecast said 15.819. Same code revision, two forecast paths,
+   6.4 kWh apart - the miss is in the main path, not in the plane fit. Raised as PROPOSED
+   **P-46**.
+3. **Per-plane day 23 flipped the scale pick:** actual 4.302 kWh; south_baseline -4.6%
+   beat every EW variant (best EW was x1.25 at +4.7%). Cumulative 3-day mean |error|:
+   EWx1.25 **10.9%** < EWx1.5 12.2% < south baseline 15.2%. The EW family still leads
+   cumulatively, but the single-day argmin is unstable - a variant-promotion rule needs
+   cumulative MAE + bias over several days, not one day's best.
+4. **Nothing broke in the last 24 h.** Heartbeat tickers current (last success 24 Oct
+   07:30 UTC); HA 2-min sync, watch/alert, backup and container watchdogs, per-plane probe
+   and shadow scoring all ok. The three optimizer jobs remain paused by design; live tree
+   `7313e9d` == `origin/main`; SoC readable (frozen, as expected). Worktrees are exactly
+   `scripts` + `scripts-board` (P-45 verified live today).
+
+## P-52 — CSV board authority and migration reconciliation
+
+**Accepted 7 Nov:** owner instructed “Proceed with p52 then ask what else to work on”.
+All 61 cards from `board/daily-review` at `bc6864a` are retained, including the
+five missing from the main-only copy. P-53 keeps its verified DONE state and
+watchdog evidence; no unrelated card state is changed by this work.
+
+`board/tasks.csv` is authoritative. PLANS.md's fenced board is regenerated by
+`tools/render_board_csv.py`; both historical renderer names now delegate to it.
+The old `/tmp/board.txt` splicer is replaced by a CSV-backed compatibility entry.
+Regression gates cover IDs referenced anywhere in this document, exact rendered
+title/status content, lossless wrapping, duplicate IDs, refused card-erasing
+writes, read-only checks, backups, and preservation of non-board prose.
+
+The daily review brief is versioned in `docs/daily-kanban-review-prompt.txt`.
+It preserves the review branch and merges remote review/main history instead of
+resetting to main. Conflicts or divergence stop for explicit reconciliation;
+no whole-file side selection, force-push or automatic reseeding is allowed.
+The detailed workflow is in `board/README.md`. Scope is board/doc tooling only:
+no planner, forecast, trial gate, cron pause state or inverter setting changes.
 
 ## Repo boundary
 

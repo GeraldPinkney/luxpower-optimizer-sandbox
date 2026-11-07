@@ -248,5 +248,30 @@
     "role": "test",
     "owner": "home-infra",
     "reason": "tests for container_log_watchdog.py"
+  },
+  "tools/render_board.py": {
+    "role": "ops",
+    "owner": "optimizer",
+    "reason": "P-52 CSV-backed board rendering/compatibility tooling; no inverter access"
+  },
+  "tools/render_board_v2.py": {
+    "role": "ops",
+    "owner": "optimizer",
+    "reason": "P-52 CSV-backed board rendering/compatibility tooling; no inverter access"
+  },
+  "tools/render_board_csv.py": {
+    "role": "ops",
+    "owner": "optimizer",
+    "reason": "P-52 CSV-backed board rendering/compatibility tooling; no inverter access"
+  },
+  "tools/splice_v2.py": {
+    "role": "ops",
+    "owner": "optimizer",
+    "reason": "P-52 CSV-backed board rendering/compatibility tooling; no inverter access"
+  },
+  "tests/test_board_render.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "P-52 lossless board, full-document coverage and authority regression tests"
   }
 }
