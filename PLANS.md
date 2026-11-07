@@ -72,8 +72,9 @@ and non-destructive daily-review branch workflow. Never reseed from stale main.
 |                                   |                                   |                                   |                                   |     dashboard/automations,        |
 |                                   |                                   |                                   |                                   |     disable the other             |
 +-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
-| [TASK-16] Dry-Run Executor (plan  |                                   |                                   | [TASK-4] Median Load Profiling &  |                                   |
-|     -> change set)                |                                   |                                   |     Outlier Guard                 |                                   |
+| [TASK-16] Dry-Run Executor (plan  |                                   |                                   | [TASK-4] Median Load Profiling &  | [P-57] Stage 1 trial gate parser  |
+|     -> change set)                |                                   |                                   |     Outlier Guard                 |     mismatch: gate accepts v2 but |
+|                                   |                                   |                                   |                                   |     planner stamps v3             |
 +-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
 | [TASK-17] Interlocks & Safety     |                                   |                                   | [P-32] History-CSV schema         |                                   |
 |     Rails                         |                                   |                                   |     contract: named header,       |                                   |
@@ -104,27 +105,24 @@ and non-destructive daily-review branch workflow. Never reseed from stale main.
 | [TASK-27] R7 Code-Version         |                                   |                                   | [TASK-22] R2 Named Thresholds &   |                                   |
 |     Stamping in Artifacts         |                                   |                                   |     Infeasibility Merge           |                                   |
 +-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
-| [TASK-31] Docs refresh: README +  |                                   |                                   | [P-35] Fault-aware pass gating:   |                                   |
-|     docs/ match the merged state  |                                   |                                   |     skip charge/export passes     |                                   |
-|     - shadow pass, plane model +  |                                   |                                   |     when battery SoC has not      |                                   |
-|     capacity fit, P-37 boundary,  |                                   |                                   |     advanced for 2h or a W000 is  |                                   |
-|     outage write-proof allow-list |                                   |                                   |     open, and alert on the first  |                                   |
+| [TASK-32] Structured logger: ts + |                                   |                                   | [P-35] Fault-aware pass gating:   |                                   |
+|     level + detail to a rotating  |                                   |                                   |     skip charge/export passes     |                                   |
+|     file in luxpower_common;      |                                   |                                   |     when battery SoC has not      |                                   |
+|     replaces the print()          |                                   |                                   |     advanced for 2h or a W000 is  |                                   |
+|     diagnostics                   |                                   |                                   |     open, and alert on the first  |                                   |
 |                                   |                                   |                                   |     stale reading.                |                                   |
 +-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
-| [TASK-32] Structured logger: ts + |                                   |                                   | [TASK-23] R3 De-duplicate HA      |                                   |
-|     level + detail to a rotating  |                                   |                                   |     Primitives                    |                                   |
-|     file in luxpower_common;      |                                   |                                   |                                   |                                   |
-|     replaces the print()          |                                   |                                   |                                   |                                   |
-|     diagnostics                   |                                   |                                   |                                   |                                   |
-+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
-| [P-51] Implement P-41 day-type    |                                   |                                   | [TASK-28] Write Allowlist: 3      |                                   |
-|     gate: brightness-gated EW     |                                   |                                   |     settings approved & wired     |                                   |
+| [P-51] Implement P-41 day-type    |                                   |                                   | [TASK-23] R3 De-duplicate HA      |                                   |
+|     gate: brightness-gated EW     |                                   |                                   |     Primitives                    |                                   |
 |     scale (full EWx2 on bright    |                                   |                                   |                                   |                                   |
 |     days, shrunk on overcast) as  |                                   |                                   |                                   |                                   |
 |     a tested feature in the       |                                   |                                   |                                   |                                   |
 |     parser-v3 path, once the      |                                   |                                   |                                   |                                   |
 |     per-plane capture evidence    |                                   |                                   |                                   |                                   |
 |     split confirms the split.     |                                   |                                   |                                   |                                   |
++-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
+|                                   |                                   |                                   | [TASK-28] Write Allowlist: 3      |                                   |
+|                                   |                                   |                                   |     settings approved & wired     |                                   |
 +-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
 |                                   |                                   |                                   | [P-36] Trial harness fails open:  |                                   |
 |                                   |                                   |                                   |     missing evening SoC reports   |                                   |
@@ -137,6 +135,12 @@ and non-destructive daily-review branch workflow. Never reseed from stale main.
 |                                   |                                   |                                   | [P-37] Repo boundary: extract     |                                   |
 |                                   |                                   |                                   |     non-optimizer tooling, add a  |                                   |
 |                                   |                                   |                                   |     membership test (19 Oct)      |                                   |
++-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
+|                                   |                                   |                                   | [TASK-31] Docs refresh: README +  |                                   |
+|                                   |                                   |                                   |     docs/ match the merged state  |                                   |
+|                                   |                                   |                                   |     - shadow pass, plane model +  |                                   |
+|                                   |                                   |                                   |     capacity fit, P-37 boundary,  |                                   |
+|                                   |                                   |                                   |     outage write-proof allow-list |                                   |
 +-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
 |                                   |                                   |                                   | [TASK-34] Atomic artifact writes: |                                   |
 |                                   |                                   |                                   |     write_plan_artifact and       |                                   |
