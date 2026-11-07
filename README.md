@@ -1,36 +1,111 @@
-# LuxPower Inverter & Home Assistant Battery Optimizer
+# LuxPower optimizer and Home Assistant monitoring
 
-Automates morning off-peak battery grid charging and evening peak grid export for LuxPower Hybrid Inverters based on:
-1. Hourly solar yield forecasts from Forecast.Solar.
-2. Self-learning historical household load profiling from Home Assistant.
-3. Inverter round-trip losses ($\eta_{RTL} \approx 86.5\%$) and economic arbitrage gates.
-4. Digital Twin state tracking and live Home Assistant sensor updates.
+This repository plans battery charging and peak export for a LuxPower inverter,
+compares plans with Home Assistant history, and monitors solar forecasts and trial
+health. The two optimizer passes **produce plans and publish HA sensors; they do
+not automatically write inverter settings**. A Stage 2 executor is not deployed.
+Manual write-proof tools exist and can change settings: do not run them without
+explicit owner approval, even during an outage. See [control-path evidence](docs/stage2-control-path.md).
 
----
+## Operational status (snapshot: 7 Nov 2026)
 
-## Features
-- **Pass 1 Morning Optimization (`02:00 BST`):** Calculates overnight off-peak AC grid charging required to cover expected household consumption and reserve buffers.
-- **Pass 2 Evening Optimization (`15:30 BST`):** Evaluates mid-afternoon battery state vs. remaining evening demand to determine profitable peak-rate grid export targets.
-- **Digital Twin State Tracking:** Tracks virtual battery state (`.virtual_battery_state.json`) alongside physical inverter telemetry.
-- **Home Assistant MQTT & REST Integration:** Automatically publishes sensor states and execution diagnostics to Home Assistant entities (`sensor.luxpower_optimizer_*`).
-- **CSV Execution History:** Logs execution pass parameters, solar forecasts, target cutoff SoC, export targets, and estimated arbitrage savings.
+The W000 battery communication fault remains open according to the latest daily
+review. The morning and evening passes and trial log are paused; do not resume
+or change inverter settings without the owner's approval and a verified return
+to service. The known-outage window ended 31 Oct; its expiry does **not** mean
+the battery recovered. The active-event watcher is also paused (owner-requested
+one-week pause from 2 Nov); this is a monitoring gap, and the trial heartbeat does
+not independently alert on that watcher's pause.
+Check the current job store and telemetry rather than treating this dated snapshot
+as live state. [Outage lifecycle and restart blockers](docs/outage-lifecycle.md)
+distinguishes operator policy from checks implemented in code.
 
----
+**Known trial blocker:** the deployed Stage 1 gate accepts only parser-v2 rows,
+but the planner stamps parser v3. A qualifying v3 day is rejected and a v2 day
+can still count. At the 7 Nov snapshot the five stored trial rows have v1 or
+blank version stamps, so none qualifies; the v2 acceptance is a latent risk. The
+gate is advisory, not a control interlock; do not use its
+verdict to authorise Stage 2. Correct and test this mismatch separately before
+resuming the trial or considering writes.
 
-## File Structure
-- `luxpower_optimizer.py` — Core optimization engine.
-- `luxpower_ha_sync.py` — Real-time telemetry sync service (runs every 2 minutes).
-- `luxpower_watch.py` — Active event monitoring & watchdog script.
-- `generate_solar_charts.py` — Dashboard visualizer generating HTML charts.
-- `luxpower_sim_pass1.sh` / `luxpower_sim_pass2.sh` — Wrapper scripts for simulation cron jobs.
+## How the planner and measurements work
 
----
+- Pass 1 calculates off-peak charging needs; Pass 2 estimates peak export and a
+  reserve. The model uses a 20% policy floor and a **25% commanded
+  forced-discharge minimum**. These are software policy, not proof of a hardware
+  limit; the last recorded inverter discharge cut-off was 10% (17 Oct).
+- The planner uses a 10.0 kWh battery-model constant. That is an assumption, not
+  a measured usable capacity; the installer checklist records a 9.6 kWh nominal
+  bank. Do not treat either as proof of the current replacement bank's capacity.
+- Forecast.Solar returns multiple dates and configurations. Parser v3 filters
+  timestamps to the requested local day, sums the configured east/west (EW)
+  entries, multiplies by the configured fit, then caps each hourly bucket at the
+  configured AC ceiling. At this snapshot the live configuration is ×1.25 and
+  3,600 W; the overlapping south baseline is excluded, not added. The fit is an
+  evidence-based forecast configuration, not a battery-capacity measurement.
+- `logs/forecast_plane_groups.json` is **gitignored runtime configuration**.
+  If it is missing or unreadable, the planner warns on stderr and falls back to
+  summing **all** Forecast.Solar entries, which can double-count the roof. Check
+  that the live file exists and is correct before trusting the forecast. The
+  configuration path is relative to the checkout: a fresh worktree without its
+  own `logs/forecast_plane_groups.json` also falls back to all entries. Calibration
+  uses current-parser rows only, excludes `NO_PASS1_ROW` and forecasts ≤0.5 kWh,
+  takes at most the latest 14 ratios, defaults to 1.0 below three usable rows, and
+  clamps the median to 0.6–1.8.
+- Shadow scoring snapshots a solar forecast and later compares it with measured
+  PV generation. It makes no inverter writes or optimizer pass and stores results
+  separately (`logs/luxpower_shadow_capture.csv` and `logs/luxpower_shadow_score.csv`).
+  Its `SHADOW` rows do not count as trial days; battery-dependent fields are blank.
+  Per-plane probes also record separate evidence, not control actions.
 
-## Daily Schedule
-| Time (BST) | Job / Script | Description |
-| :--- | :--- | :--- |
-| **Every 2 mins** | `luxpower_ha_sync.py` | Syncs LuxPower telemetry to Home Assistant |
-| **02:00** | `luxpower_sim_pass1.sh` | Morning Pass 1 Simulation |
-| **08:00** | `luxpower_post_analysis.py` | Morning Pass Post-Planning Analysis (v2.1) |
-| **15:30** | `luxpower_sim_pass2.sh` | Evening Pass 2 Simulation |
-| **22:30** | `luxpower_post_analysis.py` | Evening Pass Post-Planning Analysis (v2.1) |
+## Scheduled jobs (snapshot: 7 Nov 2026)
+
+Times are local to the scheduler, not fixed BST; check `/opt/data/cron/jobs.json`
+for current state. The following are the relevant LuxPower jobs, not an exhaustive
+list of every homelab job.
+
+| Local time / interval | Job | State at snapshot |
+|---|---|---|
+| Every 2 min | `luxpower_ha_sync.py` — telemetry to HA | enabled |
+| Hourly | `luxpower_watch.py` — active-event alerts | **paused** |
+| Hourly | `luxpower_trial_heartbeat.py` — trial health | enabled |
+| 00:10 daily | `forecast_plane_probe_daily.sh` — per-plane capture/score | enabled |
+| 02:00 daily | `luxpower_sim_pass1.sh` — morning plan | **paused** |
+| 08:00 daily | `luxpower_trial_log.sh` — trial measurement | **paused** |
+| 08:30 daily | daily kanban review (prompt job) | enabled |
+| 09:00 daily | `luxpower_shadow_forecast.py` — solar shadow score | enabled |
+| 09:20 daily | `forecast_daily_review.sh` — forecast evidence review | enabled |
+| 15:30 daily | `luxpower_sim_pass2.sh` — evening plan | **paused** |
+
+## Repository and operations
+
+- `luxpower_optimizer.py` — planner, forecast parser and policy constants.
+- `luxpower_common.py` — shared history, tariff and CSV-schema helpers.
+- `luxpower_optimizer_trial_log.py` — trial measurement and advisory Stage 1 gate.
+- `luxpower_trial_heartbeat.py` — once-per-condition alerts and recovery notices.
+- `luxpower_shadow_forecast.py`, `tools/forecast_plane_probe.py` — solar-only evidence.
+- `luxpower_ha_sync.py`, `luxpower_watch.py` — HA telemetry and event alerts.
+- `tools/` — board tools, diagnostics and manual probes; some probes can write.
+- `tests/` — standalone test scripts and golden planner fixture.
+- `board/tasks.csv` — authoritative task board; see [board workflow](board/README.md).
+- [Script inventory](docs/script-inventory.md) — deployment boundary and other homelab jobs.
+- [Historical refactoring review](docs/refactoring-review.md) and
+  [historical installer handoff](docs/installer-battery-fault-checklist.md).
+
+Cron executes the **working tree** at `/opt/data/scripts`, not an abstract commit.
+Keep it on `main`; make changes in a separate worktree, test, use a PR, then
+fast-forward the clean deployment checkout. Runtime logs are gitignored. Secrets
+must not be versioned; tracked `LUX_USER`/`LUX_PASS` fallbacks in two scripts are
+a known defect (TASK-14). Remove them in a separate tested change and rotate the
+credential; deleting the current lines alone does not remove prior git history.
+
+Run regression suites from the worktree under test:
+
+```sh
+for t in tests/test_*.py; do /opt/hermes/.venv/bin/python3 "$t" || exit 1; done
+```
+
+The golden planner fixture must remain byte-identical for documentation-only or
+behaviour-preserving work. `tests/test_repo_boundary.py` checks that each tracked
+Python/shell script is reachable from cron or classified; untracked files are not
+covered.

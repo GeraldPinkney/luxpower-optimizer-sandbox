@@ -1,8 +1,9 @@
 # Script inventory and repository boundary (P-37)
 
-This directory is a **deploy target**, not a single system. Hermes cron runs eight jobs whose
-scripts live here, belonging to two different domains: the LuxPower optimizer and general home
-infrastructure. Until P-37 that was a fact nobody had written down, and the refactoring round
+This directory is a **deploy target**, not a single system. On 7 Nov 2026 Hermes
+cron had 13 script-backed jobs here, belonging to the LuxPower optimizer and
+other home infrastructure; job states below are a dated snapshot, not live status.
+Until P-37 that boundary was not documented, and the refactoring round
 (R1–R7) could not see it because it asked "is this code good?", never "is this code part of this
 system?".
 
@@ -15,17 +16,23 @@ and a file nothing runs or owns.
 
 | script | job | schedule | domain |
 |---|---|---|---|
-| `luxpower_watch.py` | `6ae0822d5f69` LuxPower active-event alert | hourly | optimizer |
+| `luxpower_watch.py` | `6ae0822d5f69` LuxPower active-event alert | hourly *(paused)* | optimizer |
 | `luxpower_ha_sync.py` | `142cc16de963` LuxPower HA Sync | every 2m | optimizer |
 | `luxpower_trial_heartbeat.py` | `f225ccf978c6` trial heartbeat | hourly | optimizer |
 | `luxpower_shadow_forecast.py` | `7ffcd69b9010` shadow forecast score | 09:00 daily | optimizer |
 | `forecast_plane_probe_daily.sh` | `8d9a3e13be9b` per-plane scoring | 00:10 daily | optimizer |
+| `forecast_daily_review.sh` | `8ba21e13338e` forecast evidence review | 09:20 daily | optimizer |
 | `luxpower_sim_pass1.sh` | `3b8531604bb2` Pass 1 *(paused)* | 02:00 | optimizer |
 | `luxpower_sim_pass2.sh` | `cad8602a8489` Pass 2 *(paused)* | 15:30 | optimizer |
 | `luxpower_trial_log.sh` | `63a580a194b9` Trial log *(paused)* | 08:00 | optimizer |
 | `backup_watchdog.py` | `638b38e25a40` Backup watchdog | 04:00 daily | home-infra |
 | `container_update_check.py` | `32bc5dfc4bce` Container Update Watchdog | 06:00 daily | home-infra |
+| `container_log_watchdog.py` | `a57e764fb3fa` Container log watchdog | every 30m | home-infra |
 | `sync_nextcloud_log.py` | `7ae80a8095ae` Nextcloud log sync | every 2m | home-infra (shim) |
+
+Times above are scheduler-local and switch between GMT and BST. The daily kanban
+review (`a3abce4f95dd`, 08:30) is a prompt-only job, not a script-backed job; its
+board worktree is `/opt/data/scripts-board`. See `board/README.md`.
 
 `sync_nextcloud_log.py` is a **shim**: Hermes cron resolves a job's `script` relative to this
 directory, so it cannot point at the extracted repo directly. The shim runs

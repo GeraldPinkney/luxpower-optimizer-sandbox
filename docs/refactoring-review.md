@@ -1,6 +1,14 @@
 # Codebase Refactoring Review — Readability Focus
 
-**Revision reviewed:** `feature/stage1-twin-accuracy` @ `11ced81` (the branch cron actually executes).
+> **Historical review, not a current inventory.** This records the state at
+> revision `11ced81`; the line numbers, branch, findings and proposed schedules
+> below describe that snapshot; its recommendations are superseded. The
+> deployment checkout stays on `main` and changes use separate worktrees.
+> The old worktree paths in the review are historical, not current guidance.
+> For current boundaries see [script inventory](script-inventory.md) and
+> [README](../README.md); consult the board for current task status.
+
+**Revision reviewed:** `feature/stage1-twin-accuracy` @ `11ced81` (cron's checkout at the time).
 **Scope:** `/opt/data/scripts` — 19 Python files, ~3,100 lines.
 **Method:** AST metrics over every file (function span, nesting depth, argument count, docstring
 presence, line length, trailing whitespace, unused imports, cross-file duplication), then a manual

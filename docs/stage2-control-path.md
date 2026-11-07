@@ -1,5 +1,37 @@
 # Stage 2 — Control Path Capability Assessment (TASK-13)
 
+> **Current boundary (7 Nov 2026):** this document preserves an Oct 2026
+> investigation and proofs, not permission to operate or a current equipment
+> snapshot. The original recommendations and blockers below are retained as
+> historical evidence and may be superseded. No production Stage 2 executor is
+> deployed. The current planner names six intended write categories, but that
+> list is not an enforcement mechanism for the manual probe tools. The Stage 1
+> gate is advisory and has a parser-v2/v3 mismatch. Passes and trial remain
+> paused for the battery fault; no writes or restarts without specific owner
+> approval. See [outage lifecycle](outage-lifecycle.md).
+
+## Current policy and evidence summary
+
+The code's six intended categories are `ac_charge_enable`, `ac_charge_window`,
+`ac_charge_soc_limit`, `forced_discharge_enable`,
+`forced_discharge_soc_limit` and `forced_discharge_window`. The last is reserved
+in the code comments: the existing forced-discharge window is not to be moved
+for now. A future executor must refuse out-of-list writes; no such general
+executor or universal enforcement is established here. The model's 20% reserve
+and 25% commanded minimum are software policies, not evidence of a hardware
+interlock. A recorded historical inverter cutoff was 10%.
+
+Cloud is the historically tested path, not evidence that future writes will
+succeed or are authorised. The local dongle is a fallback requiring verification;
+HACS was not selected as the primary execution path. Historical supervised
+proofs took snapshots, wrote selected parameters, checked read-back and restored
+values. A result in `logs/` is a gitignored local record; the task board preserves
+references to past evidence. The cloud response is not a substitute for actual
+read-back. **Do not repeat a proof without specific owner approval** and a fresh
+safety assessment; an outage does not by itself make a write inert.
+
+## Historical investigation and decisions
+
 Read-only investigation, 17 Oct 2026. No inverter was contacted and nothing was written.
 
 **Question:** how can the optimizer's plan be executed on the inverter, changing only
@@ -12,7 +44,7 @@ dongle path and adds a dependency inside Home Assistant.
 
 ---
 
-## What exists in Home Assistant today (probed)
+## What existed in Home Assistant on 17 Oct 2026 (historical probe)
 
 | Check | Result |
 | :--- | :--- |
@@ -22,12 +54,12 @@ dongle path and adds a dependency inside Home Assistant.
 | LuxPower device present | `LuxPower Inverter` (Hybrid Solar Inverter), identifiers `[["mqtt","luxpower_inverter_2232005016"]]` |
 | What that device is | the MQTT bridge published by our own `luxpower_ha_sync.py` — **telemetry only, no control** |
 
-Conclusion: there is no working control path in HA today. Anything that assumes HA can command the
-inverter is wrong until an integration is installed or we drive the dongle ourselves.
+Conclusion at the time: there was no working control path in HA. This observation
+is historical and does not describe integrations installed since the probe.
 
 ---
 
-## Candidate 1 — Local dongle, TCP/8000 (recommended)
+## Candidate 1 — Local dongle, TCP/8000 (initial recommendation; superseded)
 
 The inverter's WiFi dongle listens on **TCP port 8000** on the LAN. It is *not* standard Modbus TCP:
 it is a LuxPower framing envelope wrapping a modified Modbus RTU frame.
@@ -240,7 +272,7 @@ source of the register table above) and worth cross-checking our map against.
 | Extra failure mode | dongle mode / IP discovery | session expiry, rate limits | HA restart / integration health |
 | Verifiable independently | local read-back **and** cloud/app cross-check | app only | HA state + app |
 
-## Recommendation
+## Original recommendation (superseded by the 17 Oct cloud update above)
 
 1. **Primary: local dongle TCP/8000**, stdlib implementation, register map taken from the official
    specification and cross-checked against `ant0nkr`'s constants and `luxmodbus`.
@@ -249,7 +281,7 @@ source of the register table above) and worth cross-checking our map against.
 4. Both paths get **read-back verification**, and where possible a **second, independent** view
    (cloud/app) that the write actually applied.
 
-## Blockers before any write code can be written
+## Original blockers (historical; see later approvals and proof below)
 
 1. **Dongle IP and dongle serial.** Not obtainable from this container. Needed from the router's
    client list, the LuxPower app, or Gerald.
@@ -268,9 +300,11 @@ source of the register table above) and worth cross-checking our map against.
    enable, so the assertion is not theoretical.
 
 
-## Allowlist — as approved on 17 Oct
+## Initial AC-charge allowlist — approved 17 Oct (historical subset)
 
-The write allowlist is now three settings. The mapping from the approved *intent* to the parameter the
+At this point the AC-charge list contained three settings; the current planner list
+also names three forced-discharge settings (see the current summary above). The
+mapping from the approved *intent* to the parameter the
 cloud actually exposes is recorded because these names are what a write is addressed by, and getting
 one wrong silently changes a different setting:
 

@@ -1,8 +1,14 @@
 # Battery / inverter fault — on-site checklist
 
-Hand this to whoever attends site. Everything below is either observed live from the
-portal and Home Assistant, or quoted from the manufacturer's documentation. No inverter
-settings have been changed while the fault is open.
+> **Historical handoff: 18–19 Oct 2026.** The measurements, equipment and W000
+> episode below are a snapshot of the original bank, not verified current values
+> after the replacement and relapses. Obtain a fresh portal/HA reading and check
+> the installed bank before sharing it. Only a qualified installer should work
+> on the electrical equipment. The [outage lifecycle](outage-lifecycle.md) sets
+> out the current documentation and owner-approval boundary.
+
+The historical handoff below records observations made at the time and quotations
+from the manufacturer's documentation. It is not evidence of present state.
 
 ## The system
 
@@ -19,7 +25,7 @@ settings have been changed while the fault is open.
 ## The symptom
 
 - Active inverter event: **`W000 — Communication failure with battery`**, opened
-  **18 Oct 2026 04:33:27**, still open (12th occurrence since July; previous ones self-cleared
+  **18 Oct 2026 04:33:27**, open at the time of this handoff (12th occurrence since July; previous ones self-cleared
   in 1.3–4.0 h).
 - Inverter runtime: `warningCode 1`, `faultCode 0` (no power-stage fault), SoC frozen at **71 %**,
   battery voltage 54.0 V, `pCharge 0`, `pDisCharge 0`, `batPower 0`,
