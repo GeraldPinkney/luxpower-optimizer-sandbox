@@ -51,20 +51,15 @@ and non-destructive daily-review branch workflow. Never reseed from stale main.
 |                                   |     on/after 31 Oct; owner        |     all shape. Open-Meteo LOO fit |                                   |                                   |
 |                                   |     returns 30 Oct                |     worse (41.3 vs 31.3 MAE)      |                                   |                                   |
 +-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
-| [TASK-14] Credential Relocation   | [P-43] Evening/plane forecast     | [P-52] Sort the kanban migration: | [TASK-3] Date-Aware Tariff Engine | [P-55] HA sync resilience:        |
-|     to env file                   |     calibration: per-plane probe  |     3640ff4 seeded tasks.csv from |                                   |     luxpower_ha_sync has no retry |
-|                                   |     cron 00:10; EW group fitted   |     stale main PLANS.md and       |                                   |     - 5 transient cloud failures  |
-|                                   |     (x1.25-2.0 scales); d27 EWx2  |     silently dropped the 22-29    |                                   |     in 24h (read timeout, 502,    |
-|                                   |     -1.5 pct, d28 EWx2 -11.1 pct  |     Oct cards (TASK-31..34,       |                                   |     DNS) each left the SoC sensor |
-|                                   |     vs south -46.3 pct - day-type |     P-38..P-50), which the cron   |                                   |     stale for a full 2-min tick.  |
-|                                   |     gate is the candidate fix     |     had to restore by hand.       |                                   |     Add bounded retry/backoff and |
-|                                   |                                   |     Reconcile CSV board with      |                                   |     alert only on N consecutive   |
-|                                   |                                   |     PLANS.md, decide the          |                                   |     failures.                     |
-|                                   |                                   |     authoritative source going    |                                   |                                   |
-|                                   |                                   |     forward, and add a regression |                                   |                                   |
-|                                   |                                   |     test that the CSV board       |                                   |                                   |
-|                                   |                                   |     covers every card id named in |                                   |                                   |
-|                                   |                                   |     PLANS.md.                     |                                   |                                   |
+| [TASK-14] Credential Relocation   | [P-43] Evening/plane forecast     |                                   | [TASK-3] Date-Aware Tariff Engine | [P-55] HA sync resilience:        |
+|     to env file                   |     calibration: per-plane probe  |                                   |                                   |     luxpower_ha_sync has no retry |
+|                                   |     cron 00:10; EW group fitted   |                                   |                                   |     - 5 transient cloud failures  |
+|                                   |     (x1.25-2.0 scales); d27 EWx2  |                                   |                                   |     in 24h (read timeout, 502,    |
+|                                   |     -1.5 pct, d28 EWx2 -11.1 pct  |                                   |                                   |     DNS) each left the SoC sensor |
+|                                   |     vs south -46.3 pct - day-type |                                   |                                   |     stale for a full 2-min tick.  |
+|                                   |     gate is the candidate fix     |                                   |                                   |     Add bounded retry/backoff and |
+|                                   |                                   |                                   |                                   |     alert only on N consecutive   |
+|                                   |                                   |                                   |                                   |     failures.                     |
 +-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
 | [TASK-15] Read-Only LuxPower      |                                   |                                   | [TASK-30] Forced-discharge        | [P-56] Retire the duplicate       |
 |     Client + Fixtures             |                                   |                                   |     controller: impl d7f0b39 now  |     LuxPower entity set: the HACS |
@@ -191,6 +186,21 @@ and non-destructive daily-review branch workflow. Never reseed from stale main.
 |                                   |                                   |                                   |     driver, log_media stdout.     |                                   |
 |                                   |                                   |                                   |     Check host container log file |                                   |
 |                                   |                                   |                                   |     first                         |                                   |
++-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
+|                                   |                                   |                                   | [P-52] Sort the kanban migration: |                                   |
+|                                   |                                   |                                   |     3640ff4 seeded tasks.csv from |                                   |
+|                                   |                                   |                                   |     stale main PLANS.md and       |                                   |
+|                                   |                                   |                                   |     silently dropped the 22-29    |                                   |
+|                                   |                                   |                                   |     Oct cards (TASK-31..34,       |                                   |
+|                                   |                                   |                                   |     P-38..P-50), which the cron   |                                   |
+|                                   |                                   |                                   |     had to restore by hand.       |                                   |
+|                                   |                                   |                                   |     Reconcile CSV board with      |                                   |
+|                                   |                                   |                                   |     PLANS.md, decide the          |                                   |
+|                                   |                                   |                                   |     authoritative source going    |                                   |
+|                                   |                                   |                                   |     forward, and add a regression |                                   |
+|                                   |                                   |                                   |     test that the CSV board       |                                   |
+|                                   |                                   |                                   |     covers every card id named in |                                   |
+|                                   |                                   |                                   |     PLANS.md.                     |                                   |
 +-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+-----------------------------------+
 |                                   |                                   |                                   | [P-53] Container log-capture      |                                   |
 |                                   |                                   |                                   |     watchdog: per-container       |                                   |
