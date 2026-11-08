@@ -28,9 +28,15 @@ Guarantees
   * NO inverter writes, NO optimizer pass, and it never touches the trial CSV,
     the optimizer history CSV or the virtual battery state;
   * every scored row carries data_quality=SHADOW, so it can never be counted as a
-    measured day by the Stage 1 gate;
+     measured day by the Stage 1 gate;
   * SoC, export and cash are left blank rather than zero - with no working
-    battery they are unknown, not nil (the P-36 lesson).
+     battery they are unknown, not nil (the P-36 lesson).
+
+The scheduled shadow job also captures tomorrow's Forecast.Solar hourly curve and
+an independent Open-Meteo live hourly-GHI curve in the same 02:00–02:00 local
+operating-day window. Open-Meteo's candidate PV uses a prior-only rolling median
+of up to ten valid actual/GHI ratios, a minimum of five prior days, and the live
+Forecast.Solar inverter cap. It remains shadow-only; no optimizer plan is changed.
 
 Usage
 -----
@@ -40,7 +46,7 @@ Usage
     python3 luxpower_shadow_forecast.py --summary 10    # median error over last N scores
     python3 luxpower_shadow_forecast.py --no-write      # report, change nothing
 
-Silent unless it scores a day it had not scored before.
+Daily scheduled runs report any newly scored day plus the next-day live shadow capture.
 """
 
 import argparse
@@ -260,6 +266,14 @@ def main(argv=None):
                   f"vs actual {row['solar_actual_kwh']} kWh "
                   f"({row['solar_error_pct']:+}%)" if row["solar_error_pct"] != ""
                   else f"SHADOW {row['operating_day']}: not scored ({row['notes']})")
+    if not (args.summary or args.capture_only or args.score_only or args.day or args.no_write):
+        try:
+            import forecast_live_shadow as live_shadow
+            print(live_shadow.run(env=env))
+        except Exception as exc:
+            # Keep the existing shadow job healthy, but surface experimental
+            # failures on its normal stdout delivery route.
+            print(f"LIVE SHADOW FAILED: {type(exc).__name__}: {exc}")
     return 0
 
 

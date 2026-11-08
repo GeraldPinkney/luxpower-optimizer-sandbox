@@ -34,6 +34,9 @@ Times above are scheduler-local and switch between GMT and BST. The daily kanban
 review (`a3abce4f95dd`, 08:30) is a prompt-only job, not a script-backed job; its
 board worktree is `/opt/data/scripts-board`. See `board/README.md`.
 
+The 09:00 shadow forecast job also runs the read-only P-60 live Open-Meteo
+comparison described in [forecast-live-shadow.md](forecast-live-shadow.md).
+
 `sync_nextcloud_log.py` is a **shim**: Hermes cron resolves a job's `script` relative to this
 directory, so it cannot point at the extracted repo directly. The shim runs
 `/opt/data/nextcloud-tools/sync_nextcloud_log.py` and nothing else.

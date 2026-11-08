@@ -11,11 +11,13 @@ import os
 import shutil
 import sys
 import tempfile
+from unittest.mock import patch
 
 SCRIPTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, SCRIPTS)
 import luxpower_common as lpc  # noqa: E402
 import luxpower_shadow_forecast as sf  # noqa: E402
+import forecast_live_shadow as live_shadow  # noqa: E402
 
 PASSED, FAILED = 0, 0
 
@@ -134,6 +136,26 @@ def main():
                       "--score-csv", score_csv])
         check("--no-write exits 0", rc == 0, f"rc={rc}")
         check("--no-write appends nothing", open(score_csv).read() == before)
+
+        # --- scheduler wiring: default scheduled run includes live alternative --
+        with patch.object(sf.lpc, "load_ha_env", return_value={"HA_URL": "http://ha", "HA_TOKEN": "token"}), \
+             patch.object(sf, "capture", return_value=None), \
+             patch.object(sf, "score_pending", return_value=[]), \
+             patch.object(live_shadow, "run", return_value="LIVE OPENMETEO SHADOW") as run_live, \
+             patch("builtins.print") as printed:
+            rc = sf.main([])
+        check("scheduled shadow run calls live Open-Meteo comparison", rc == 0 and run_live.called)
+        check("live comparison is included in scheduled output",
+              any("LIVE OPENMETEO SHADOW" in str(c.args[0]) for c in printed.call_args_list))
+        with patch.object(sf.lpc, "load_ha_env", return_value={"HA_URL": "http://ha", "HA_TOKEN": "token"}), \
+             patch.object(sf, "capture", return_value=None), \
+             patch.object(sf, "score_pending", return_value=[]), \
+             patch.object(live_shadow, "run", side_effect=RuntimeError("forecast unavailable")), \
+             patch("builtins.print") as printed:
+            rc = sf.main([])
+        check("live shadow failure does not fail existing shadow job", rc == 0)
+        check("live shadow failure is distinctly reported",
+              any("LIVE SHADOW FAILED" in str(c.args[0]) for c in printed.call_args_list))
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
 

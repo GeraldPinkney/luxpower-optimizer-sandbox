@@ -168,6 +168,11 @@
     "owner": "optimizer",
     "reason": "daily forecast performance review + Open-Meteo alternative side-by-side (P-41)"
   },
+  "tests/test_forecast_live_shadow.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "P-60 live Open-Meteo forecast shadow model and alignment tests"
+  },
   "tests/test_forecast_daily_review.py": {
     "role": "test",
     "owner": "optimizer",
