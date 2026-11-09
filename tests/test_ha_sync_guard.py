@@ -17,6 +17,7 @@ import json
 import os
 import sys
 import tempfile
+import urllib.error
 
 SCRIPTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, SCRIPTS)
@@ -130,7 +131,7 @@ def main():
                   stored["consecutive_rejections"] == 3 and stored["last_reason"] == "all_zero",
                   json.dumps(stored))
 
-            ok, event = sync.sync_luxpower(state_path=state_path, fetch=lambda: LIVE)
+            ok, event, _state = sync.sync_luxpower(state_path=state_path, fetch=lambda: LIVE)
             check("a real read resumes publishing all seven sensors",
                   ok and len(written) == 7, f"ok={ok} written={written}")
             check("and announces the recovery", event == ("recovered", 3), str(event))
@@ -138,6 +139,111 @@ def main():
             check("the state file keeps the last good SoC",
                   stored["consecutive_rejections"] == 0 and stored["last_good_soc"] == 68,
                   json.dumps(stored))
+        finally:
+            sync.get_ha_config, sync.update_ha_sensor = orig_cfg, orig_update
+
+    # --- P-55: bounded retry for transient portal failures -----------------
+    def http_error(code):
+        return urllib.error.HTTPError("https://portal.test/api", code, "err", {}, None)
+
+    class Flaky:
+        """Fetcher that replays a script of payloads/exceptions, then repeats the last."""
+
+        def __init__(self, seq):
+            self.seq = list(seq)
+            self.calls = 0
+
+        def __call__(self):
+            item = self.seq[min(self.calls, len(self.seq) - 1)]
+            self.calls += 1
+            if isinstance(item, BaseException):
+                raise item
+            return item
+
+    sleeps = []
+    f = Flaky([LIVE])
+    got, used = sync.fetch_with_retry(f, sleep=sleeps.append)
+    check("a healthy portal is read once with no sleep", used == 1 and got is LIVE and sleeps == [],
+          f"used={used} sleeps={sleeps}")
+
+    sleeps = []
+    f = Flaky([http_error(502), LIVE])
+    got, used = sync.fetch_with_retry(f, sleep=sleeps.append)
+    check("one 502 is retried inside the same tick", used == 2 and got is LIVE and sleeps == [0.5],
+          f"used={used} sleeps={sleeps}")
+
+    sleeps = []
+    f = Flaky([http_error(502)])
+    try:
+        sync.fetch_with_retry(f, sleep=sleeps.append)
+        raised = None
+    except sync.FetchFailed as exc:
+        raised = exc
+    check("three consecutive 502s exhaust the ladder with a named reason",
+          raised is not None and raised.attempts == 3 and raised.reason == "transport:HTTP 502",
+          f"{raised and (raised.reason, raised.attempts)}")
+    check("backoff is bounded (0.5s then 1.5s)", sleeps == [0.5, 1.5], sleeps)
+
+    sleeps = []
+    f = Flaky([http_error(401)])
+    try:
+        sync.fetch_with_retry(f, sleep=sleeps.append)
+        raised = None
+    except sync.FetchFailed as exc:
+        raised = exc
+    check("a credential error is not retried", raised is not None and raised.attempts == 1 and sleeps == [],
+          f"{raised and raised.attempts} sleeps={sleeps}")
+
+    clock = {"now": 0.0}
+
+    def slow_clock():
+        clock["now"] += 40.0
+        return clock["now"]
+
+    sleeps = []
+    f = Flaky([http_error(503)])
+    try:
+        sync.fetch_with_retry(f, sleep=sleeps.append, monotonic=slow_clock)
+        raised = None
+    except sync.FetchFailed as exc:
+        raised = exc
+    check("the deadline abandons the ladder instead of overrunning the next tick",
+          raised is not None and raised.attempts == 2, f"{raised and raised.attempts}")
+
+    # a transient failure that recovers must not cost a stale tick or an alert
+    written = []
+    with tempfile.TemporaryDirectory(prefix="p55-") as tmp:
+        state_path = os.path.join(tmp, "state.json")
+        orig_cfg, orig_update = sync.get_ha_config, sync.update_ha_sensor
+        sync.get_ha_config = lambda: {"url": "http://ha.test", "token": "t"}
+        sync.update_ha_sensor = lambda cfg, entity, val, attrs=None: written.append((entity, val)) or True
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                ok, event, state = sync.sync_luxpower(
+                    state_path=state_path, fetch=Flaky([http_error(502), LIVE]))
+            check("a 502 that clears on retry still publishes all seven sensors",
+                  ok and len(written) == 7 and event is None, f"ok={ok} written={len(written)} event={event}")
+            check("a recovered attempt is not counted as a rejected read",
+                  state["consecutive_rejections"] == 0 and state["last_attempts"] == 2, json.dumps(state))
+
+            written.clear()
+            with contextlib.redirect_stderr(io.StringIO()):
+                results = [sync.sync_luxpower(state_path=state_path, fetch=Flaky([http_error(502)]))
+                           for _ in range(3)]
+            check("a sustained outage writes nothing for three cycles",
+                  written == [] and all(r[0] is True for r in results), f"written={written}")
+            check("the alert names the transport reason",
+                  results[2][1] == ("alert", 3) and results[2][2]["last_reason"] == "transport:HTTP 502",
+                  f"{results[2][1]} {results[2][2].get('last_reason')}")
+            check("the alert line carries that reason",
+                  "transport:HTTP 502" in sync.format_event(results[2][1], results[2][2]),
+                  sync.format_event(results[2][1], results[2][2]))
+
+            with contextlib.redirect_stderr(io.StringIO()):
+                ok, event, state = sync.sync_luxpower(state_path=state_path, fetch=lambda: LIVE)
+            check("the portal coming back clears the streak and announces recovery",
+                  ok and event == ("recovered", 3) and state["consecutive_rejections"] == 0,
+                  f"{event} {state.get('consecutive_rejections')}")
         finally:
             sync.get_ha_config, sync.update_ha_sensor = orig_cfg, orig_update
 
@@ -177,7 +283,7 @@ def main():
     try:
         buf = io.StringIO()
         with contextlib.redirect_stderr(buf):
-            ok, event = sync.sync_luxpower()
+            ok, event, _state = sync.sync_luxpower()
         check("a missing HA token is a hard failure, not a silent hold", ok is False)
     finally:
         sync.get_ha_config = orig_cfg

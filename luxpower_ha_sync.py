@@ -13,6 +13,12 @@ on 6/8 Nov). A payload that is missing published fields, or reports SoC 0 % with
 value, and a notice is emitted only once per episode (on the third consecutive
 rejection) plus one recovery line when a real read returns - the same
 once-per-condition contract as luxpower_watch.py.
+
+P-55: transient portal failures (HTTP 502 on getInverterRuntime, DNS failures,
+login timeouts) are retried in-tick - three attempts, 0.5 s then 1.5 s backoff,
+and a 75 s wall-clock deadline so a slow portal cannot overrun the next tick. Only
+an exhausted ladder counts as a failed cycle, so a 502 burst no longer costs a
+stale SoC reading. Credential errors (401/403) are not retried.
 """
 
 import contextlib
@@ -22,6 +28,8 @@ import json
 import os
 import sys
 import tempfile
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -41,6 +49,20 @@ UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"
 
 # Consecutive rejected reads before one notice is emitted (2-min job: ~6 minutes).
 REJECT_ALERT_AFTER = int(os.environ.get("LUXPOWER_SYNC_ALERT_AFTER", "3"))
+
+# P-55: bounded retry for transient portal failures. The job ticks every 2 minutes,
+# so the whole attempt ladder has to finish well inside a tick: three attempts with
+# sub-2s backoff, and a wall-clock deadline that abandons the ladder rather than
+# overrunning the next tick.
+RETRY_ATTEMPTS = int(os.environ.get("LUXPOWER_SYNC_ATTEMPTS", "3"))
+RETRY_BACKOFF_S = (0.5, 1.5)
+RETRY_DEADLINE_S = float(os.environ.get("LUXPOWER_SYNC_RETRY_DEADLINE", "75"))
+
+# Portal failures seen in the wild: HTTP 502 on getInverterRuntime (8 in one 24 h,
+# seven of them in a 2 h 36 m burst on 9 Nov), DNS resolution failures, read
+# timeouts on login. Those are worth retrying. A 401/403 is a credential problem
+# and a 400 is a malformed request - retrying either just burns the tick.
+TRANSIENT_HTTP_CODES = frozenset({408, 425, 429, 500, 502, 503, 504, 522, 524})
 
 # Every field this module publishes, plus the status fields, must be present for a
 # read to count. A real payload carries all of them (checked live 9 Nov 2026);
@@ -111,6 +133,73 @@ def runtime_is_usable(data):
     return True, "ok"
 
 
+class FetchFailed(Exception):
+    """A read that could not be completed after the bounded retry ladder.
+
+    Carries the human-readable reason (e.g. ``transport:HTTP 502``) and how many
+    attempts were made, so the state file and the alert say what actually failed
+    instead of just "the sync broke".
+    """
+
+    def __init__(self, reason, attempts):
+        super().__init__(reason)
+        self.reason = reason
+        self.attempts = attempts
+
+
+def _describe(exc):
+    """Short, greppable reason for a failed transport attempt."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return f"transport:HTTP {exc.code}"
+    if isinstance(exc, urllib.error.URLError):
+        reason = getattr(exc, "reason", None)
+        if isinstance(reason, TimeoutError):
+            return "transport:timeout"
+        if reason is not None:
+            return f"transport:{type(reason).__name__}"
+        return "transport:URLError"
+    if isinstance(exc, json.JSONDecodeError):
+        return "transport:non-json"
+    return f"transport:{type(exc).__name__}"
+
+
+def _is_transient(exc):
+    """Retry portal outages, DNS failures and timeouts - not credential errors."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code in TRANSIENT_HTTP_CODES
+    if isinstance(exc, urllib.error.URLError):
+        return True          # DNS failure, refused connection, TLS, socket timeout
+    return isinstance(exc, (TimeoutError, ConnectionError, json.JSONDecodeError))
+
+
+def fetch_with_retry(fetch, attempts=None, deadline_s=None, sleep=time.sleep, monotonic=time.monotonic):
+    """Run *fetch* with a bounded retry ladder. Returns (payload, attempts_used).
+
+    Stops early on a non-transient error (401/403/400 - retrying cannot help) and
+    when the next backoff would push past *deadline_s*, so a slow portal cannot
+    make one tick overrun the next. Raises FetchFailed with the reason and the
+    number of attempts actually made.
+    """
+    attempts = attempts or RETRY_ATTEMPTS
+    deadline_s = RETRY_DEADLINE_S if deadline_s is None else deadline_s
+    start = monotonic()
+    used = 0
+    last = None
+    for attempt in range(1, attempts + 1):
+        used = attempt
+        try:
+            return fetch(), used
+        except Exception as exc:  # noqa: BLE001 - classified below
+            last = exc
+            if not _is_transient(exc) or attempt == attempts:
+                break
+            delay = RETRY_BACKOFF_S[min(attempt - 1, len(RETRY_BACKOFF_S) - 1)]
+            if monotonic() - start + delay > deadline_s:
+                break
+            sleep(delay)
+    raise FetchFailed(_describe(last), used)
+
+
 def load_state(path=None):
     path = path or STATE_FILE
     try:
@@ -135,7 +224,7 @@ def save_state(state, path=None):
         raise
 
 
-def next_state(state, usable, reason, now_iso, soc=None):
+def next_state(state, usable, reason, now_iso, soc=None, attempts=None):
     """Advance the rejection counter.
 
     Returns (state, event). event is None (silent), ("alert", n) the first time
@@ -154,25 +243,30 @@ def next_state(state, usable, reason, now_iso, soc=None):
         })
         if soc is not None:
             state["last_good_soc"] = soc
+        if attempts is not None:
+            state["last_attempts"] = attempts
         return state, (("recovered", streak) if (alerted and streak) else None)
     streak = int(state.get("consecutive_rejections") or 0) + 1
     state["consecutive_rejections"] = streak
     state["last_reason"] = reason
     state["last_rejected_at"] = now_iso
+    if attempts is not None:
+        state["last_attempts"] = attempts
     if streak >= REJECT_ALERT_AFTER and not state.get("alert_sent"):
         state["alert_sent"] = True
         return state, ("alert", streak)
     return state, None
 
 
-def format_event(event):
+def format_event(event, state=None):
     """One line of stdout for an event, or '' when there is nothing to report."""
     if not event:
         return ""
     kind, streak = event
+    reason = (state or {}).get("last_reason") or "unknown"
     if kind == "alert":
-        return (f"⚠️ LuxPower HA sync: {streak} consecutive empty reads rejected "
-                f"(no data written; HA sensors hold the last good value).")
+        return (f"⚠️ LuxPower HA sync: {streak} consecutive reads rejected "
+                f"(last: {reason}) — no data written; HA sensors hold the last good value.")
     return (f"✅ LuxPower HA sync recovered after {streak} rejected read(s); "
             f"sensors updating again.")
 
@@ -203,21 +297,27 @@ def sync_luxpower(state_path=None, now=None, fetch=None):
     ha_cfg = get_ha_config()
     if not ha_cfg['token']:
         print("ERROR: Missing HA_TOKEN in /opt/data/.homeassistant.env", file=sys.stderr)
-        return False, None
+        return False, None, {}
 
-    data = fetch() if fetch is not None else _fetch_runtime_http()
+    try:
+        data, attempts = fetch_with_retry(fetch if fetch is not None else _fetch_runtime_http)
+        usable, reason = runtime_is_usable(data)
+    except FetchFailed as exc:
+        # Retry ladder exhausted: treat it exactly like a rejected read - count it,
+        # publish nothing, alert only once the streak is real.
+        data, attempts, usable, reason = {}, exc.attempts, False, exc.reason
 
-    usable, reason = runtime_is_usable(data)
     stamp = (now or datetime.datetime.now(datetime.timezone.utc)).isoformat(timespec="seconds")
     state = load_state(state_path)
     state, event = next_state(state, usable, reason, stamp,
-                              soc=data.get("soc") if usable else None)
+                              soc=data.get("soc") if usable else None, attempts=attempts)
     save_state(state, state_path)
 
     if not usable:
         # Nothing is published: HA keeps the last good value (P-58).
-        sys.stderr.write(f"LuxPower read rejected ({reason}); nothing written to HA.\n")
-        return True, event
+        sys.stderr.write(f"LuxPower read rejected ({reason}) after {attempts} attempt(s); "
+                         f"nothing written to HA.\n")
+        return True, event, state
 
     # 3. Map & Push to Home Assistant
     sensors = [
@@ -278,14 +378,14 @@ def sync_luxpower(state_path=None, now=None, fetch=None):
         if update_ha_sensor(ha_cfg, entity_id, val, attrs):
             success_count += 1
 
-    return success_count == len(sensors), event
+    return success_count == len(sensors), event, state
 
 
 def run_cli(fetch=None):
     """CLI entry point: silent on success, one line per alert/recovery, 1 on hard failure."""
-    ok, event = sync_luxpower(fetch=fetch)
+    ok, event, state = sync_luxpower(fetch=fetch)
     if event:
-        print(format_event(event))
+        print(format_event(event, state))
     if ok:
         # Silent on success: this job runs every 2 minutes with Telegram delivery,
         # so a per-run confirmation line is a message every 2 minutes. Only the
