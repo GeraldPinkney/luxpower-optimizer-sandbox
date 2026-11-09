@@ -122,7 +122,7 @@ def stage1_gate(rows=None, days=GATE_DAYS, max_err=GATE_MAX_SOC_ERR_PTS):
                    if (r.get("data_quality") or "MEASURED").strip().upper() == "FAULTED"]
     usable = [r for r in rows
               if r.get("soc_err_pts") not in (None, "")
-              and (r.get("forecast_parser_version") or "").strip() in ("2", "2.0")
+              and lpc.is_current_forecast_parser(r.get("forecast_parser_version"))
               and (r.get("data_quality") or "MEASURED").strip().upper() != "FAULTED"]
     usable = usable[-days:]
     ok = 0
@@ -130,7 +130,8 @@ def stage1_gate(rows=None, days=GATE_DAYS, max_err=GATE_MAX_SOC_ERR_PTS):
     if not usable:
         detail.append(
             f"no qualifying days: {len(rows)} stored day(s) but none carry a SoC error "
-            f"from forecast parser v2 (the gate needs rows stamped by the parser fix)")
+            f"from forecast parser v{lpc.FORECAST_PARSER_VERSION} "
+            f"(the gate needs rows stamped by the parser fix)")
         if quarantined:
             detail.append(f"{len(quarantined)} day(s) quarantined as FAULTED "
                           f"(frozen or missing SoC) and cannot count")

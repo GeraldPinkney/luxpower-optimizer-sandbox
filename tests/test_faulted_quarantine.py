@@ -17,6 +17,7 @@ sys.path.insert(0, SCRIPTS)
 import luxpower_optimizer_trial_log as tl  # noqa: E402
 
 PASSED, FAILED = 0, 0
+CUR = str(tl.lpc.FORECAST_PARSER_VERSION)  # P-57: gate counts the current stamp
 
 
 def check(label, cond, extra=""):
@@ -63,10 +64,10 @@ def main():
         # --- the gate refuses quarantined days -------------------------------
         rows = [
             {"operating_day": "2026-10-16", "soc_err_pts": "2.0",
-             "forecast_parser_version": "2", "data_quality": "FAULTED",
+             "forecast_parser_version": CUR, "data_quality": "FAULTED",
              "soc_liveness": "FROZEN: single value 71.0% held for 24.0h (5 sample(s))"},
             {"operating_day": "2026-10-15", "soc_err_pts": "3.0",
-             "forecast_parser_version": "2", "data_quality": "MEASURED"},
+             "forecast_parser_version": CUR, "data_quality": "MEASURED"},
         ]
         ok, considered, detail = tl.stage1_gate(rows=rows)
         check("a FAULTED day does not count, even with a passing error",
@@ -82,7 +83,7 @@ def main():
 
         # legacy rows (no data_quality column at all) keep counting
         legacy = [{"operating_day": "2026-10-17", "soc_err_pts": "4.0",
-                   "forecast_parser_version": "2"}]
+                   "forecast_parser_version": CUR}]
         ok3, cons3, _ = tl.stage1_gate(rows=legacy)
         check("a legacy row without the column still counts", (ok3, cons3) == (1, 1))
 

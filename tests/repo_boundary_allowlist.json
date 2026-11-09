@@ -278,5 +278,10 @@
     "role": "test",
     "owner": "optimizer",
     "reason": "P-52 lossless board, full-document coverage and authority regression tests"
+  },
+  "tests/test_stage1_gate_parser.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "P-57 Stage 1 exit gate and planner share one forecast parser version stamp"
   }
 }

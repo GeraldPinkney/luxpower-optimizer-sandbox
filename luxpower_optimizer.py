@@ -36,7 +36,9 @@ PLAN_FILE = "/opt/data/scripts/logs/luxpower_optimizer_plan.json"
 # summing every forecast_solar config entry, which double-counted the roof via
 # the legacy south single-plane model. solar_calibration_factor() only trusts
 # rows stamped with this version.
-FORECAST_PARSER_VERSION = 3
+# P-57: the value lives in luxpower_common so the Stage 1 exit gate reads the same
+# stamp the planner writes; this alias keeps the planner's public name stable.
+FORECAST_PARSER_VERSION = lpc.FORECAST_PARSER_VERSION
 
 # Only this group's entries contribute to the planner's solar forecast.
 FORECAST_GROUP_NAME = "EW"
@@ -454,7 +456,7 @@ def solar_calibration_factor(min_days=SOLAR_FACTOR_MIN_DAYS, max_days=SOLAR_FACT
                 # treating them as usable re-admits the stale-forecast data this
                 # filter exists to exclude.
                 version = (row.get("forecast_parser_version") or "").strip()
-                if version not in (str(FORECAST_PARSER_VERSION), f"{FORECAST_PARSER_VERSION}.0"):
+                if not lpc.is_current_forecast_parser(version):
                     continue
                 if "NO_PASS1_ROW" in (row.get("notes") or ""):
                     continue

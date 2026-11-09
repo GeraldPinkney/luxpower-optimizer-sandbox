@@ -145,11 +145,12 @@ def main():
 
         # --- the gate can finally count a day ---------------------------------
         gate_rows = [
-            {"operating_day": "2026-10-18", "soc_err_pts": "3.0", "forecast_parser_version": "2"},
+            {"operating_day": "2026-10-18", "soc_err_pts": "3.0",
+             "forecast_parser_version": str(lpc.FORECAST_PARSER_VERSION)},
             {"operating_day": "2026-10-17", "soc_err_pts": "62.0", "forecast_parser_version": "1"},
         ]
         ok, considered, detail = tl.stage1_gate(rows=gate_rows)
-        check("a parser-v2 day can count towards the gate", (ok, considered) == (1, 1),
+        check("a current-parser day can count towards the gate", (ok, considered) == (1, 1),
               f"ok={ok} considered={considered} detail={detail}")
         ok0, cons0, detail0 = tl.stage1_gate(rows=gate_rows[1:])
         check("legacy-parser days still do not count", cons0 == 0)

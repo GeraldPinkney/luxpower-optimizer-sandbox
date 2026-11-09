@@ -41,6 +41,20 @@ DEFAULT_SAFETY_FLOOR_PERCENT = 20.0
 
 MAX_SAMPLE_GAP_S = 900      # longer constant stretches are flagged as held-by-assumption
 
+# Forecast parser version stamped on every history and trial row (P-57).
+# Single source of truth: the planner writes this stamp and the Stage 1 exit gate
+# reads it, so both must come from here. The gate hardcoded "2" while the planner
+# had moved on to v3, which meant no row could ever satisfy it. Version 3 is the
+# EW-plane-group forecast (P-46); v1/v2 rows came from the double-counting parser
+# and are neither calibration nor gate data.
+FORECAST_PARSER_VERSION = 3
+
+
+def is_current_forecast_parser(value) -> bool:
+    """True when *value* is the stamp the current planner writes ("3" or "3.0")."""
+    text = str(value if value is not None else "").strip()
+    return text in (str(FORECAST_PARSER_VERSION), f"{FORECAST_PARSER_VERSION}.0")
+
 
 def load_ha_env(path=HA_ENV_FILE):
     """Read HA_URL / HA_TOKEN from the env file (never logged)."""
