@@ -283,5 +283,10 @@
     "role": "test",
     "owner": "optimizer",
     "reason": "P-57 Stage 1 exit gate and planner share one forecast parser version stamp"
+  },
+  "tests/test_ha_sync_guard.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "P-58 empty-read guard, hold-last-value and once-per-episode alert contract"
   }
 }
