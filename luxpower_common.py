@@ -277,15 +277,19 @@ def _post_mqtt(base_url, headers, payload):
 def update_ha_sensor(ha_config, entity_id, state_val, attributes=None):
     """Set a Home Assistant entity's state and attributes over the REST API.
 
-    Also re-publishes the MQTT discovery config, so a sensor that HA has never
-    seen is created before its state is set. Returns True on HTTP 200/201.
+    Returns True on HTTP 200/201.
+
+    P-56: this used to also re-publish an MQTT discovery config on every call,
+    "so a sensor that HA has never seen is created before its state is set". POST
+    /api/states/<entity_id> creates the entity on its own, and the extra discovery
+    publish made a second, permanently-retained entity set under the device name
+    (sensor.luxpower_inverter_luxpower_*) that updated in lockstep with the REST
+    one - two live copies of every telemetry sensor. The owner chose the REST set
+    as the single source of truth; publish_mqtt_sensor() remains available for a
+    caller that genuinely wants a broker-backed entity.
     """
     base_url, token = ha_endpoint(ha_config)
     attrs = attributes or {}
-    object_id = entity_id.split(".")[-1]
-    attrs["unique_id"] = f"{object_id}_{INVERTER_SERIAL}"
-
-    publish_mqtt_sensor(ha_config, object_id, state_val, attrs)
 
     payload = json.dumps({"state": str(state_val), "attributes": attrs}).encode("utf-8")
     req = urllib.request.Request(f"{base_url}/api/states/{entity_id}", data=payload, method="POST",

@@ -136,15 +136,13 @@ def main():
         "sensor.luxpower_optimizer_target_soc", 38.0,
         {"friendly_name": "Target SoC", "unit_of_measurement": "%"}))
     check("returns True on 200", ok is True, ok)
-    check("MQTT discovery+state then the REST state write",
-          [c["url"] for c in calls] == ["http://ha.local:8123/api/services/mqtt/publish"] * 2
-          + ["http://ha.local:8123/api/states/sensor.luxpower_optimizer_target_soc"],
+    check("exactly one REST state write and no MQTT publish (P-56: the discovery twin is gone)",
+          [c["url"] for c in calls] == ["http://ha.local:8123/api/states/sensor.luxpower_optimizer_target_soc"],
           [c["url"] for c in calls])
     rest = calls[-1]
     check("state stringified in the REST body", rest["body"]["state"] == "38.0", rest["body"])
-    check("unique_id injected into attributes",
-          rest["body"]["attributes"]["unique_id"] == f"luxpower_optimizer_target_soc_{lpc.INVERTER_SERIAL}",
-          rest["body"]["attributes"])
+    check("no MQTT-only unique_id attribute is injected into REST states",
+          "unique_id" not in rest["body"]["attributes"], rest["body"]["attributes"])
     check("caller attributes preserved",
           rest["body"]["attributes"]["friendly_name"] == "Target SoC", rest["body"]["attributes"])
 
