@@ -141,6 +141,36 @@ def main():
         finally:
             sync.get_ha_config, sync.update_ha_sensor = orig_cfg, orig_update
 
+    # --- the stdout contract the cron job delivers on ---------------------
+    written = []
+    with tempfile.TemporaryDirectory(prefix="p58b-") as tmp:
+        state_path = os.path.join(tmp, "state.json")
+        orig_cfg, orig_update = sync.get_ha_config, sync.update_ha_sensor
+        sync.get_ha_config = lambda: {"url": "http://ha.test", "token": "t"}
+        sync.update_ha_sensor = lambda cfg, entity, val, attrs=None: True
+        try:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                rc_ok = sync.run_cli(fetch=lambda: LIVE)
+            check("a good read exits 0 and prints nothing (2-min job with delivery on)",
+                  rc_ok == 0 and out.getvalue() == "", f"rc={rc_ok} out={out.getvalue()!r}")
+
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                for _ in range(3):
+                    rc_rej = sync.run_cli(fetch=lambda: PLACEHOLDER)
+            check("rejected reads still exit 0 and stay silent until the threshold",
+                  rc_rej == 0 and out.getvalue().count("⚠️") == 1, f"rc={rc_rej} out={out.getvalue()!r}")
+
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                rc_recover = sync.run_cli(fetch=lambda: LIVE)
+            check("the recovery is the only other line printed",
+                  rc_recover == 0 and "✅" in out.getvalue()
+                  and out.getvalue().count("\n") == 1, f"rc={rc_recover} out={out.getvalue()!r}")
+        finally:
+            sync.get_ha_config, sync.update_ha_sensor = orig_cfg, orig_update
+
     # --- a hard failure still fails loudly ---------------------------------
     orig_cfg = sync.get_ha_config
     sync.get_ha_config = lambda: {"url": "http://ha.test", "token": ""}

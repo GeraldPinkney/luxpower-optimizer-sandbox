@@ -281,12 +281,19 @@ def sync_luxpower(state_path=None, now=None, fetch=None):
     return success_count == len(sensors), event
 
 
-if __name__ == "__main__":
-    ok, event = sync_luxpower()
+def run_cli(fetch=None):
+    """CLI entry point: silent on success, one line per alert/recovery, 1 on hard failure."""
+    ok, event = sync_luxpower(fetch=fetch)
     if event:
         print(format_event(event))
     if ok:
-        print("LuxPower telemetry successfully synced to Home Assistant.")
-        sys.exit(0)
+        # Silent on success: this job runs every 2 minutes with Telegram delivery,
+        # so a per-run confirmation line is a message every 2 minutes. Only the
+        # once-per-episode alert/recovery lines above are worth sending.
+        return 0
     print("LuxPower telemetry sync completed with errors.", file=sys.stderr)
-    sys.exit(1)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(run_cli())
