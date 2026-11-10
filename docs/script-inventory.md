@@ -37,9 +37,28 @@ board worktree is `/opt/data/scripts-board`. See `board/README.md`.
 The 09:00 shadow forecast job also runs the read-only P-60 live Open-Meteo
 comparison described in [forecast-live-shadow.md](forecast-live-shadow.md).
 
-`sync_nextcloud_log.py` is a **shim**: Hermes cron resolves a job's `script` relative to this
-directory, so it cannot point at the extracted repo directly. The shim runs
-`/opt/data/nextcloud-tools/sync_nextcloud_log.py` and nothing else.
+The four non-solar scheduled entries are **shims**: Hermes cron resolves a job's `script`
+inside this directory and rejects a target or symlink outside it. The original filenames,
+schedules and delivery targets stay unchanged; `runpy.run_path(..., run_name="__main__")`
+forwards arguments, stdout, stderr and exit status, and a missing target fails loudly.
+
+## Extracted — `/opt/data/ops/` (its own local git repo)
+
+- `backup_watchdog.py` — local and Nextcloud backup health checks.
+- `container_log_watchdog.py` — CrowdSec stdout and NPM access-log freshness (P-53), unchanged.
+- `container_update_check.py` — Docker registry update checks; no pulls or restarts.
+- `github_device_auth_poll.py` — manual device-flow helper (also retains a compatibility shim).
+- `tests/test_container_log_watchdog.py` and extraction/state-path/forwarding contract tests.
+
+The first three and the manual helper leave only five-line forwarding scripts here.
+Both `.container_*_state.json` baselines move to `/opt/data/ops/`, byte-for-byte at cutover;
+archived copies remain outside this checkout for rollback. Backup input paths do not change.
+Tests: `/opt/hermes/.venv/bin/python3 -m unittest discover -s /opt/data/ops/tests -v`.
+The forwarding tests accept `OPS_SHIM_ROOT` to test a candidate solar worktree rather than
+silently checking the deployed one. Missing external repos are a deployment error, not success.
+
+`sync_nextcloud_log.py` continues to run `/opt/data/nextcloud-tools/sync_nextcloud_log.py`;
+its offset state and implementation stay in that repo.
 
 ## Extracted — `/opt/data/nextcloud-tools/` (its own git repo)
 
@@ -51,7 +70,9 @@ credential path into an unrelated service:
   points at the new home directly
 - `nextcloud_log_audit.py` — scheduled 09:00 Mon/Thu by job `e1f9d043893c`, likewise
 - `sync_nextcloud_log.py`, `sync_nextcloud_log_loop.py` — CrowdSec log feed
-- `tests/test_nextcloud_log_audit.py`
+- `tests/test_nextcloud_log_audit.py`, `tests/test_sync_nextcloud_log.py` — tests live with their subjects.
+- `nextcloud_restore_drill.sh` — manual database restore drill; copied unchanged, not executed
+  during extraction. It requires the backup-host environment and explicit owner approval.
 
 All are stdlib-only with no imports from this repo, which is why the move needed no code change.
 
@@ -60,13 +81,13 @@ All are stdlib-only with no imports from this repo, which is why the move needed
 - **Libraries:** `luxpower_optimizer.py` (planner), `luxpower_common.py` (HA/history/tariff
   primitives), `luxpower_optimizer_trial_log.py` (trial harness), `ha.py` (HA env/publish).
 - **CLI tools:** `generate_solar_charts.py` (dashboard), `tools/*` (write-path probes, CSV repairs,
-  the P-43 plane probe), `github_device_auth_poll.py` (dev helper).
-- **Ops:** `nextcloud_restore_drill.sh` (manual drill, not scheduled).
+  the P-43 plane probe). Non-solar CLI implementations are listed under Extracted above.
 - **Tests:** `tests/*`, including the golden planner fixture.
 
 ## Resolved: `whatsapp-bridge/`
 
-A separate Node application (its own `package.json` and mjs tests), untracked, with **no running
-process, no systemd unit, and no reference outside the review documents**. It was never deployed
-from here. Decision: **gitignored**, kept on disk, owned by nobody in this repo. If it is revived it
-gets its own repository, like the Nextcloud tooling.
+A separate Node application (its own `package.json` and mjs tests), never tracked here.
+The earlier exclusion left it on disk; P-37 now relocates it to `/opt/data/whatsapp-bridge/`
+after checking for active Node processes and Docker bind mounts. No files are deleted and
+no bridge is started. Its contents are hashed before and after the move. It is not a solar
+runtime dependency. Historical board notes naming NPM refer to Nginx Proxy Manager, not npm.

@@ -7,16 +7,16 @@
     "`cron_job` must match the job that runs it, so drift fails the test in both directions."
   ],
   "backup_watchdog.py": {
-    "role": "cron_entry",
+    "role": "shim_external",
     "owner": "home-infra",
     "cron_job": "638b38e25a40",
-    "reason": "daily rsync/backup watchdog, unrelated to the optimizer"
+    "reason": "compatibility shim only; backup status checks implementation and tests live in /opt/data/ops"
   },
   "container_update_check.py": {
-    "role": "cron_entry",
+    "role": "shim_external",
     "owner": "home-infra",
     "cron_job": "32bc5dfc4bce",
-    "reason": "Docker registry update check for the homelab, unrelated to the optimizer"
+    "reason": "compatibility shim only; Docker registry update checks implementation and tests live in /opt/data/ops"
   },
   "sync_nextcloud_log.py": {
     "role": "shim_external",
@@ -106,12 +106,7 @@
   "github_device_auth_poll.py": {
     "role": "cli_tool",
     "owner": "dev-tooling",
-    "reason": "one-off GitHub device-flow helper, run by hand"
-  },
-  "nextcloud_restore_drill.sh": {
-    "role": "ops",
-    "owner": "home-infra",
-    "reason": "manual backup restore drill, not scheduled"
+    "reason": "manual compatibility shim only; device-flow helper lives in /opt/data/ops"
   },
   "tools/forecast_plane_probe.py": {
     "role": "cli_tool",
@@ -228,21 +223,16 @@
     "owner": "optimizer",
     "reason": "shadow scorer"
   },
-  "tests/test_sync_nextcloud_log.py": {
-    "role": "test",
-    "owner": "home-infra",
-    "reason": "P-48 append-only nextcloud.log sync"
-  },
   "tests/test_trial_heartbeat.py": {
     "role": "test",
     "owner": "optimizer",
     "reason": "heartbeat"
   },
   "container_log_watchdog.py": {
-    "role": "cron_entry",
+    "role": "shim_external",
     "owner": "home-infra",
     "cron_job": "a57e764fb3fa",
-    "reason": "Docker stdout-capture freeze watchdog (P-53): crowdsec froze for 17 days unnoticed; silent-on-success alert-on-failure, unrelated to the optimizer"
+    "reason": "compatibility shim only; Docker stdout/access-log watchdog implementation and tests live in /opt/data/ops"
   },
   "tools/kanban.py": {
     "role": "cli_tool",
@@ -253,11 +243,6 @@
     "role": "test",
     "owner": "gerald",
     "reason": "tests for tools/kanban.py"
-  },
-  "tests/test_container_log_watchdog.py": {
-    "role": "test",
-    "owner": "home-infra",
-    "reason": "tests for container_log_watchdog.py"
   },
   "tools/render_board.py": {
     "role": "ops",

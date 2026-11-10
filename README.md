@@ -88,7 +88,13 @@ list of every homelab job.
 - `tools/` — board tools, diagnostics and manual probes; some probes can write.
 - `tests/` — standalone test scripts and golden planner fixture.
 - `board/tasks.csv` — authoritative task board; see [board workflow](board/README.md).
-- [Script inventory](docs/script-inventory.md) — deployment boundary and other homelab jobs.
+- [Script inventory](docs/script-inventory.md) — deployment boundary. Non-solar implementations
+  and their tests live outside this repo: `/opt/data/ops/` (backup/container/GitHub tools) and
+  `/opt/data/nextcloud-tools/` (Nextcloud tooling and the manual restore drill). The four five-line
+  `*_watchdog.py` / `container_update_check.py` / `github_device_auth_poll.py` compatibility
+  entry points, plus `sync_nextcloud_log.py`, only delegate there; no operational logic lives
+  in those shims. Cron names and schedules are unchanged. The unrelated, inactive WhatsApp
+  bridge lives at `/opt/data/whatsapp-bridge/`, not in this deployment tree.
 - [Historical refactoring review](docs/refactoring-review.md) and
   [historical installer handoff](docs/installer-battery-fault-checklist.md).
 
