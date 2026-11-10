@@ -11,13 +11,20 @@ was not running at all. A trial that stops accruing days must say so.
 
 Checks, all read-only:
   1. cron jobs  - any optimizer job that exists but is paused
-  2. pass rows  - an expected pass's history row missing for the day
+  2. pass rows  - an expected pass's history row missing for the day. An
+                  alerted miss is re-checked against the CSV for one further
+                  operating day; only a row that actually appears clears it. A
+                  miss that ages out unverified is reported once as unresolved -
+                  never announced as "recovered"
   3. SoC        - battery SoC absent from HA or unchanged for > STALE_HOURS
   4. fault      - a muted-but-active inverter fault (e.g. W000), reported as
                   context rather than as a separate alert
 
 Each condition alerts once and then stays quiet until it clears and recurs, so a
-week-long outage is one message plus a recovery note, not 168 of them.
+week-long outage is one message plus a recovery note, not 168 of them. The one
+asymmetry is deliberate: pass_missing is cleared only by a row that actually
+appears in the history CSV; a miss that ages out unverified is reported once as
+unresolved instead of being announced as recovered.
 
 Usage: python3 luxpower_trial_heartbeat.py [--no-state] [--now ISO8601]
 """
@@ -67,6 +74,24 @@ STALE_HOURS = 2.0
 # When each pass should already have written a row, as local time.
 EXPECTED_PASSES = (("PASS_1_MORNING", datetime.time(4, 0)),
                    ("PASS_2_EVENING", datetime.time(17, 0)))
+# The trial day rolls over at 02:00 local, not at midnight: Pass 1 for a day
+# starts at 02:00, so a 00:30 run is still looking at the previous day.
+DAY_START = datetime.time(2, 0)
+# How many further operating days an alerted miss is re-checked against the
+# history CSV. One day is enough for a late or re-run pass to write its row,
+# which is the only thing that may clear the alert.
+MISS_RECHECK_DAYS = 1
+# State keys that carry pass_missing evidence rather than a bare alert stamp.
+# They are bookkeeping, not conditions, so the generic recovery sweep ignores
+# them.
+META_KEYS = ("pass_missing_rows", "pass_missing_earlier")
+
+
+def operating_day(now):
+    """The trial day `now` belongs to. Rolls over at DAY_START, not midnight."""
+    if now.time() >= DAY_START:
+        return now.date()
+    return now.date() - datetime.timedelta(days=1)
 
 
 def load_state(path):
@@ -87,32 +112,188 @@ def save_state(path, state):
 def read_passes(day, path):
     """Set of execution_pass values logged for the operating day `day`."""
     seen = set()
-    if not os.path.exists(path):
-        return seen, "history CSV missing"
-    with open(path, newline="") as f:
-        reader = csv.DictReader(f)
-        for row in reader:
-            ts = (row.get("timestamp") or "").strip()
-            if not ts:
-                continue
-            try:
-                when = datetime.datetime.fromisoformat(ts)
-            except ValueError:
-                continue
-            if when.date() == day:
-                seen.add((row.get("execution_pass") or "").strip())
+    try:
+        with open(path, newline="", encoding="utf-8-sig") as f:
+            reader = csv.DictReader(f)
+            if not {"timestamp", "execution_pass"}.issubset(reader.fieldnames or []):
+                return seen, "history CSV missing required columns"
+            for row in reader:
+                ts = (row.get("timestamp") or "").strip()
+                if not ts:
+                    continue
+                try:
+                    when = datetime.datetime.fromisoformat(ts)
+                except ValueError:
+                    continue
+                if when.date() == day:
+                    seen.add((row.get("execution_pass") or "").strip())
+    except (OSError, UnicodeError, csv.Error) as exc:
+        return set(), f"history CSV unreadable: {type(exc).__name__}"
     # A legacy-width row read under a migrated header still yields a timestamp,
     # so the pass check works even before the schema repair is applied.
     return seen, None
 
 
+def due_at(day, after, now):
+    """`after` o'clock on `day`, in `now`'s timezone when `now` has one."""
+    due = datetime.datetime.combine(day, after)
+    if now.tzinfo is not None:
+        due = due.replace(tzinfo=now.tzinfo)
+    return due
+
+
 def missing_passes(day, now, passes):
-    """Passes that should have logged a row by `now` but did not."""
+    """(day, pass name, due time) rows `day` should have logged by `now`.
+
+    Due-ness compares against the pass's scheduled timestamp *on `day`*, not
+    against today's wall clock. Between midnight and 02:00 the operating day is
+    still yesterday, and 00:30 is after yesterday's 17:00 deadline even though
+    "00:30 >= 17:00" is false. The time-of-day compare that shipped first
+    cleared a real miss at 00:05 on 10 Nov (pass_missing false recovery).
+    """
     out = []
     for name, after in EXPECTED_PASSES:
-        if now.time() >= after and name not in passes:
-            out.append(f"{name} has no row for {day} (expected after {after.strftime('%H:%M')})")
+        if now >= due_at(day, after, now) and name not in passes:
+            out.append((day, name, after))
     return out
+
+
+def _rows_from_state(raw):
+    out = {}
+    if not isinstance(raw, dict):
+        return out
+    for key, names in raw.items():
+        try:
+            d = datetime.date.fromisoformat(str(key))
+        except ValueError:
+            continue
+        keep = sorted({str(n).strip() for n in (names or []) if str(n).strip()})
+        if keep:
+            out[d] = keep
+    return out
+
+
+def _earlier_from_state(raw):
+    if not isinstance(raw, dict):
+        return {}
+    try:
+        count = int(raw.get("count") or 0)
+    except (TypeError, ValueError):
+        count = 0
+    if count <= 0:
+        return {}
+    return {"count": count,
+            "first": str(raw.get("first") or ""),
+            "last": str(raw.get("last") or ""),
+            "names": sorted({str(n) for n in (raw.get("names") or []) if str(n)})}
+
+
+def tracked_misses(state, now, hist_path):
+    """(rows, earlier): dated alerted misses still waiting for row evidence.
+
+    `rows` maps a date to the pass names that were alerted missing there and
+    still have no row - the only misses a later run can re-check. `earlier` is a
+    bounded {count, first, last, names} summary of misses that aged out of the
+    recheck window without evidence.
+
+    State written by the first version of this check carried only the
+    "pass_missing" timestamp. That alert is reconstructed from the CSV (the
+    passes that were due at the stamp and still have no row), so an upgrade
+    neither replays it nor forgets it; if the stamp is unreadable the miss is
+    kept as an unverified summary rather than silently dropped.
+    """
+    rows = _rows_from_state(state.get("pass_missing_rows"))
+    earlier = _earlier_from_state(state.get("pass_missing_earlier"))
+    stamp = state.get("pass_missing")
+    if not stamp or rows or earlier:
+        return rows, earlier
+    try:
+        alerted_at = datetime.datetime.fromisoformat(str(stamp))
+    except ValueError:
+        earlier = {"count": 1, "first": "", "last": "", "names": []}
+        return rows, earlier
+    if alerted_at.tzinfo is None and now.tzinfo is not None:
+        alerted_at = alerted_at.replace(tzinfo=now.tzinfo)
+    alerted_day = operating_day(alerted_at)
+    passes, err = read_passes(alerted_day, hist_path)
+    if err:
+        # No CSV to reason from: treat the old alert as unverified, not resolved.
+        earlier = {"count": 1, "first": str(alerted_day), "last": str(alerted_day),
+                   "names": []}
+        return rows, earlier
+    names = [name for name, after in EXPECTED_PASSES
+             if alerted_at >= due_at(alerted_day, after, alerted_at) and name not in passes]
+    if names:
+        rows[alerted_day] = names
+    return rows, earlier
+
+
+def review_misses(rows, earlier, day, passes_today, now, hist_path):
+    """Fold fresh evidence and today's misses into the tracked rows.
+
+    Returns (rows, earlier, current). A tracked row that now exists in the CSV
+    is genuine evidence of recovery and is dropped; a row that is missing today
+    is recorded, so the alert carries a date a later run can check; and anything
+    older than MISS_RECHECK_DAYS is counted into `earlier` unverified - never
+    treated as cleared.
+    """
+    current = missing_passes(day, now, passes_today)
+    cur_names = sorted({name for _, name, _ in current})
+
+    for d in sorted(list(rows)):
+        if d == day:
+            present = set(passes_today)
+        else:
+            present, err = read_passes(d, hist_path)
+            if err:
+                continue                       # cannot verify: keep the miss
+        keep = [n for n in rows[d] if n not in present]
+        if keep:
+            rows[d] = keep
+        else:
+            del rows[d]
+
+    if cur_names:
+        rows[day] = sorted(set(rows.get(day) or []) | set(cur_names))
+
+    for d in sorted(rows):
+        if (day - d).days <= MISS_RECHECK_DAYS:
+            continue
+        names = rows.pop(d)
+        earlier["count"] = earlier.get("count", 0) + len(names)
+        first = str(d) if not earlier.get("first") else min(str(d), earlier["first"])
+        last = str(d) if not earlier.get("last") else max(str(d), earlier["last"])
+        earlier["first"], earlier["last"] = first, last
+        earlier["names"] = sorted(set(earlier.get("names") or []) | set(names))
+    return rows, earlier, current
+
+
+def unresolved_notice(earlier):
+    """One-shot, truthful report for alerted misses that were never verified.
+
+    This is what replaced "recovered - pass_missing" when a carried miss ages
+    out: a clear current check is not evidence that a row which never appeared
+    was written.
+    """
+    names = ", ".join(earlier.get("names") or []) or "at least one pass row"
+    span = earlier.get("first") or "an earlier date"
+    if earlier.get("last") and earlier["last"] != span:
+        span = f"{span} to {earlier['last']}"
+    return [
+        f"TRIAL HEARTBEAT [pass_missing_unresolved]: earlier missing pass "
+        f"records need verification ({names}; {span})",
+        "no pass row is missing for the current operating day, so the current "
+        "check is clear - but the earlier row(s) are not verified since "
+        "their recheck window ended",
+        "not a recovery: the earlier alert is closed unresolved",
+    ]
+
+
+def miss_line(day, name):
+    """One human line for a missing pass row."""
+    after = dict(EXPECTED_PASSES).get(name)
+    clock = after.strftime("%H:%M") if after else "?"
+    return f"{name} has no row for {day} (expected after {clock})"
 
 
 def paused_optimizer_jobs(path):
@@ -215,16 +396,42 @@ def check(now=None, env=None, paths=None, soc_reader=None, data_dir=None, jobs_f
             "paused optimizer job(s): " + ", ".join(paused),
             "the trial is not accruing days while these are paused"]))
 
-    day = now.date() if now.time() >= datetime.time(2, 0) else (now.date() - datetime.timedelta(days=1))
-    passes, hist_err = read_passes(day, paths["history"])
+    state = load_state(paths["state"])
+    day = operating_day(now)
+    rows, earlier = {}, {}
+    passes_today, current = set(), []
+    hist_err = None
+    # Anything the outage window is meant to explain leaves no alert history at
+    # all: the pass rows are still detected (a surprise must stay visible) but
+    # nothing about them is carried in state while the window is in force.
+    pass_suppressed = ("pass_missing" in suppressed
+                       and not (outage and now.date() > outage["until"]))
+    if pass_suppressed:
+        state.pop("pass_missing", None)
+        for key in META_KEYS:
+            state.pop(key, None)
+        passes_today, hist_err = read_passes(day, paths["history"])
+        if not hist_err:
+            current = missing_passes(day, now, passes_today)
+    else:
+        rows, earlier = tracked_misses(state, now, paths["history"])
+        passes_today, hist_err = read_passes(day, paths["history"])
+        if not hist_err:
+            rows, earlier, current = review_misses(
+                rows, earlier, day, passes_today, now, paths["history"])
+
     if hist_err:
         # never suppressed: a missing data path is a surprise even mid-outage
         conditions.append(("history_unreadable", [
             hist_err, f"data dir in use: {paths['data_dir']}"]))
-    else:
-        missing = missing_passes(day, now, passes)
-        if missing:
-            conditions.append(("pass_missing", missing))
+    elif rows:
+        msgs = [miss_line(d, name) for d in sorted(rows) for name in rows[d]]
+        if not current:
+            msgs.append("no pass row is missing for the current operating day, but "
+                        "the row(s) above were not verified and are still absent")
+        conditions.append(("pass_missing", msgs))
+    elif current:
+        conditions.append(("pass_missing", [miss_line(d, name) for d, name, _ in current]))
 
     value, age, soc_err = (soc_reader or soc_state)(env)
     if soc_err:
@@ -248,7 +455,6 @@ def check(now=None, env=None, paths=None, soc_reader=None, data_dir=None, jobs_f
     faults = active_faults(paths["mute"])
     context = [f"active suppressed fault: {f}" for f in faults]
 
-    state = load_state(paths["state"])
     lines = []
     for key, msgs in conditions:
         expected = key in suppressed and not (outage and now.date() > outage["until"])
@@ -264,9 +470,36 @@ def check(now=None, env=None, paths=None, soc_reader=None, data_dir=None, jobs_f
             lines.extend("  [" + c + "]" for c in context)
     active = {k for k, _ in conditions if k not in suppressed or (outage and now.date() > outage["until"])}
     for key in list(state.keys()):
+        if key in META_KEYS or key == "pass_missing":
+            continue            # handled below: needs row evidence, not absence
         if key not in active:
             lines.append(f"TRIAL HEARTBEAT: recovered - {key}")
             del state[key]
+
+    # --- pass_missing: only a row that appears clears it ---------------------
+    if not pass_suppressed:
+        for key in META_KEYS:
+            state.pop(key, None)
+        if rows:
+            state["pass_missing_rows"] = {str(d): list(rows[d]) for d in sorted(rows)}
+            if earlier:
+                state["pass_missing_earlier"] = earlier
+            state.setdefault("pass_missing", now.isoformat(timespec="seconds"))
+        elif hist_err and state.get("pass_missing"):
+            # The CSV cannot be read, so nothing about the open alert can be
+            # verified: keep it carried rather than calling it recovered.
+            state["pass_missing_earlier"] = earlier or {
+                "count": 1, "first": "", "last": "", "names": []}
+        elif earlier:
+            if passes_today:
+                lines.extend(unresolved_notice(earlier))
+                state.pop("pass_missing", None)
+            else:
+                # Still not logging: this is not a clear check, so the aged-out
+                # summary waits instead of becoming a message a day.
+                state["pass_missing_earlier"] = earlier
+        elif state.pop("pass_missing", None):
+            lines.append("TRIAL HEARTBEAT: recovered - pass_missing")
     return lines, conditions, state
 
 
@@ -280,10 +513,16 @@ def main(argv=None):
 
     now = datetime.datetime.fromisoformat(args.now) if args.now else None
     paths = resolve_paths(args.data_dir, args.jobs_file)
+    before = None
     if args.no_state:
         paths["state"] = os.devnull
+    else:
+        before = load_state(paths["state"])
     lines, _, state = check(now=now, paths=paths)
-    if lines and not args.no_state:
+    # Save when the state changed, not only when something was printed: a run
+    # that is silent because the alert was already delivered still has to
+    # persist the dated miss evidence the next run will re-check.
+    if not args.no_state and state != before:
         save_state(paths["state"], state)
     if lines:
         print("\n".join(lines))
