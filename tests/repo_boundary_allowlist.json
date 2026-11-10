@@ -208,6 +208,11 @@
     "owner": "optimizer",
     "reason": "trial harness"
   },
+  "tests/test_luxpower_watch.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "P-59 portal read, active definition and mute contract"
+  },
   "tests/test_planner_golden.py": {
     "role": "test",
     "owner": "optimizer",
