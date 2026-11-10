@@ -10,6 +10,7 @@ cache/
 .container_updates_state.json
 .luxpower_alert_mute.json
 .luxpower_known_outage.json
+.luxpower_known_outage.json.*
 # not part of this system: a separate Node application with its own package.json and
 # tests, not deployed from here, no running process or systemd unit (P-37 decision)
 whatsapp-bridge/
