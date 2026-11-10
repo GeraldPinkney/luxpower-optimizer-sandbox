@@ -16,6 +16,10 @@ A muted event stays silent for as long as it is active; the first run that finds
 gone emits the recovery notice and rewrites the file, so the notice fires exactly once.
 Keys are "<event code>|<eventText>", so one event can be muted without silencing others.
 
+`portal_active_events()` is the shared portal read: the trial heartbeat derives its
+known-fault (expected-outage) suppression from the same call rather than from a
+dated marker file, so "the fault is open" has one definition.
+
 Read-only: never acknowledges or modifies anything on the portal.
 """
 
@@ -101,6 +105,7 @@ def active_events(events):
         status = (e.get("status") or "").strip().upper()
         if status == "OPEN" or (not recovered and status != "CLOSE"):
             out.append({
+                "code": str(e.get("event") or "").strip(),
                 "key": event_key(e),
                 "message": f"{e.get('event', '')}: {e.get('eventText', '')}".strip(": "),
                 "level": e.get("eventTypeText", ""),
@@ -130,17 +135,33 @@ def take_screenshot(path):
         return False
 
 
-def main():
+def fetch_events_via_portal():
+    """Log in and return the raw portal event list. Read-only; raises on failure."""
     jar = http.cookiejar.CookieJar()
     opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+    with post(opener, LOGIN_URL, {"account": USERNAME, "password": PASSWORD}) as resp:
+        resp.read()
+    return fetch_events(opener)
+
+
+def portal_active_events(fetch=None):
+    """Active (unrecovered) portal events, as the one shared portal read.
+
+    Both this watchdog and the trial heartbeat's known-fault derivation go
+    through here, so there is exactly one definition of "active" (status OPEN or
+    an empty renormalTime) and one place that knows how to log in. Read-only:
+    never acknowledges or modifies anything on the portal. Raises on failure;
+    callers decide whether that is a CHECK_FAILED line or a lost suppression.
+    """
+    return active_events((fetch or fetch_events_via_portal)())
+
+
+def main():
     try:
-        with post(opener, LOGIN_URL, {"account": USERNAME, "password": PASSWORD}) as resp:
-            resp.read()
-        events = fetch_events(opener)
+        active = portal_active_events()
     except Exception as exc:  # noqa: BLE001
         print(f"CHECK_FAILED {exc}")
         return 1
-    active = active_events(events)
     mutes = load_mutes()
     active_keys = {e["key"] for e in active}
 

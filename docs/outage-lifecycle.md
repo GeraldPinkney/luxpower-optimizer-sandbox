@@ -14,42 +14,48 @@ the event watcher is also paused and is a monitoring gap. The known-outage
 window ended 31 Oct and has expired. The monitoring record is not proof that a
 fault has cleared; check current portal events, HA history and cron state.
 
+**Changed 10 Nov 2026:** the event watcher is re-enabled with W000 muted (P-61), so the
+paused-watcher gap above no longer applies, and the heartbeat's window is now derived from portal
+state (P-59) rather than a dated marker. The fault itself is unchanged: W000 open since
+1 Nov 13:18:23 with an empty `renormalTime`, and no valid operating day since 17 Oct.
+
 **Do not treat an expired outage marker as a recovery or authorisation to run.**
 The optimizer jobs and any Stage 2 writes stay blocked by owner policy until
 Gerald approves return to service after the physical/BMS and liveness checks.
 
-## Known-outage marker and heartbeat
+## Known-fault window and heartbeat
 
-`/opt/data/scripts/.luxpower_known_outage.json` is a local, gitignored runtime
-file. `luxpower_trial_heartbeat.py` uses its `until` date and optional `reason`
-and `suppresses` fields. Use an ISO date (`YYYY-MM-DD`); `until` is inclusive in
-the heartbeat, so 31 Oct expires on 1 Nov. `started` may be recorded for context
-but is not used by the heartbeat. The daily review's outage-day count is based
-on the last valid operating day, not the marker's `started` field.
+The heartbeat no longer reads a dated marker file. `luxpower_trial_heartbeat.py` derives the
+window from the portal itself: while an active event with code `W000` (battery BMS communication
+failure) is unrecovered, the conditions the fault makes *expected* — `jobs_paused`, `soc_stale`
+and `pass_missing` — are suppressed, and no alert history is carried for them. The window closes
+when the portal stops reporting W000 as active; the run that observes the transition prints one
+"known fault cleared" line carrying the event's start time. There is no `until` date to extend, so
+a fault that outlives any particular day stays suppressed for the same reason and clears itself.
 
-By default the marker suppresses `jobs_paused`, `soc_stale` and `pass_missing`
-through the end date. A nonempty `suppresses` list **replaces** the defaults;
-the implementation does not validate it against a safe allowlist. Do not add
-unreadable/error conditions to it. If the marker is missing, unreadable, malformed,
-or has a non-ISO `until`, it is treated as absent without a specific parse alert;
-suppression is not active. The heartbeat can still report other conditions.
+Matching is on the event code alone, not on the `code|text` mute key used for alert muting, so a
+portal text rewrite cannot switch suppression off. Other fault codes never suppress anything:
+they are reported by `luxpower_watch.py`, and any active event is named as context on a heartbeat
+alert. The portal read is the one shared with the watcher
+(`luxpower_watch.portal_active_events()`), so "the fault is open" has a single definition.
 
-After expiry, suppression stops and `outage_expired` is reported along with any
-other active conditions. Alerts are normally once per condition, followed by a
-recovery notice when a condition clears; quiet output does **not** mean all
-conditions are healthy. The code records state locally and its hourly check
-reads live HA data and the cron store. Its missing-pass deadlines are 04:00 and
-17:00, later than the scheduled 02:00 and 15:30 passes. An unreadable HA SoC or
-history is not the same as a healthy reading. Fault context comes from the
-watcher-maintained mute file, not a fresh portal query; while the watcher is
-paused that context can be stale or empty even if a fault is active.
+The suppression degrades toward alerting. A failed portal read may reuse the last successful
+observation while it is younger than three hours, so a transient blip does not flap the alerts off
+and on; past that the suppression stops and `fault_state_unreadable` is reported once, saying that
+suppression was not applied. A failed read never claims the fault cleared. An unreadable SoC or
+history file is never suppressed.
 
-The marker is **not a technical interlock**: it does not prevent execution of
-passes, manual probes, or inverter writes. Likewise, alert muting is not a
-control gate. Clearing or changing the marker can change alerts; it does not
-restore the battery. Plan the alert and job-state transition with the owner rather
-than silently clearing it or resuming cron. The paused event watcher cannot
-notify of a new or recovered event while paused.
+Older deployments used `/opt/data/scripts/.luxpower_known_outage.json` (a local, gitignored file
+with an inclusive `until` date and an optional `suppresses` list). It is no longer read by the
+heartbeat; the retired copy is kept as `.luxpower_known_outage.json.retired-20261110` for history.
+Do not reintroduce a dated marker: a state-based fault needs a state-based window.
+
+The window is **not a technical interlock**: it does not prevent execution of passes, manual
+probes, or inverter writes. Likewise, alert muting is not a control gate. Clearing or changing
+either can change alerts; it does not restore the battery. Plan the alert and job-state transition
+with the owner rather than silently clearing it or resuming cron. A paused event watcher cannot
+notify of a new or recovered event while paused, and then the heartbeat's fault context is missing
+too.
 
 ## Trial and Stage 1 gate
 

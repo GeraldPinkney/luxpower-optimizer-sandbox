@@ -17,6 +17,7 @@ import tempfile
 SCRIPTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, SCRIPTS)
 import luxpower_trial_heartbeat as hb  # noqa: E402
+import luxpower_watch as w  # noqa: E402
 
 PASSED, FAILED = 0, 0
 
@@ -49,12 +50,42 @@ def write_jobs(path, jobs):
         json.dump({"jobs": jobs}, f)
 
 
-def write_outage(path, until, suppresses=None):
-    payload = {"reason": "test outage", "until": until}
-    if suppresses is not None:
-        payload["suppresses"] = suppresses
-    with open(path, "w") as f:
-        json.dump(payload, f)
+# --- portal fault readers: the known-fault window is derived from these ---------
+# Built through luxpower_watch.active_events() on raw portal rows, i.e. the shape
+# the real producer emits. Hand-written event dicts are how a field-name mismatch
+# ("event" vs "code") passed the first version of these tests while production
+# silently reported "no fault".
+W000_START = "2026-10-19 09:00:00"
+
+
+def _portal(*rows):
+    return w.active_events(list(rows))
+
+
+def fault_open(*_args, **_kw):
+    """The BMS comms failure is active on the portal."""
+    return _portal({"event": "W000", "eventText": "Communication failure with battery",
+                    "status": "OPEN", "renormalTime": "", "startTime": W000_START,
+                    "eventTypeText": "Notice", "plantName": "Home",
+                    "serialNum": "2232005016"})
+
+
+def fault_closed(*_args, **_kw):
+    """No active events: the fault has cleared."""
+    return _portal()
+
+
+def fault_other(*_args, **_kw):
+    """A different fault is active - it must not suppress the expected-state alerts."""
+    return _portal({"event": "W004", "eventText": "Mains failure", "status": "OPEN",
+                    "renormalTime": "", "startTime": "2026-10-19 10:00:00",
+                    "eventTypeText": "Fault", "plantName": "Home",
+                    "serialNum": "2232005016"})
+
+
+def fault_unreadable(*_args, **_kw):
+    """The portal cannot be read this run."""
+    raise RuntimeError("portal unreachable")
 
 
 def healthy_soc(env):
@@ -76,14 +107,13 @@ def main():
         os.makedirs(os.path.join(data, "logs"))
         hist = os.path.join(data, "logs", "luxpower_optimizer_history.csv")
         jobs = os.path.join(tmpdir, "jobs.json")
-        outage = os.path.join(data, ".luxpower_known_outage.json")
         day = datetime.date(2026, 10, 19)
         noon = datetime.datetime.combine(day, datetime.time(12, 0))
         evening = datetime.datetime.combine(day, datetime.time(18, 0))
 
-        def run(now, soc=healthy_soc, jobs_file=None):
+        def run(now, soc=healthy_soc, jobs_file=None, fault=fault_closed):
             paths = hb.resolve_paths(data_dir=data, jobs_file=jobs_file or jobs)
-            return hb.check(now=now, env={}, paths=paths, soc_reader=soc)
+            return hb.check(now=now, env={}, paths=paths, soc_reader=soc, fault_reader=fault)
 
         both = [
             {"timestamp": f"{day}T03:00:00+01:00", "execution_pass": "PASS_1_MORNING"},
@@ -315,20 +345,20 @@ def main():
         check("8j no recovery is claimed at any point in the outage",
               not any("recovered - pass_missing" in m for m in msgs), str(msgs))
 
-        # --- E. known-outage suppression of an open alert ----------------------
+        # --- E. a derived known-fault window suppresses the open alert -----------
         st_path = reset_state()
         write_history(hist, morning_d)
         _, _, stE = run(at(day, 17, 30))
         hb.save_state(st_path, stE)
-        write_outage(outage, str(day + datetime.timedelta(days=5)))
-        linesE, _, stE2 = run(at(day1, 18, 0))
-        check("8k a declared outage keeps the pass_missing alert quiet",
+        linesE, _, stE2 = run(at(day1, 18, 0), fault=fault_open)
+        check("8k an active known fault keeps the pass_missing alert quiet",
               linesE == [], str(linesE))
-        check("8k no recovery is claimed inside the outage window",
-              not any("recovered - pass_missing" in l for l in linesE), str(linesE))
-        check("8k the outage leaves no pass_missing alert history",
+        check("8k no recovery is claimed while the fault is open",
+              not any("recovered" in l for l in linesE), str(linesE))
+        check("8k the open fault leaves no pass_missing alert history",
               not any(k.startswith("pass_missing") for k in stE2), str(stE2))
-        os.remove(outage)
+        check("8k the derived window is recorded as an observation",
+              (stE2.get("known_fault") or {}).get("open") is True, str(stE2.get("known_fault")))
 
         # --- F. legacy state: bare string timestamps only ----------------------
         st_path = reset_state()
@@ -384,9 +414,11 @@ def main():
         hb.soc_state = healthy_soc
 
         def run_main(argv):
+            # --offline keeps this hermetic: a real portal read would let the live
+            # W000 fault suppress the alerts these checks are about.
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
-                rc = hb.main(argv)
+                rc = hb.main(list(argv) + ["--offline"])
             return rc, buf.getvalue()
 
         st_path = reset_state()
@@ -480,49 +512,107 @@ def main():
         except Exception as exc:
             check("aware legacy alert and naive clock do not crash", False, repr(exc))
 
-        # --- known outage window ------------------------------------------------
-        write_outage(outage, "2026-10-31")
-        if os.path.exists(st_path):
-            os.remove(st_path)
+        # --- derived known-fault window -----------------------------------------
+        # The window is the portal state, not a date: open while W000 is active,
+        # closed when it is not, so it never needs extending by hand.
+        st_path = reset_state()
+        # The derivation must read the producer's real shape, not a hand-built dict.
+        produced = w.active_events([{"event": "W000",
+                                     "eventText": "Communication failure with battery",
+                                     "status": "OPEN", "renormalTime": "",
+                                     "startTime": W000_START}])
+        derived = hb.fault_state_from_events(produced, noon)
+        check("8n the known fault is found in the producer's real shape",
+              derived.get("open") is True, str(derived))
+        check("8n the derived fault code is W000", derived.get("code") == "W000", str(derived))
+        check("8n a key-only event still identifies the fault",
+              hb.fault_state_from_events(
+                  [{"key": "W000|Communication failure with battery",
+                    "message": "W000: Communication failure with battery",
+                    "start": W000_START}], noon).get("open") is True,
+              "key fallback broken")
+        check("8n an unrelated active event is not the known fault",
+              hb.fault_state_from_events(fault_other(), noon).get("open") is False,
+              str(hb.fault_state_from_events(fault_other(), noon)))
         write_jobs(jobs, paused)
         write_history(hist, both[:1])
-        lines8, conds8, _ = run(evening, soc=stale_soc)
-        check("during a known outage the expected conditions are silent",
+        lines8, conds8, st8 = run(evening, soc=stale_soc, fault=fault_open)
+        check("8n during an open known fault the expected conditions are silent",
               lines8 == [], str(lines8))
-        check("the conditions were still detected, just not alerted",
-              {"jobs_paused", "soc_stale", "pass_missing"} <= {k for k, _ in conds8}, str(conds8))
+        check("8n the conditions were still detected, just not alerted",
+              {"jobs_paused", "soc_stale", "pass_missing"} <= {k for k, _ in conds8},
+              str(conds8))
+        check("8n the fault observation is cached in state",
+              (st8.get("known_fault") or {}).get("open") is True,
+              str(st8.get("known_fault")))
 
-        lines9, _, _ = run(evening, soc=broken_soc)
-        check("a surprise still alerts during a known outage",
+        lines9, _, _ = run(evening, soc=broken_soc, fault=fault_open)
+        check("8n a surprise still alerts during an open fault",
               any("soc_unreadable" in l for l in lines9), str(lines9))
+        check("8n the alert names the active fault as context",
+              any(f"[active fault: W000: Communication failure with battery "
+                  f"(since {W000_START})]" in l for l in lines9), str(lines9))
+        check("8n no dict repr leaks into the context",
+              not any("{'key'" in l or "'muted_at'" in l for l in lines9), str(lines9))
 
-        # outage expiry brings alerting back
-        write_outage(outage, "2026-10-18")
-        if os.path.exists(st_path):
-            os.remove(st_path)
-        lines10, _, _ = run(evening, soc=stale_soc)
-        check("an expired outage window is reported",
-              any("outage_expired" in l for l in lines10), str(lines10))
-        check("suppression lifts when the window has expired",
+        # a different fault must not explain away the expected-state alerts
+        hb.save_state(st_path, {})
+        lines9b, _, _ = run(evening, soc=stale_soc, fault=fault_other)
+        check("8n a non-W000 fault does not suppress the expected-state alerts",
+              any("soc_stale" in l for l in lines9b), str(lines9b))
+
+        # the fault closing brings alerting back, once, with the evidence
+        hb.save_state(st_path, st8)
+        lines10, _, st10 = run(evening, soc=stale_soc, fault=fault_closed)
+        check("8n the fault clearing is reported once",
+              any("known fault cleared" in l for l in lines10), str(lines10))
+        check("8n the cleared notice carries the evidence",
+              any(f"W000 since {W000_START}" in l for l in lines10), str(lines10))
+        check("8n suppression lifts when the fault closes",
               any("soc_stale" in l for l in lines10), str(lines10))
+        hb.save_state(st_path, st10)
+        lines10b, _, _ = run(evening, soc=stale_soc, fault=fault_closed)
+        check("8n the cleared notice does not repeat",
+              not any("known fault cleared" in l for l in lines10b), str(lines10b))
+        check("8n an already-alerted condition stays silent",
+              lines10b == [], str(lines10b))
 
-        # --- fault context uses the watcher's mute format -----------------------
-        mute = os.path.join(data, ".luxpower_alert_mute.json")
-        with open(mute, "w") as f:
-            json.dump({"muted": [{"key": "W000|Communication failure with battery",
-                                  "muted_at": "2026-10-18T11:30:00+01:00"}]}, f)
-        os.remove(outage)
-        if os.path.exists(st_path):
-            os.remove(st_path)
-        lines11, _, _ = run(noon, soc=stale_soc)
-        check("the active fault appears as clean text, not a Python dict",
-              any("active suppressed fault: W000|Communication failure with battery" in l
-                  for l in lines11), str(lines11))
-        check("no dict repr leaks into the output",
-              not any("'muted_at'" in l or "{'key'" in l for l in lines11), str(lines11))
+        # --- unreadable portal: tolerance, then fall back to alerting -----------
+        st_path = reset_state()
+        write_jobs(jobs, healthy_jobs)
+        write_history(hist, both)
+
+        def cached(observed):
+            return {"known_fault": {"open": True, "code": "W000",
+                                    "message": "W000: Communication failure with battery",
+                                    "start": W000_START,
+                                    "observed_at": observed.isoformat()}}
+
+        hb.save_state(st_path, cached(evening - datetime.timedelta(hours=1)))
+        lines12, conds12, _ = run(evening, soc=stale_soc, fault=fault_unreadable)
+        check("8o a failed read inside the tolerance keeps the suppression",
+              lines12 == [], str(lines12))
+        check("8o the tolerance does not invent a fault-state alert",
+              not any(k == "fault_state_unreadable" for k, _ in conds12), str(conds12))
+
+        hb.save_state(st_path, cached(evening - datetime.timedelta(hours=4)))
+        lines13, _, _ = run(evening, soc=stale_soc, fault=fault_unreadable)
+        check("8o an unverifiable fault state stops suppressing",
+              any("soc_stale" in l for l in lines13), str(lines13))
+        check("8o the unreadable fault state is reported",
+              any("fault_state_unreadable" in l for l in lines13), str(lines13))
+        check("8o the failure says suppression was not applied",
+              any("must not silence" in l for l in lines13), str(lines13))
+
+        st_path = reset_state()
+        lines14, _, _ = run(evening, soc=stale_soc, fault=fault_unreadable)
+        check("8o a first failed read with no cache does not suppress",
+              any("soc_stale" in l for l in lines14), str(lines14))
+        check("8o a failed read never claims the fault cleared",
+              not any("known fault cleared" in l for l in lines14), str(lines14))
 
         # --- main() wiring ------------------------------------------------------
-        rc = hb.main(["--no-state", "--now", noon.isoformat(), "--data-dir", data,
+        rc = hb.main(["--no-state", "--offline", "--now", noon.isoformat(), "--data-dir", data,
                       "--jobs-file", jobs])
         check("main() exits 0", rc == 0, f"rc={rc}")
     finally:

@@ -17,8 +17,11 @@ Checks, all read-only:
                   miss that ages out unverified is reported once as unresolved -
                   never announced as "recovered"
   3. SoC        - battery SoC absent from HA or unchanged for > STALE_HOURS
-  4. fault      - a muted-but-active inverter fault (e.g. W000), reported as
-                  context rather than as a separate alert
+  4. fault      - the live portal event list. The known fault (W000 comms
+                  failure) is what makes a paused job, a frozen SoC and a missing
+                  pass *expected*: while it is open those conditions are
+                  suppressed, and the fault is named as context on any alert.
+                  There is no dated marker file - the portal state is the window.
 
 Each condition alerts once and then stays quiet until it clears and recurs, so a
 week-long outage is one message plus a recovery note, not 168 of them. The one
@@ -26,7 +29,14 @@ asymmetry is deliberate: pass_missing is cleared only by a row that actually
 appears in the history CSV; a miss that ages out unverified is reported once as
 unresolved instead of being announced as recovered.
 
-Usage: python3 luxpower_trial_heartbeat.py [--no-state] [--now ISO8601]
+A suppression that rests on a portal read must degrade toward alerting: while the
+last successful read is younger than FAULT_STATE_HOURS it is reused, so a portal
+blip does not flap the alerts off and on; past that the suppression stops and
+fault_state_unreadable is reported once. Because the window opens and closes with
+the fault, an outage that outlives any particular date stays suppressed for the
+right reason and clears itself when the fault clears.
+
+Usage: python3 luxpower_trial_heartbeat.py [--no-state] [--offline] [--now ISO8601]
 """
 
 import argparse
@@ -60,15 +70,23 @@ def resolve_paths(data_dir=None, jobs_file=None):
         "data_dir": d,
         "history": os.path.join(d, "logs", "luxpower_optimizer_history.csv"),
         "state": os.path.join(d, ".luxpower_heartbeat_state.json"),
-        "mute": (os.environ.get("LUXPOWER_ALERT_MUTE")
-                 or os.path.join(d, ".luxpower_alert_mute.json")),
-        "outage": os.path.join(d, ".luxpower_known_outage.json"),
         "jobs": jobs_file or os.environ.get("LUXPOWER_CRON_JOBS") or CANONICAL_JOBS,
     }
 
 
-# Conditions that are the *expected* state during a known, scheduled outage.
+# Conditions that are the *expected* state while the known fault is open.
 OUTAGE_SUPPRESSED = ("jobs_paused", "soc_stale", "pass_missing")
+# The event code that defines the known fault: battery BMS comms failure. Matched
+# on the code, not on the code+text mute key, so a portal text rewrite can never
+# switch the suppression off (or a mute on).
+KNOWN_FAULT_CODES = ("W000",)
+# How long a last successful portal read may stand in for a failed one. Three
+# hourly runs: one blip is tolerated, a real portal outage surfaces within a
+# morning, and silence never rests on an unverifiable reading.
+FAULT_STATE_HOURS = 3.0
+# State keys that are bookkeeping rather than alert conditions: they must not be
+# swept as "recovered" when they disappear from the condition list.
+STATE_ONLY_KEYS = ("pass_missing", "known_fault")
 
 STALE_HOURS = 2.0
 # When each pass should already have written a row, as local time.
@@ -349,44 +367,113 @@ def soc_state(env, entity=SOC_ENTITY):
     return value, age, None
 
 
-def active_faults(path):
-    """Fault keys the watcher is currently suppressing (i.e. still active).
+def fault_state_from_events(active, now):
+    """The known-fault decision derived from the portal's active event list.
 
-    Delegates to luxpower_watch.load_mutes so there is exactly one parser for the
-    mute file. Re-implementing it here produced a context line containing a raw
-    Python dict, because the on-disk shape is a list of {key, muted_at} rows and
-    not a {key: bool} map.
+    Reads the shape luxpower_watch.active_events() actually produces: `code` is the
+    event code, `key` the code|text mute key. The fallback keeps a hand-built dict
+    (or an older producer) working instead of silently reporting "no fault".
     """
-    return [m["key"] for m in luxpower_watch.load_mutes(path)]
+    stamp = now.isoformat(timespec="seconds")
+    for e in active or []:
+        code = str(e.get("code") or "").strip()
+        if not code:
+            code = str(e.get("key") or "").split("|", 1)[0].strip()
+        if code in KNOWN_FAULT_CODES:
+            return {"open": True, "code": code,
+                    "message": str(e.get("message") or "").strip(),
+                    "start": str(e.get("start") or "").strip(),
+                    "observed_at": stamp}
+    return {"open": False, "code": "", "message": "", "start": "", "observed_at": stamp}
 
 
-def known_outage(path):
-    """The scheduled-outage window, if one is declared. None when absent/expired-only."""
+def read_fault_state(reader, now):
+    """(state, events, error). state and events are None when the portal was unreadable."""
     try:
-        with open(path) as f:
-            data = json.load(f)
-    except (OSError, ValueError):
-        return None
-    if not isinstance(data, dict) or not data.get("until"):
+        events = reader()
+    except Exception as exc:                      # noqa: BLE001 - reported, not raised
+        return None, None, f"cannot read portal events: {type(exc).__name__}: {exc}"
+    if events is None:
+        return None, None, "portal event read returned nothing"
+    return fault_state_from_events(events, now), list(events), None
+
+
+def cached_fault(state, now):
+    """The last successful observation, while it is still fresh enough to trust.
+
+    A transient portal failure mid-fault must not flap the suppression off and on:
+    the same frozen SoC would alert and then announce a bogus recovery. Past
+    FAULT_STATE_HOURS the cache is discarded and normal alerting resumes, because
+    silence must never rest on a reading nobody can verify.
+    """
+    raw = state.get("known_fault")
+    if not isinstance(raw, dict):
         return None
     try:
-        until = datetime.datetime.fromisoformat(str(data["until"])).date()
+        seen = datetime.datetime.fromisoformat(str(raw.get("observed_at") or ""))
     except ValueError:
         return None
-    return {"reason": data.get("reason", "scheduled outage"),
-            "until": until,
-            "suppresses": tuple(data.get("suppresses") or OUTAGE_SUPPRESSED)}
+    if (seen.tzinfo is None) != (now.tzinfo is None):
+        seen = seen.replace(tzinfo=now.tzinfo)
+    age = (now - seen).total_seconds() / 3600.0
+    if age < 0 or age > FAULT_STATE_HOURS:
+        return None
+    return raw
 
 
-def check(now=None, env=None, paths=None, soc_reader=None, data_dir=None, jobs_file=None):
-    """Return (alert_lines, conditions, state). Only the SoC read touches the network."""
+def fault_context(active):
+    """Clean-text context lines for the events the portal reports as active."""
+    out = []
+    for e in active or []:
+        message = str(e.get("message") or e.get("key") or "").strip()
+        start = str(e.get("start") or "").strip() or "unknown start"
+        out.append(f"active fault: {message} (since {start})")
+    return out
+
+
+def cleared_notice(previous):
+    """One line for the open -> closed transition, with the evidence for it."""
+    code = previous.get("code") or "known fault"
+    start = previous.get("start") or "unknown start"
+    return ("TRIAL HEARTBEAT: known fault cleared - "
+            f"{code} since {start} is no longer active on the portal, "
+            "normal alerting resumed")
+
+
+def check(now=None, env=None, paths=None, soc_reader=None, data_dir=None, jobs_file=None,
+          fault_reader=None):
+    """Return (alert_lines, conditions, state). The SoC and portal reads hit the network."""
     now = now or datetime.datetime.now()
     env = env if env is not None else load_ha_env()
     paths = paths or resolve_paths(data_dir, jobs_file)
     conditions = []
 
-    outage = known_outage(paths["outage"])
-    suppressed = set(outage["suppresses"]) if outage else set()
+    state = load_state(paths["state"])
+    previous = state.get("known_fault") if isinstance(state.get("known_fault"), dict) else None
+
+    # The known-fault window is derived from the portal, not from a dated marker:
+    # it opens and closes with the fault, so an outage that outlives any particular
+    # date needs no re-declaration. A failed read may reuse the last fresh
+    # observation for FAULT_STATE_HOURS; past that, suppression stops and the
+    # failure is reported rather than being allowed to keep the alerts quiet.
+    fresh, faults_live, fault_err = read_fault_state(
+        fault_reader or luxpower_watch.portal_active_events, now)
+    fault = fresh if fresh is not None else cached_fault(state, now)
+    if fresh is not None:
+        state["known_fault"] = fresh
+    outage_open = bool(fault and fault.get("open"))
+    suppressed = set(OUTAGE_SUPPRESSED) if outage_open else set()
+    if fault_err and fault is None:
+        conditions.append(("fault_state_unreadable", [
+            fault_err,
+            "suppression is not applied: a portal read that cannot be verified must not "
+            "silence the expected-state alerts",
+        ]))
+
+    lines = []
+    # The transition is only claimable from a fresh read - a failed one proves nothing.
+    if fresh is not None and previous and previous.get("open") and not outage_open:
+        lines.append(cleared_notice(previous))
 
     paused, job_err = paused_optimizer_jobs(paths["jobs"])
     if job_err:
@@ -396,16 +483,14 @@ def check(now=None, env=None, paths=None, soc_reader=None, data_dir=None, jobs_f
             "paused optimizer job(s): " + ", ".join(paused),
             "the trial is not accruing days while these are paused"]))
 
-    state = load_state(paths["state"])
     day = operating_day(now)
     rows, earlier = {}, {}
     passes_today, current = set(), []
     hist_err = None
-    # Anything the outage window is meant to explain leaves no alert history at
-    # all: the pass rows are still detected (a surprise must stay visible) but
-    # nothing about them is carried in state while the window is in force.
-    pass_suppressed = ("pass_missing" in suppressed
-                       and not (outage and now.date() > outage["until"]))
+    # Anything the known fault explains leaves no alert history at all: the pass
+    # rows are still detected (a surprise must stay visible) but nothing about them
+    # is carried in state while the fault is open.
+    pass_suppressed = "pass_missing" in suppressed
     if pass_suppressed:
         state.pop("pass_missing", None)
         for key in META_KEYS:
@@ -444,35 +529,25 @@ def check(now=None, env=None, paths=None, soc_reader=None, data_dir=None, jobs_f
             f"(currently {value:.0f}%, alert threshold {STALE_HOURS:.0f}h)",
             "a live battery moves; a frozen reading means the BMS link or the sync is dead"]))
 
-    # A scheduled outage that should have ended: the reason to expect silence is
-    # gone, so say so rather than continuing to suppress.
-    if outage and now.date() > outage["until"]:
-        conditions.append(("outage_expired", [
-            f"known outage window ended {outage['until']} ({outage['reason']}) - "
-            f"expected resumption has not been confirmed, so normal alerting resumes",
-        ]))
+    faults = fault_context(faults_live)
 
-    faults = active_faults(paths["mute"])
-    context = [f"active suppressed fault: {f}" for f in faults]
-
-    lines = []
     for key, msgs in conditions:
-        expected = key in suppressed and not (outage and now.date() > outage["until"])
+        expected = key in suppressed
         if expected:
-            state.pop(key, None)      # expected during the outage: keep no alert history
+            state.pop(key, None)      # expected while the fault is open: keep no alert history
             continue
         if state.get(key):
             continue                                   # already alerted
         state[key] = now.isoformat(timespec="seconds")
         lines.append(f"TRIAL HEARTBEAT [{key}]: " + msgs[0])
         lines.extend("  " + m for m in msgs[1:])
-        if context:
-            lines.extend("  [" + c + "]" for c in context)
-    active = {k for k, _ in conditions if k not in suppressed or (outage and now.date() > outage["until"])}
+        if faults:
+            lines.extend("  [" + c + "]" for c in faults)
+    active_keys = {k for k, _ in conditions if k not in suppressed}
     for key in list(state.keys()):
-        if key in META_KEYS or key == "pass_missing":
+        if key in META_KEYS or key in STATE_ONLY_KEYS:
             continue            # handled below: needs row evidence, not absence
-        if key not in active:
+        if key not in active_keys:
             lines.append(f"TRIAL HEARTBEAT: recovered - {key}")
             del state[key]
 
@@ -503,9 +578,16 @@ def check(now=None, env=None, paths=None, soc_reader=None, data_dir=None, jobs_f
     return lines, conditions, state
 
 
+def offline_fault_reader():
+    """Stand-in for the portal read when --offline is passed (tests, no network)."""
+    raise RuntimeError("offline mode: portal read skipped")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--no-state", action="store_true", help="report without reading/writing state")
+    ap.add_argument("--offline", action="store_true",
+                    help="skip the portal read; known-fault state is unavailable (testing)")
     ap.add_argument("--now", help="ISO timestamp to evaluate against (testing)")
     ap.add_argument("--data-dir", help=f"data root (default {CANONICAL_DATA_DIR})")
     ap.add_argument("--jobs-file", help=f"cron job store (default {CANONICAL_JOBS})")
@@ -518,7 +600,8 @@ def main(argv=None):
         paths["state"] = os.devnull
     else:
         before = load_state(paths["state"])
-    lines, _, state = check(now=now, paths=paths)
+    lines, _, state = check(now=now, paths=paths,
+                            fault_reader=offline_fault_reader if args.offline else None)
     # Save when the state changed, not only when something was printed: a run
     # that is silent because the alert was already delivered still has to
     # persist the dated miss evidence the next run will re-check.
