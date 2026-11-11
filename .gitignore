@@ -22,4 +22,7 @@ whatsapp-bridge/
 logs/luxpower.db
 logs/luxpower.db-wal
 logs/luxpower.db-shm
-
+# coverage/spike artefacts
+.coverage
+.coverage.*
+htmlcov/

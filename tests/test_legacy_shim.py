@@ -46,6 +46,12 @@ def test_legacy_suite(suite, tmp_path):
     path = os.path.join(ROOT, suite)
     assert os.path.exists(path), f"{suite} is listed in LEGACY_SUITES but does not exist"
     env = os.environ.copy()
+    # The autouse isolation fixture sets these for in-process tests; a subprocess
+    # suite must start from its own defaults, not from a sibling test's tmp_path.
+    for inherited in ("LUXPOWER_SYNC_STATE", "LUXPOWER_ALERT_MUTE", "LUXPOWER_DATA_DIR",
+                      "LUXPOWER_DB_CONFIG", "LUXPOWER_DB", "LUXPOWER_READ", "LUXPOWER_FLAT_WRITE",
+                      "LUXPOWER_DB_MIRROR"):
+        env.pop(inherited, None)
     if suite not in LIVE_STATE_SUITES:
         # The deployment switch file must not decide what a test asserts.
         env["LUXPOWER_DB_CONFIG"] = str(tmp_path / "switch.json")

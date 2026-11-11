@@ -120,10 +120,13 @@ state files relative to the repo root, so running them in `/opt/data/scripts` re
 live `.luxpower_*.json`. The shim skips in the deployment tree for that reason. The
 deployment tree's own gate is the P-64 close-out check and cron itself.
 
-Every suite still runs standalone (`/opt/hermes/.venv/bin/python3 tests/test_x.py`)
-until it is converted to pytest (TASK-39..TASK-44); `tests/test_legacy_shim.py`
-drives the unconverted ones as subprocesses, and `tests/conftest.py`'s
-`LEGACY_SUITES` is the single list that also keeps pytest from importing them.
+Converted so far (TASK-39): `test_ha_sync_guard`, `test_portal_credentials`,
+`test_ha_primitives` - these run as ordinary pytest cases. The rest still run
+standalone (`/opt/hermes/.venv/bin/python3 tests/test_x.py`) until they convert
+(TASK-40..TASK-44); `tests/test_legacy_shim.py` drives them as subprocesses, and
+`tests/conftest.py`'s `LEGACY_SUITES` is the single list that also keeps pytest from
+importing them. An autouse fixture redirects every state path a test could touch into
+`tmp_path`, so no run can write deployment state.
 
 The golden planner fixture must remain byte-identical for documentation-only or
 behaviour-preserving work. `tests/test_repo_boundary.py` checks that each tracked

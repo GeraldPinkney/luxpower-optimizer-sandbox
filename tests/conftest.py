@@ -14,6 +14,7 @@ Nothing here may read the live store: tests that need a database build one in a
 temp directory.
 """
 import os
+import sys
 
 import pytest
 
@@ -30,8 +31,6 @@ LEGACY_SUITES = [
     "tests/test_forecast_group_filter.py",
     "tests/test_forecast_live_shadow.py",
     "tests/test_forecast_plane_probe.py",
-    "tests/test_ha_primitives.py",
-    "tests/test_ha_sync_guard.py",
     "tests/test_history_csv_schema.py",
     "tests/test_kanban.py",
     "tests/test_luxpower_optimizer.py",
@@ -42,7 +41,6 @@ LEGACY_SUITES = [
     "tests/test_p64_catchup.py",
     "tests/test_phase2_forecast_store.py",
     "tests/test_planner_golden.py",
-    "tests/test_portal_credentials.py",
     "tests/test_repo_boundary.py",
     "tests/test_shadow_forecast.py",
     "tests/test_stage1_gate_parser.py",
@@ -50,6 +48,41 @@ LEGACY_SUITES = [
 ]
 
 collect_ignore = [os.path.basename(p) for p in LEGACY_SUITES]
+
+# Converted so far: pytest imports and runs these directly, so the shim must not also
+# drive them. Keep this list in step with LEGACY_SUITES.
+CONVERTED = {
+    "tests/test_ha_sync_guard.py",
+    "tests/test_portal_credentials.py",
+    "tests/test_ha_primitives.py",
+}
+assert not (CONVERTED & set(LEGACY_SUITES)), "a converted suite is still in LEGACY_SUITES"
+
+
+@pytest.fixture(autouse=True)
+def isolated_state_paths(tmp_path, monkeypatch):
+    """No test may write deployment state.
+
+    TASK-38 found a suite rewriting live `.luxpower_sync_state.json` because the state
+    files resolve from each module's `__file__`, not from the working directory: an
+    environment variable is enough for the heartbeat (it resolves at call time) but not
+    for the sync and watchdog, which read their constants at import. So set the env for
+    anything new, and patch the already-imported modules' constants.
+    """
+    state = tmp_path / ".luxpower_sync_state.json"
+    mute = tmp_path / ".luxpower_alert_mute.json"
+    monkeypatch.setenv("LUXPOWER_SYNC_STATE", str(state))
+    monkeypatch.setenv("LUXPOWER_ALERT_MUTE", str(mute))
+    monkeypatch.setenv("LUXPOWER_DATA_DIR", str(tmp_path / "logs"))
+    monkeypatch.setenv("LUXPOWER_DB_CONFIG", str(tmp_path / "switch.json"))
+    (tmp_path / "logs").mkdir(exist_ok=True)
+    for module_name, attribute, value in (("luxpower_ha_sync", "STATE_FILE", state),
+                                          ("luxpower_watch", "MUTE_FILE", mute)):
+        module = sys.modules.get(module_name)
+        if module is not None:
+            monkeypatch.setattr(module, attribute, str(value))
+            assert str(tmp_path) in getattr(module, attribute), \
+                f"{module_name}.{attribute} still points outside tmp_path"
 
 
 @pytest.fixture(scope="session")
