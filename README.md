@@ -107,11 +107,18 @@ carries a literal (TASK-36). A missing key fails the job with one line naming th
 rather than logging in with an empty password. The old literals remain in git history
 by owner decision - rotation, not deletion, is what would retire them.
 
-Run regression suites from the worktree under test:
+Run the suite from the worktree under test. pytest lives in its own venv on the
+same interpreter as cron (3.13.5) so the runtime packages are present without
+adding test tooling to the Hermes venv:
 
 ```sh
-for t in tests/test_*.py; do /opt/hermes/.venv/bin/python3 "$t" || exit 1; done
+/opt/data/venvs/luxpower-tests/bin/python -m pytest -q
 ```
+
+Every suite still runs standalone (`/opt/hermes/.venv/bin/python3 tests/test_x.py`)
+until it is converted to pytest (TASK-39..TASK-44); `tests/test_legacy_shim.py`
+drives the unconverted ones as subprocesses, and `tests/conftest.py`'s
+`LEGACY_SUITES` is the single list that also keeps pytest from importing them.
 
 The golden planner fixture must remain byte-identical for documentation-only or
 behaviour-preserving work. `tests/test_repo_boundary.py` checks that each tracked

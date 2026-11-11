@@ -328,5 +328,15 @@
     "role": "test",
     "owner": "optimizer",
     "reason": "TASK-36: env-file loader (0600, env wins, missing key names file and keys), no credential literal in any of the four call sites, tools no longer scrape the secret, sync exits 2 before a portal call, watchdog reports CHECK_FAILED"
+  },
+  "tests/conftest.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "TASK-38: pytest config plus LEGACY_SUITES, the single list driving both the shim and collect_ignore"
+  },
+  "tests/test_legacy_shim.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "TASK-38: runs each unconverted suite as a subprocess so one pytest command covers everything; asserts exit 0, no failed check and non-empty output"
   }
 }
