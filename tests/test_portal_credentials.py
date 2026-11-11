@@ -113,10 +113,11 @@ def main():
     with mock.patch.object(lpc, "load_portal_env", boom):
         import io as _io
         from contextlib import redirect_stderr
-        err = _io.StringIO()
-        with redirect_stderr(err):
-            rc = sync.run_cli(fetch=lambda: (_ for _ in ()).throw(AssertionError("must not fetch")))
-        check("a fake fetch does not need credentials", rc in (0, 1), rc)
+        # Stub the sync itself: this suite asserts the credential gate, and running
+        # the real path would record a rejection into live state (it did, once).
+        with mock.patch.object(sync, "sync_luxpower", return_value=(True, None, {})):
+            rc = sync.run_cli(fetch=lambda: {})
+        check("a fake fetch does not need credentials", rc == 0, rc)
         err2 = _io.StringIO()
         with redirect_stderr(err2):
             rc2 = sync.run_cli(fetch=None)

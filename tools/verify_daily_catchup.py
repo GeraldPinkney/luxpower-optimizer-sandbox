@@ -54,7 +54,11 @@ FRESH = {
 # These are rewritten in place by the live system, so after the switch their rows
 # legitimately move on from the frozen file. Everything else is append-only: a row
 # that changes is corruption.
-MUTABLE = {"sync_state", "heartbeat_alert_state", "virtual_battery_state"}
+# Post-switch the store is the only writer, so these tables legitimately diverge
+# from the frozen files: state moves every tick, and trial_log rows gained columns
+# (logged_at) that the frozen CSV never had. For these, a row that is missing is a
+# fault; a value that differs from the pre-switch file is not.
+KEYS_ONLY = {"sync_state", "heartbeat_alert_state", "virtual_battery_state", "trial_log"}
 FROZEN = [
     "logs/luxpower_optimizer_history.csv",
     "logs/luxpower_optimizer_trial.csv",
@@ -198,7 +202,7 @@ def check_parity(problems):
     for table, (src, missing, diffs, extra, samples) in result.items():
         if missing:
             problems.append(f"{table}: {missing} row(s) from the frozen file are missing")
-        elif diffs and table not in MUTABLE:
+        elif diffs and table not in KEYS_ONLY:
             problems.append(f"{table}: {diffs} differing row(s) (first: {samples[:1]})")
 
 

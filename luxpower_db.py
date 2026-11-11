@@ -54,9 +54,15 @@ def _truthy(value, default=False) -> bool:
 
 
 def config() -> dict:
-    """Local switch file; env vars override it. Absent file = stage 0 (all off)."""
+    """Local switch file; env vars override it. Absent file = stage 0 (all off).
+
+    LUXPOWER_DB_CONFIG redirects the file. Tests need it: without it a suite that
+    asserts the disabled-by-default behaviour reads the deployment tree's switch and
+    silently tests whatever stage production is in.
+    """
+    path = os.environ.get("LUXPOWER_DB_CONFIG") or CONFIG_PATH
     try:
-        with open(CONFIG_PATH) as fh:
+        with open(path) as fh:
             data = json.load(fh)
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):

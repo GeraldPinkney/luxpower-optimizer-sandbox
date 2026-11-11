@@ -115,6 +115,11 @@ adding test tooling to the Hermes venv:
 /opt/data/venvs/luxpower-tests/bin/python -m pytest -q
 ```
 
+Run it from a **worktree**, not the deployment checkout: the suites resolve their
+state files relative to the repo root, so running them in `/opt/data/scripts` rewrites
+live `.luxpower_*.json`. The shim skips in the deployment tree for that reason. The
+deployment tree's own gate is the P-64 close-out check and cron itself.
+
 Every suite still runs standalone (`/opt/hermes/.venv/bin/python3 tests/test_x.py`)
 until it is converted to pytest (TASK-39..TASK-44); `tests/test_legacy_shim.py`
 drives the unconverted ones as subprocesses, and `tests/conftest.py`'s
