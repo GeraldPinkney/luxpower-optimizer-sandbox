@@ -15,6 +15,7 @@ import tempfile
 SCRIPTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, SCRIPTS)
 import luxpower_common as lpc  # noqa: E402
+import luxpower_optimizer as opt  # noqa: E402
 import luxpower_db as ldb  # noqa: E402
 
 PASSED, FAILED = 0, 0
@@ -125,6 +126,17 @@ def main():
     check("unopenable database is skipped, not raised", lpc.db_mirror_history(RECORD) is False)
     os.environ.pop("LUXPOWER_DB_MIRROR", None)
     con.close()
+
+    # --- stage 4 contract: once the flat writes are off the DB is the only copy ---
+    os.environ["LUXPOWER_DB"] = os.path.join(tmp, "missing-dir", "luxpower.db")
+    os.environ["LUXPOWER_FLAT_WRITE"] = "0"
+    try:
+        opt.save_virtual_state({"last_update": "2026-11-11T12:00:00+00:00", "pass": "PASS_1_MORNING"})
+        check("a broken DB with flat writes off raises instead of losing the twin", False)
+    except Exception:
+        check("a broken DB with flat writes off raises instead of losing the twin", True)
+    os.environ.pop("LUXPOWER_FLAT_WRITE", None)
+    os.environ.pop("LUXPOWER_DB", None)
 
     print()
     if FAILED:

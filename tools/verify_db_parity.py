@@ -23,6 +23,12 @@ import luxpower_db as ldb  # noqa: E402
 
 
 def main(argv=None):
+    if not ldb.flat_write():
+        print("note: flat-file writes are disabled (P-64 stage 4), so the CSV/JSON\n"
+              "      files are a frozen export; rows written since the switch will\n"
+              "      show as db-only. Use this checker during dual-write only.",
+              file=sys.stderr)
+
     ap = argparse.ArgumentParser(description="compare the SQLite store with the flat files")
     ap.add_argument("--db-path", default=ldb.db_path())
     ap.add_argument("--live-dir", default="/opt/data/scripts")

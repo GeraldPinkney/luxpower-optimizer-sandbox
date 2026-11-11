@@ -245,6 +245,10 @@ def save_virtual_state(state):
         lpc.db_mirror_virtual_state(state)
     except Exception as e:
         print(f"Warning: Failed to save virtual state: {e}", file=sys.stderr)
+        if not lpc.db_flat_write():
+            # The twin has no second copy once the JSON write is off: a silent loss
+            # would make the next pass plan from an anchor that never happened.
+            raise
 
 def load_ha_env():
     return lpc.load_ha_env(HA_ENV_FILE)
