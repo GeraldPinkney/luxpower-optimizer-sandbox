@@ -201,6 +201,14 @@ def fetch_with_retry(fetch, attempts=None, deadline_s=None, sleep=time.sleep, mo
 
 
 def load_state(path=None):
+    if lpc.db_read_mode() == "sqlite" and path is None:
+        try:
+            state = lpc.db_sync_state()
+            if state:
+                return state
+        except Exception as exc:
+            print(f"Warning: SQLite sync state unreadable ({exc}); using the file",
+                  file=sys.stderr)
     path = path or STATE_FILE
     try:
         with open(path) as f:
@@ -211,6 +219,9 @@ def load_state(path=None):
 
 
 def save_state(state, path=None):
+    if not lpc.db_flat_write() and path is None:
+        lpc.db_mirror_sync_state(state)
+        return
     path = path or STATE_FILE
     directory = os.path.dirname(os.path.abspath(path))
     fd, tmp = tempfile.mkstemp(prefix=".luxpower_sync_state.", dir=directory)
@@ -218,6 +229,8 @@ def save_state(state, path=None):
         with os.fdopen(fd, "w") as f:
             json.dump(state, f, indent=1, sort_keys=True)
         os.replace(tmp, path)
+        # P-64 stage 1 dual-write (fail-soft, opt-in).
+        lpc.db_mirror_sync_state(state)
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(tmp)

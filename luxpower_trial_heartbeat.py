@@ -113,6 +113,14 @@ def operating_day(now):
 
 
 def load_state(path):
+    if lpc.db_read_mode() == "sqlite":
+        try:
+            state = lpc.db_heartbeat_state()
+            if state:
+                return state
+        except Exception as exc:
+            print(f"Warning: SQLite heartbeat state unreadable ({exc}); using the file",
+                  file=sys.stderr)
     try:
         with open(path) as f:
             return json.load(f)
@@ -121,10 +129,15 @@ def load_state(path):
 
 
 def save_state(path, state):
+    if not lpc.db_flat_write():
+        lpc.db_mirror_heartbeat(state)
+        return
     tmp = path + ".tmp"
     with open(tmp, "w") as f:
         json.dump(state, f, indent=1, sort_keys=True)
     os.replace(tmp, path)
+    # P-64 stage 1 dual-write (fail-soft, opt-in).
+    lpc.db_mirror_heartbeat(state)
 
 
 def read_passes(day, path):

@@ -17,3 +17,9 @@ whatsapp-bridge/
 .container_log_watchdog_state.json
 .luxpower_heartbeat_state.json
 .luxpower_sync_state.json
+# P-64: the SQLite store and its switch file are runtime state, not source
+.luxpower_db_config.json
+logs/luxpower.db
+logs/luxpower.db-wal
+logs/luxpower.db-shm
+

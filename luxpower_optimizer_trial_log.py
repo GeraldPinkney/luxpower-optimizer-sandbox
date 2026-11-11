@@ -24,7 +24,10 @@ import sys
 import urllib.parse
 import urllib.request
 
-sys.path.insert(0, "/opt/data/scripts")
+# Relative, not the live path: a hardcoded /opt/data/scripts made a worktree test
+# import the live tree's luxpower_common, so a library change could not be tested
+# from a feature branch.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import luxpower_common as lpc  # noqa: E402
 
 HA_ENV_FILE = "/opt/data/.homeassistant.env"
@@ -79,13 +82,33 @@ tariff_for = lpc.tariff_for
 default_operating_day = lpc.default_operating_day
 
 
+def _rows_from_store(csv_path):
+    """Rows for the trial file, from SQLite when that is the active read store."""
+    if lpc.db_read_mode() == "sqlite":
+        return lpc.db_trial_rows()
+    if not os.path.exists(csv_path):
+        return None
+    with open(csv_path, newline="") as f:
+        return list(csv.DictReader(f))
+
+
+def _history_rows():
+    if lpc.db_read_mode() == "sqlite":
+        return lpc.db_history_rows()
+    if not os.path.exists(OPT_HISTORY_CSV):
+        return None
+    with open(OPT_HISTORY_CSV, newline="") as f:
+        return list(csv.DictReader(f))
+
+
 def read_expectations(day):
     """Latest optimizer rows for the day: (pass1_row, pass2_row)."""
-    if not os.path.exists(OPT_HISTORY_CSV):
+    rows = _history_rows()
+    if rows is None:
         return None, None
     p1 = p2 = None
-    with open(OPT_HISTORY_CSV, newline="") as f:
-        for row in csv.DictReader(f):
+    if True:
+        for row in rows:
             try:
                 ts = datetime.datetime.fromisoformat(row["timestamp"])
             except (ValueError, TypeError, KeyError):
@@ -107,10 +130,7 @@ def stage1_gate(rows=None, days=GATE_DAYS, max_err=GATE_MAX_SOC_ERR_PTS):
     `days` (the 18-21 Oct window once those days exist).
     """
     if rows is None:
-        rows = []
-        if os.path.exists(TRIAL_CSV):
-            with open(TRIAL_CSV, newline="") as f:
-                rows = list(csv.DictReader(f))
+        rows = _rows_from_store(TRIAL_CSV) or []
     # Strict parser-version gate: legacy rows predate the fix and must not count
     # towards the exit gate.
     # P-39: a faulted day is quarantined. A frozen SoC still yields a number, and
@@ -156,10 +176,10 @@ def fnum(row, key, default=None):
 
 
 def already_logged(day):
-    if not os.path.exists(TRIAL_CSV):
+    rows = _rows_from_store(TRIAL_CSV)
+    if rows is None:
         return False
-    with open(TRIAL_CSV, newline="") as f:
-        return any(r.get("operating_day") == day.isoformat() for r in csv.DictReader(f))
+    return any(r.get("operating_day") == day.isoformat() for r in rows)
 
 
 class SchemaDriftError(RuntimeError):
@@ -181,6 +201,11 @@ def append_row(row):
     migrate the existing rows first - see tools/repair_trial_csv_schema.py,
     which did exactly this for the 22 -> 24 column change.
     """
+    if not lpc.db_flat_write():
+        # P-64 stage 4: SQLite is the only store. A failed write raises so the day
+        # is never silently dropped.
+        lpc.db_mirror_trial(row)
+        return
     os.makedirs(os.path.dirname(TRIAL_CSV), exist_ok=True)
     new = not os.path.exists(TRIAL_CSV) or os.path.getsize(TRIAL_CSV) == 0
     if not new:
@@ -198,6 +223,8 @@ def append_row(row):
         if new:
             w.writeheader()
         w.writerow(row)
+    # P-64 stage 1 dual-write (fail-soft, opt-in).
+    lpc.db_mirror_trial(row)
 
 
 def read_logged_row(day):
@@ -208,13 +235,10 @@ def read_logged_row(day):
     last match - and say so on stderr, because a silently ambiguous row is how
     a trial report ends up quoting stale numbers.
     """
-    if not os.path.exists(TRIAL_CSV):
+    rows = _rows_from_store(TRIAL_CSV)
+    if rows is None:
         return None
-    matches = []
-    with open(TRIAL_CSV, newline="") as f:
-        for r in csv.DictReader(f):
-            if r.get("operating_day") == day.isoformat():
-                matches.append(r)
+    matches = [r for r in rows if r.get("operating_day") == day.isoformat()]
     if len(matches) > 1:
         print(f"WARNING: {len(matches)} rows for operating day {day}; using the newest "
               f"(logged_at {matches[-1].get('logged_at')!r})", file=sys.stderr)

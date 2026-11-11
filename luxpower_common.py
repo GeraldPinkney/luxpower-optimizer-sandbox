@@ -17,6 +17,8 @@ import sys
 import urllib.parse
 import urllib.request
 
+import luxpower_db as _ldb
+
 HA_ENV_FILE = "/opt/data/.homeassistant.env"
 
 # Octopus Flux tariffs (p/kWh) from price-change-summary.pdf.
@@ -398,3 +400,80 @@ def guard_csv_header(path, fields, label="CSV"):
             "Refusing to append a misaligned row - migrate the file first "
             "(tools/repair_optimizer_history_schema.py for the history CSV)."
         )
+
+
+# --- SQLite mirror (P-64 stage 1) -------------------------------------------
+# Dual-write hooks. The flat files stay authoritative while these run: every
+# helper is fail-soft and a no-op unless LUXPOWER_DB_MIRROR=1, so a disabled or
+# broken database cannot fail a pass or lose a CSV row. The implementation and
+# the schema live in luxpower_db / docs/db/schema_v2.sql.
+
+def db_mirror_enabled():
+    return _ldb.enabled()
+
+
+def db_read_mode():
+    """'csv' or 'sqlite' - which store the readers treat as authoritative."""
+    return _ldb.read_mode()
+
+
+def db_flat_write():
+    """True while the CSV/JSON writes stay in place alongside the mirror."""
+    return _ldb.flat_write()
+
+
+def db_history_rows():
+    return _ldb.history_rows()
+
+
+def db_trial_rows():
+    return _ldb.trial_rows()
+
+
+def db_virtual_state():
+    return _ldb.virtual_state()
+
+
+def db_sync_state():
+    return _ldb.sync_state()
+
+
+def db_heartbeat_state():
+    return _ldb.heartbeat_state()
+
+
+def db_mutes():
+    return _ldb.mutes()
+
+
+def db_mirror_history(record):
+    """Mirror one history row; the run identity is (timestamp, execution_pass).
+
+    Raises only when flat-file writes are disabled: while they are on, the CSV
+    stays authoritative and a DB problem is a warning.
+    """
+    return _ldb.write("history", record)
+
+
+def db_mirror_virtual_state(state):
+    return _ldb.write("virtual_state", state)
+
+
+def db_mirror_trial(row):
+    return _ldb.write("trial", row)
+
+
+def db_mirror_sync_state(state):
+    return _ldb.write("sync_state", state)
+
+
+def db_mirror_heartbeat(state):
+    return _ldb.write("heartbeat", state)
+
+
+def db_mirror_mute(mute):
+    return _ldb.write("mute", mute)
+
+
+def db_mirror_audit(record, raw=None):
+    return _ldb.write("audit", record, raw=raw)

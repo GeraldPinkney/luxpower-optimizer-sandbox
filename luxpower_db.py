@@ -1,0 +1,731 @@
+#!/usr/bin/env python3
+"""SQLite mirror for the optimizer's flat-file state (P-64, stage 1).
+
+One implementation of the DB contract, shared by:
+
+  * `luxpower_common.db_mirror_*` — the hooks the writers call while the flat
+    files are still authoritative (dual-write);
+  * `tools/migrate_csv_to_sqlite.py` — the historical import;
+  * `tools/verify_db_parity.py` — the checker that proves both agree.
+
+Design rules:
+  * Mirroring is opt-in (`LUXPOWER_DB_MIRROR=1`) and FAIL-SOFT: the flat file is
+    the authority in this stage, so a DB error must never fail the run or lose the
+    CSV row. It warns once per process and carries on.
+  * Nothing is invented. `operating_day` comes from a real timestamp and the
+    02:00 Europe/London boundary; `bank_epoch` comes from the caller or the
+    `LUXPOWER_BANK_EPOCH` env, defaulting to the seeded 'unassigned' row.
+  * The mirror never creates the database. A missing or unmigrated DB is a
+    deployment state, not a licence to write a half-schema.
+"""
+from __future__ import annotations
+
+import csv
+import datetime as dt
+import json
+import os
+import sqlite3
+import sys
+from zoneinfo import ZoneInfo
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCHEMA_PATH = os.path.join(HERE, "docs", "db", "schema_v2.sql")
+SCHEMA_VERSION = 2
+DEFAULT_DB = os.path.join(HERE, "logs", "luxpower.db")
+TZ = ZoneInfo("Europe/London")
+DAY_START_HOUR = 2
+DAY_GLOB = "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]"
+
+_warned: set[str] = set()
+
+
+def db_path(path: str | None = None) -> str:
+    return path or os.environ.get("LUXPOWER_DB") or DEFAULT_DB
+
+
+CONFIG_PATH = os.path.join(HERE, ".luxpower_db_config.json")
+
+
+def _truthy(value, default=False) -> bool:
+    if value is None:
+        return default
+    return str(value).strip().lower() in ("1", "true", "yes", "on")
+
+
+def config() -> dict:
+    """Local switch file; env vars override it. Absent file = stage 0 (all off)."""
+    try:
+        with open(CONFIG_PATH) as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def enabled() -> bool:
+    """Mirror on/off: env beats the switch file."""
+    return _truthy(os.environ.get("LUXPOWER_DB_MIRROR"), _truthy(config().get("mirror"), False))
+
+
+def read_mode() -> str:
+    """'csv' (flat files authoritative) or 'sqlite'."""
+    mode = os.environ.get("LUXPOWER_READ") or config().get("read") or "csv"
+    mode = str(mode).strip().lower()
+    return mode if mode in ("csv", "sqlite") else "csv"
+
+
+def flat_write() -> bool:
+    """True while the CSV/JSON writes stay in place during the migration."""
+    return _truthy(os.environ.get("LUXPOWER_FLAT_WRITE"), _truthy(config().get("flat_write"), True))
+
+
+def warn_once(message: str) -> None:
+    if message not in _warned:
+        _warned.add(message)
+        print(f"WARNING: {message}", file=sys.stderr)
+
+
+def connect(path: str | None = None) -> sqlite3.Connection:
+    """Per-connection pragmas belong here: only journal_mode is stored in the file."""
+    con = sqlite3.connect(db_path(path), timeout=10)
+    con.execute("pragma busy_timeout = 5000")
+    con.execute("pragma foreign_keys = ON")
+    con.execute("pragma synchronous = NORMAL")
+    return con
+
+
+def schema_version(con: sqlite3.Connection) -> int:
+    return int(con.execute("pragma user_version").fetchone()[0])
+
+
+def ensure_schema(con: sqlite3.Connection) -> None:
+    """Apply docs/db/schema_v2.sql. Used by the ETL, never by the live mirror."""
+    con.executescript(open(SCHEMA_PATH, encoding="utf-8").read())
+
+
+def parse_ts(raw):
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        stamp = dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return stamp if stamp.tzinfo else stamp.replace(tzinfo=dt.timezone.utc)
+
+
+def operating_day(raw) -> str | None:
+    """The 02:00-02:00 Europe/London day, or None. Never a 1970 sentinel."""
+    stamp = parse_ts(raw)
+    if stamp is None:
+        return None
+    local = stamp.astimezone(TZ)
+    day = local.date() if local.hour >= DAY_START_HOUR else (local - dt.timedelta(days=1)).date()
+    return day.isoformat()
+
+
+def coerce_float(value):
+    s = "" if value is None else str(value).strip()
+    if not s:
+        return None
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def coerce_int(value):
+    f = coerce_float(value)
+    return None if f is None else int(f)
+
+
+def coerce_flag(value):
+    """CSV booleans are 'True'/'False' strings; anything else is unknown (NULL)."""
+    s = "" if value is None else str(value).strip().lower()
+    if s in ("true", "1", "t", "yes", "y"):
+        return 1
+    if s in ("false", "0", "f", "no", "n"):
+        return 0
+    return None
+
+
+def _text(value):
+    s = "" if value is None else str(value).strip()
+    return s or None
+
+
+def _epoch(record) -> str:
+    if isinstance(record, dict):
+        for key in ("bank_epoch", "BankEpoch"):
+            if record.get(key):
+                return str(record[key])
+    return os.environ.get("LUXPOWER_BANK_EPOCH") or "unassigned"
+
+
+def _upsert(con, table, cols, key, values):
+    updates = ", ".join(f"{c}=excluded.{c}" for c in cols if c not in key)
+    sql = (f"insert into {table} ({','.join(cols)}) values ({','.join('?' * len(cols))})"
+           + (f" on conflict({','.join(key)}) do update set {updates}" if updates else
+              f" on conflict({','.join(key)}) do nothing"))
+    con.execute(sql, values)
+
+
+def upsert_history(con, record, epoch=None):
+    """One row per run. Key (timestamp, execution_pass) keeps re-runs."""
+    ts = _text(record.get("timestamp"))
+    day = operating_day(ts)
+    if ts is None or day is None:
+        raise ValueError(f"history row without a usable timestamp: {ts!r}")
+    cols = ["timestamp", "execution_pass", "operating_day", "inverter_sn", "bank_epoch",
+            "physical_soc", "virtual_soc", "solar_forecast_today_kwh", "target_cutoff_soc",
+            "ac_charge_action", "exportable_surplus_kwh", "export_target_watts",
+            "arbitrage_viable", "estimated_savings_gbp", "status", "soc_drift_percent",
+            "calibration_event", "forecast_parser_version", "anchor_soc", "anchor_source",
+            "solar_calibration_factor", "calibration_days", "feasible", "code_version"]
+    _upsert(con, "optimizer_history", cols, ("timestamp", "execution_pass"), (
+        ts, _text(record.get("execution_pass")) or "UNKNOWN", day,
+        _text(record.get("inverter_sn")) or "2232005016",
+        epoch or _epoch(record),
+        coerce_float(record.get("physical_soc")), coerce_float(record.get("virtual_soc")),
+        coerce_float(record.get("solar_forecast_today_kwh")), coerce_float(record.get("target_cutoff_soc")),
+        _text(record.get("ac_charge_action")), coerce_float(record.get("exportable_surplus_kwh")),
+        coerce_int(record.get("export_target_watts")), coerce_flag(record.get("arbitrage_viable")),
+        coerce_float(record.get("estimated_savings_gbp")), _text(record.get("status")),
+        coerce_float(record.get("soc_drift_percent")), coerce_flag(record.get("calibration_event")),
+        _text(record.get("forecast_parser_version")), coerce_float(record.get("anchor_soc")),
+        _text(record.get("anchor_source")), coerce_float(record.get("solar_calibration_factor")),
+        coerce_int(record.get("calibration_days")), coerce_flag(record.get("feasible")),
+        _text(record.get("code_version"))))
+
+
+def upsert_virtual_state(con, state, epoch=None):
+    computed = _text(state.get("last_update")) or _text(state.get("computed_at"))
+    day = operating_day(computed)
+    if computed is None or day is None:
+        raise ValueError(f"virtual state without a usable last_update: {computed!r}")
+    execution_pass = _text(state.get("pass")) or "UNKNOWN"
+    run = con.execute("select run_id from optimizer_history where timestamp=? and execution_pass=?",
+                      (computed, execution_pass)).fetchone()
+    _upsert(con, "virtual_battery_state",
+            ["run_id", "operating_day", "execution_pass", "computed_at", "inverter_sn",
+             "bank_epoch", "target_cutoff_soc", "virtual_soc_1530", "virtual_soc_end_of_day",
+             "last_calibration_drift_pct", "last_calibration_event"],
+            ("computed_at", "execution_pass"),
+            (run[0] if run else None, day, execution_pass, computed,
+             _text(state.get("inverter_sn")) or "2232005016", epoch or _epoch(state),
+             coerce_float(state.get("target_cutoff_soc")),
+             coerce_float(state.get("virtual_soc_1530")),
+             coerce_float(state.get("virtual_soc_end_of_day")),
+             coerce_float(state.get("last_calibration_drift_percent")),
+             coerce_flag(state.get("last_calibration_event"))))
+
+
+def upsert_trial(con, row, epoch=None):
+    day = _text(row.get("operating_day"))
+    if day is None:
+        raise ValueError("trial row without an operating_day")
+    cols = ["operating_day", "logged_at", "inverter_sn", "bank_epoch", "expected_solar_kwh",
+            "actual_solar_kwh", "solar_err_pct", "expected_soc_1530", "actual_soc_1530",
+            "soc_err_pts", "expected_export_kwh", "actual_export_kwh_peak", "export_err_pct",
+            "actual_export_total_kwh", "export_outside_peak_kwh", "expected_savings_gbp",
+            "actual_cash_gbp", "cash_err_gbp", "peak_import_kwh", "min_soc_evening",
+            "floor_breach", "ac_charge_action_expected", "forecast_ok",
+            "forecast_parser_version", "stage1_gate", "notes", "data_quality", "soc_liveness"]
+    _upsert(con, "trial_log", cols, ("operating_day",), (
+        day, _text(row.get("logged_at")), _text(row.get("inverter_sn")) or "2232005016",
+        epoch or _epoch(row),
+        coerce_float(row.get("expected_solar_kwh")), coerce_float(row.get("actual_solar_kwh")),
+        coerce_float(row.get("solar_err_pct")), coerce_float(row.get("expected_soc_1530")),
+        coerce_float(row.get("actual_soc_1530")), coerce_float(row.get("soc_err_pts")),
+        coerce_float(row.get("expected_export_kwh")), coerce_float(row.get("actual_export_kwh_peak")),
+        coerce_float(row.get("export_err_pct")), coerce_float(row.get("actual_export_total_kwh")),
+        coerce_float(row.get("export_outside_peak_kwh")), coerce_float(row.get("expected_savings_gbp")),
+        coerce_float(row.get("actual_cash_gbp")), coerce_float(row.get("cash_err_gbp")),
+        coerce_float(row.get("peak_import_kwh")), coerce_float(row.get("min_soc_evening")),
+        coerce_flag(row.get("floor_breach")), _text(row.get("ac_charge_action_expected")),
+        coerce_flag(row.get("forecast_ok")), _text(row.get("forecast_parser_version")),
+        _text(row.get("stage1_gate")), _text(row.get("notes")), _text(row.get("data_quality")),
+        _text(row.get("soc_liveness"))))
+
+
+def upsert_sync_state(con, state, source="luxpower_portal"):
+    _upsert(con, "sync_state",
+            ["source", "updated_at", "consecutive_rejections", "last_good_at", "last_good_soc",
+             "last_rejected_at", "alert_sent", "last_attempts", "last_reason"],
+            ("source",),
+            (source, _text(state.get("updated_at")) or _text(state.get("last_good_at"))
+             or dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat(),
+             coerce_int(state.get("consecutive_rejections")), _text(state.get("last_good_at")),
+             coerce_float(state.get("last_good_soc")), _text(state.get("last_rejected_at")),
+             coerce_flag(state.get("alert_sent")), coerce_int(state.get("last_attempts")),
+             _text(state.get("last_reason"))))
+
+
+def upsert_heartbeat(con, state):
+    """The heartbeat state is a key/value map, not one fault: it also carries the
+    per-condition alert stamps and the pass-missing bookkeeping. Storing only
+    known_fault would re-alert on a condition that had already been reported."""
+    rows = 0
+    for key, value in (state or {}).items():
+        at = dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
+        if key == "known_fault" and isinstance(value, dict) and value.get("observed_at"):
+            at = value["observed_at"]
+        _upsert(con, "heartbeat_alert_state",
+                ["condition_key", "alerted_at", "resolved_at", "meta_json"],
+                ("condition_key",), (key, at, None, json.dumps(value, sort_keys=True)))
+        rows += 1
+    return rows
+
+
+def upsert_mute(con, mute):
+    """Accepts the file's [{"key":..,"muted_at":..}] list and a plain {key: ts} dict."""
+    rows = 0
+    if isinstance(mute, dict):
+        mute = [{"key": k, "muted_at": v} for k, v in mute.items()]
+    for entry in mute or []:
+        key = _text(entry.get("key"))
+        at = _text(entry.get("muted_at"))
+        if key is None:
+            continue
+        _upsert(con, "heartbeat_alert_state",
+                ["condition_key", "alerted_at", "resolved_at", "meta_json"],
+                ("condition_key",),
+                (key, at if isinstance(at, str) and parse_ts(at) else
+                 dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat(),
+                 None, json.dumps({"muted": True})))
+        rows += 1
+    return rows
+
+
+AUDIT_KNOWN = {"action", "at", "inverter_sn", "parameter", "value_written", "before", "after",
+               "read_back", "http", "response", "success_flag"}
+
+
+def insert_audit(con, rec, raw=None):
+    """Audit rows are never upserted or deduplicated by key: an append is a record."""
+    text = raw if raw is not None else json.dumps(rec)
+    exists = con.execute("select 1 from write_audit where raw_json = ?", (text,)).fetchone()
+    if exists:
+        return 0
+    con.execute(
+        "insert into write_audit (timestamp, inverter_sn, action, parameter, value_written,"
+        " value_before, value_after, read_back, http_status, response_json, success_flag,"
+        " raw_json, extra_json) values (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (_text(rec.get("at")) or dt.datetime.now(dt.timezone.utc).isoformat(),
+         _text(rec.get("inverter_sn")), _text(rec.get("action")) or "unknown",
+         _text(rec.get("parameter")),
+         None if rec.get("value_written") is None else str(rec["value_written"]),
+         None if rec.get("before") is None else str(rec["before"]),
+         None if rec.get("after") is None else json.dumps(rec["after"]),
+         None if rec.get("read_back") is None else str(rec["read_back"]),
+         coerce_int(rec.get("http")),
+         None if rec.get("response") is None else json.dumps(rec["response"]),
+         coerce_flag(rec.get("success_flag")), text,
+         json.dumps({k: v for k, v in rec.items() if k not in AUDIT_KNOWN})))
+    return 1
+
+
+_MIRRORS = {
+    "history": upsert_history,
+    "virtual_state": upsert_virtual_state,
+    "trial": upsert_trial,
+    "sync_state": upsert_sync_state,
+    "heartbeat": upsert_heartbeat,
+    "mute": upsert_mute,
+    "audit": insert_audit,
+}
+
+
+def mirror(kind, payload, raw=None, path=None) -> bool:
+    """Fail-soft mirror entry point. Returns True when the write landed."""
+    if not enabled():
+        return False
+    fn = _MIRRORS.get(kind)
+    if fn is None:
+        warn_once(f"db mirror: unknown kind {kind!r}")
+        return False
+    try:
+        con = connect(path)
+    except sqlite3.Error as exc:
+        warn_once(f"db mirror: cannot open {db_path(path)}: {exc}")
+        return False
+    try:
+        version = schema_version(con)
+        if version != SCHEMA_VERSION:
+            warn_once(f"db mirror: {db_path(path)} is schema v{version}, expected v{SCHEMA_VERSION}; "
+                      "mirroring skipped until it is migrated")
+            return False
+        if kind == "audit":
+            fn(con, payload, raw)
+        else:
+            fn(con, payload)
+        con.commit()
+        return True
+    except (sqlite3.Error, ValueError) as exc:
+        con.rollback()
+        warn_once(f"db mirror ({kind}): {exc}")
+        return False
+    finally:
+        con.close()
+
+
+# --- Source import + parity -------------------------------------------------
+# One implementation of "read the flat files into the DB", used by the historical
+# migration and by the parity checker. A checker that re-implements the mapping
+# only proves the checker agrees with itself.
+
+def _csv_rows(path):
+    with open(path, newline="", encoding="utf-8-sig") as fh:
+        return list(csv.DictReader(fh))
+
+
+def import_history(con, path, epoch, problems):
+    keys, read = [], 0
+    for row in _csv_rows(path):
+        read += 1
+        ts = _text(row.get("timestamp"))
+        if operating_day(ts) is None:
+            problems.append(f"history: unusable timestamp {ts!r}")
+            continue
+        upsert_history(con, row, epoch)
+        keys.append((ts, _text(row.get("execution_pass")) or "UNKNOWN"))
+    return read, keys
+
+
+def import_trial(con, path, epoch, problems):
+    keys, read = [], 0
+    for row in _csv_rows(path):
+        read += 1
+        day = _text(row.get("operating_day"))
+        if operating_day(day) is None:
+            problems.append(f"trial: unusable operating_day {day!r}")
+            continue
+        upsert_trial(con, row, epoch)
+        keys.append(day)
+    return read, keys
+
+
+def import_virtual_state(con, path, epoch, problems):
+    if not os.path.exists(path):
+        return 0, []
+    try:
+        state = json.load(open(path))
+    except (OSError, ValueError) as exc:
+        problems.append(f"virtual state: {exc}")
+        return 0, []
+    try:
+        upsert_virtual_state(con, state, epoch)
+    except ValueError as exc:
+        problems.append(str(exc))
+        return 0, []
+    return 1, [(_text(state.get("last_update")) or _text(state.get("computed_at")),
+                _text(state.get("pass")) or "UNKNOWN")]
+
+
+def import_audit(con, path, problems):
+    keys, read = [], 0
+    if not os.path.exists(path):
+        return 0, []
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            text = line.strip()
+            if not text:
+                continue
+            read += 1
+            try:
+                rec = json.loads(text)
+            except ValueError:
+                problems.append(f"audit: unparseable line {text[:60]!r}")
+                continue
+            if parse_ts(rec.get("at")) is None:
+                problems.append(f"audit: unusable at {rec.get('at')!r}")
+                continue
+            insert_audit(con, rec, raw=text)
+            keys.append(text)
+    return read, keys
+
+
+def import_sync_state(con, path, problems):
+    if not os.path.exists(path):
+        return 0, []
+    try:
+        state = json.load(open(path))
+    except (OSError, ValueError) as exc:
+        problems.append(f"sync state: {exc}")
+        return 0, []
+    upsert_sync_state(con, state)
+    return 1, ["luxpower_portal"]
+
+
+def import_heartbeat(con, state_path, mute_path, problems):
+    """The known-fault row and the muted keys live in one table, two files."""
+    read, keys = 0, []
+    if os.path.exists(state_path):
+        try:
+            payload = json.load(open(state_path))
+        except (OSError, ValueError) as exc:
+            problems.append(f"heartbeat state: {exc}")
+            payload = {}
+        if payload:
+            read += 1
+            upsert_heartbeat(con, payload)
+            # The state is a key/value map (known_fault, per-condition stamps,
+            # pass-missing bookkeeping), so the stored rows are keyed by its keys.
+            keys.extend(list(payload.keys()))
+    if os.path.exists(mute_path):
+        try:
+            payload = json.load(open(mute_path))
+        except (OSError, ValueError) as exc:
+            problems.append(f"alert mute: {exc}")
+            payload = {}
+        items = payload.get("muted") if isinstance(payload, dict) else payload
+        items = items or []
+        if items:
+            read += 1
+            upsert_mute(con, items)
+            keys.extend(_text(m.get("key")) for m in items if isinstance(m, dict) and m.get("key"))
+    return read, [k for k in keys if k]
+
+
+SOURCES = (
+    ("optimizer_history", "luxpower_optimizer_history.csv", import_history, "logs"),
+    ("trial_log", "luxpower_optimizer_trial.csv", import_trial, "logs"),
+    ("virtual_battery_state", ".virtual_battery_state.json", import_virtual_state, "live"),
+    ("write_audit", "luxpower_write_audit.log", import_audit, "logs"),
+    ("sync_state", ".luxpower_sync_state.json", import_sync_state, "live"),
+    ("heartbeat_alert_state", ".luxpower_heartbeat_state.json", import_heartbeat, "live"),
+)
+
+# Columns compared by the parity check, and the key that identifies a row.
+# Synthetic columns are excluded: sync_state.updated_at is stamped at write time.
+PARITY = {
+    "optimizer_history": (
+        ("timestamp", "execution_pass"),
+        ("timestamp", "execution_pass", "operating_day", "inverter_sn", "bank_epoch",
+         "physical_soc", "virtual_soc", "solar_forecast_today_kwh", "target_cutoff_soc",
+         "ac_charge_action", "exportable_surplus_kwh", "export_target_watts", "arbitrage_viable",
+         "estimated_savings_gbp", "status", "soc_drift_percent", "calibration_event",
+         "forecast_parser_version", "anchor_soc", "anchor_source", "solar_calibration_factor",
+         "calibration_days", "feasible", "code_version")),
+    "trial_log": (
+        ("operating_day",),
+        ("operating_day", "logged_at", "inverter_sn", "bank_epoch", "expected_solar_kwh",
+         "actual_solar_kwh", "solar_err_pct", "expected_soc_1530", "actual_soc_1530",
+         "soc_err_pts", "expected_export_kwh", "actual_export_kwh_peak", "export_err_pct",
+         "actual_export_total_kwh", "export_outside_peak_kwh", "expected_savings_gbp",
+         "actual_cash_gbp", "cash_err_gbp", "peak_import_kwh", "min_soc_evening",
+         "floor_breach", "ac_charge_action_expected", "forecast_ok",
+         "forecast_parser_version", "stage1_gate", "notes", "data_quality", "soc_liveness")),
+    "virtual_battery_state": (
+        ("computed_at", "execution_pass"),
+        ("operating_day", "execution_pass", "computed_at", "inverter_sn", "bank_epoch",
+         "target_cutoff_soc", "virtual_soc_1530", "virtual_soc_end_of_day",
+         "last_calibration_drift_pct", "last_calibration_event")),
+    "write_audit": (
+        ("raw_json",),
+        ("timestamp", "inverter_sn", "action", "parameter", "value_written", "value_before",
+         "value_after", "read_back", "http_status", "response_json", "success_flag", "raw_json")),
+    "sync_state": (
+        ("source",),
+        ("source", "consecutive_rejections", "last_good_at", "last_good_soc",
+         "last_rejected_at", "alert_sent", "last_attempts", "last_reason")),
+    "heartbeat_alert_state": (
+        ("condition_key",),
+        ("condition_key", "alerted_at", "resolved_at", "meta_json")),
+}
+
+
+def _canon(value):
+    if value is None:
+        return None
+    if isinstance(value, float):
+        return round(value, 6)
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    text = str(value).strip()
+    if text == "":
+        return None
+    try:
+        return round(float(text), 6)
+    except ValueError:
+        return text
+
+
+def _dump(con, table, cols, key):
+    rows = {}
+    for row in con.execute(f"select {','.join(cols)} from {table}"):
+        record = {c: _canon(v) for c, v in zip(cols, row)}
+        rows[tuple(record[k] for k in key)] = record
+    return rows
+
+
+def _call_source(con, table, fn, path, live_dir, epoch, problems):
+    """Dispatch on the source, not on argcount guessing."""
+    if fn is import_heartbeat:
+        return import_heartbeat(con, path, os.path.join(live_dir, ".luxpower_alert_mute.json"), problems)
+    if fn in (import_audit, import_sync_state):
+        return fn(con, path, problems)
+    return fn(con, path, epoch, problems)
+
+
+def import_all(con, live_dir, logs_dir, epoch="unassigned"):
+    """Read every phase-1 source into `con`.
+
+    Returns (report, problems) where report rows are
+    (table, source, read, stored, missing, status) and `missing` is the count of
+    source keys absent from the table after the import - the reconciliation the
+    migration refuses to lose silently.
+    """
+    dirs = {"logs": logs_dir, "live": live_dir}
+    report, problems = [], []
+    for table, name, fn, where in SOURCES:
+        path = os.path.join(dirs[where], name)
+        if not os.path.exists(path):
+            report.append((table, name, 0, 0, 0, "skipped"))
+            continue
+        read, keys = _call_source(con, table, fn, path, live_dir, epoch, problems)
+        key, _ = PARITY[table]
+        stored_rows = _dump(con, table, key, key)
+        def as_key(k):
+            return k if isinstance(k, tuple) else (k,)
+        missing = [k for k in set(keys) if as_key(k) not in stored_rows]
+        report.append((table, name, read, len(set(keys)), len(missing), "ok" if read else "skipped"))
+    return report, problems
+
+
+def parity(con, live_dir, logs_dir, epoch="unassigned"):
+    """Compare the real DB with a fresh in-memory import of the flat files.
+
+    Returns (result, problems) where result maps table ->
+    (source_rows, missing_in_db, field_diffs, db_only_rows, samples).
+    """
+    mem = sqlite3.connect(":memory:")
+    mem.execute("pragma foreign_keys = ON")
+    ensure_schema(mem)
+    _, problems = import_all(mem, live_dir, logs_dir, epoch)
+    result = {}
+    for table, (key, cols) in PARITY.items():
+        want = _dump(mem, table, cols, key)
+        have = _dump(con, table, cols, key)
+        missing = [k for k in want if k not in have]
+        diffs = [k for k in want if k in have and want[k] != have[k]]
+        extra = [k for k in have if k not in want]
+        samples = [(k, {c: (want[k][c], have[k].get(c)) for c in cols
+                        if want[k][c] != have[k].get(c)}) for k in diffs[:3]]
+        result[table] = (len(want), len(missing), len(diffs), len(extra), samples)
+    mem.close()
+    return result, problems
+
+
+# --- Read paths (stage 3) --------------------------------------------------
+# Each reader returns exactly what the flat file returned, so a consumer switch
+# is one line and an A/B test can compare like with like. The CSV views already
+# render booleans as 'True'/'False' and are ordered by the CSV's own columns.
+
+def _rows(con, sql):
+    cur = con.execute(sql)
+    cols = [d[0] for d in cur.description]
+    return [dict(zip(cols, row)) for row in cur]
+
+
+def _query(fn, path=None):
+    con = connect(path)
+    try:
+        if schema_version(con) != SCHEMA_VERSION:
+            raise RuntimeError(f"database {db_path(path)} is schema v{schema_version(con)}, "
+                               f"expected v{SCHEMA_VERSION}")
+        return fn(con)
+    finally:
+        con.close()
+
+
+def history_rows(path=None):
+    """History as the CSV would render it (v_optimizer_history_csv, 20 columns)."""
+    return _query(lambda con: _rows(con, "select * from v_optimizer_history_csv"), path)
+
+
+def trial_rows(path=None):
+    """Trial log as the CSV would render it (v_trial_csv, 26 columns)."""
+    return _query(lambda con: _rows(con, "select * from v_trial_csv"), path)
+
+
+def virtual_state(path=None):
+    """The .virtual_battery_state.json payload; absent keys stay absent, not None."""
+    def run(con):
+        row = con.execute(
+            "select computed_at, execution_pass, target_cutoff_soc, virtual_soc_1530,"
+            " virtual_soc_end_of_day, last_calibration_drift_pct, last_calibration_event"
+            " from v_virtual_state_latest").fetchone()
+        if row is None:
+            return {}
+        state = {"last_update": row[0], "pass": row[1]}
+        for key, value in (("target_cutoff_soc", row[2]), ("virtual_soc_1530", row[3]),
+                           ("virtual_soc_end_of_day", row[4]),
+                           ("last_calibration_drift_percent", row[5])):
+            if value is not None:
+                state[key] = value
+        if row[6] is not None:
+            state["last_calibration_event"] = bool(row[6])
+        return state
+    return _query(run, path)
+
+
+def sync_state(path=None, source="luxpower_portal"):
+    """The .luxpower_sync_state.json payload."""
+    def run(con):
+        row = con.execute(
+            "select consecutive_rejections, last_good_at, last_good_soc, last_rejected_at,"
+            " alert_sent, last_attempts, last_reason from sync_state where source = ?",
+            (source,)).fetchone()
+        if row is None:
+            return {}
+        return {"consecutive_rejections": row[0] or 0, "last_good_at": row[1],
+                "last_good_soc": row[2], "last_rejected_at": row[3],
+                "alert_sent": bool(row[4]), "last_attempts": row[5], "last_reason": row[6] or ""}
+    return _query(run, path)
+
+
+def heartbeat_state(path=None):
+    """The .luxpower_heartbeat_state.json payload, rebuilt from its key/value rows."""
+    def run(con):
+        state = {}
+        for row in _rows(con, "select condition_key, alerted_at, meta_json from heartbeat_alert_state"):
+            meta = json.loads(row["meta_json"] or "null")
+            if isinstance(meta, dict) and meta.get("muted"):
+                continue
+            if row["condition_key"] == "known_fault" and isinstance(meta, dict):
+                meta = dict(meta, observed_at=row["alerted_at"])
+            state[row["condition_key"]] = meta
+        return state
+    return _query(run, path)
+
+
+def mutes(path=None):
+    """The .luxpower_alert_mute.json list payload."""
+    def run(con):
+        rows = _rows(con, "select condition_key, alerted_at, meta_json from heartbeat_alert_state")
+        out = []
+        for row in rows:
+            meta = json.loads(row["meta_json"] or "{}")
+            if meta.get("muted"):
+                out.append({"key": row["condition_key"], "muted_at": row["alerted_at"]})
+        return out
+    return _query(run, path)
+
+
+# --- Write paths (stage 4) -------------------------------------------------
+
+def write(kind, payload, raw=None):
+    """Mirror a write, and raise when the DB is the only store left.
+
+    While flat_write() is true a DB failure is a warning (the CSV is still
+    authoritative). Once flat writes are switched off, a DB failure must fail the
+    pass loudly: losing a history row silently is the one outcome this migration
+    cannot accept.
+    """
+    ok = mirror(kind, payload, raw=raw)
+    if not flat_write() and not ok:
+        raise RuntimeError(f"sqlite write failed for {kind!r} and flat-file writes are disabled")
+    return ok

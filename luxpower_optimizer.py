@@ -217,7 +217,12 @@ def create_timestamped_backup():
 
 def load_virtual_state():
     """The digital twin's persisted state, or {} on a first run.
+
+    Reads SQLite once P-64's reader switch is on, so the JSON file can stop being
+    written without the next pass planning from a stale twin.
     """
+    if lpc.db_read_mode() == "sqlite":
+        return lpc.db_virtual_state()
     if os.path.exists(VIRTUAL_STATE_FILE):
         try:
             with open(VIRTUAL_STATE_FILE) as f:
@@ -233,7 +238,11 @@ def save_virtual_state(state):
     JSON for the next pass to choke on.
     """
     try:
-        lpc.atomic_write_json(VIRTUAL_STATE_FILE, state)
+        if lpc.db_flat_write():
+            lpc.atomic_write_json(VIRTUAL_STATE_FILE, state)
+        # Raises only once flat writes are off, so a stale twin cannot be read
+        # back by the next pass.
+        lpc.db_mirror_virtual_state(state)
     except Exception as e:
         print(f"Warning: Failed to save virtual state: {e}", file=sys.stderr)
 
@@ -449,8 +458,13 @@ def solar_calibration_factor(min_days=SOLAR_FACTOR_MIN_DAYS, max_days=SOLAR_FACT
     path = trial_csv or "/opt/data/scripts/logs/luxpower_optimizer_trial.csv"
     ratios = []
     try:
-        with open(path, newline="") as f:
-            for row in csv.DictReader(f):
+        if trial_csv is None and lpc.db_read_mode() == "sqlite":
+            rows = lpc.db_trial_rows()
+        else:
+            with open(path, newline="") as f:
+                rows = list(csv.DictReader(f))
+        if True:
+            for row in rows:
                 # Strict: only rows explicitly stamped with the current parser
                 # version count. Legacy rows have no column at all (None), and
                 # treating them as usable re-admits the stale-forecast data this
@@ -498,6 +512,9 @@ def log_execution_csv(record):
     as a readable column at all, and the Stage 1 gate - which counts only rows
     stamped with the current parser version - could never count a single day.
     """
+    if not lpc.db_flat_write():
+        lpc.db_mirror_history(record)
+        return
     os.makedirs(os.path.dirname(CSV_LOG_FILE), exist_ok=True)
     lpc.guard_csv_header(CSV_LOG_FILE, lpc.HISTORY_CSV_FIELDS, label="optimizer history")
     new = not os.path.exists(CSV_LOG_FILE) or os.path.getsize(CSV_LOG_FILE) == 0
@@ -506,6 +523,9 @@ def log_execution_csv(record):
         if new:
             writer.writeheader()
         writer.writerow(record)
+    # P-64 stage 1: dual-write. Fail-soft and off unless LUXPOWER_DB_MIRROR=1; the
+    # CSV above stays authoritative until the parity check has passed.
+    lpc.db_mirror_history(record)
 
 
 def fetch_physical_soc(ha_env):

@@ -278,5 +278,35 @@
     "role": "test",
     "owner": "optimizer",
     "reason": "P-58 empty-read guard, hold-last-value and once-per-episode alert contract"
+  },
+  "tools/migrate_csv_to_sqlite.py": {
+    "role": "cli_tool",
+    "owner": "optimizer",
+    "reason": "P-64 phase 1 ETL: imports optimizer history/trial/audit/state into logs/luxpower.db with row reconciliation; human-run, no cron"
+  },
+  "tests/test_migrate_csv_to_sqlite.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "P-64 schema + migration invariants: run identity, DST boundary, audit raw preservation, CSV round-trip"
+  },
+  "luxpower_db.py": {
+    "role": "library",
+    "owner": "optimizer",
+    "reason": "P-64 SQLite contract: schema apply, row upserts, source import and parity; imported by luxpower_common and the two tools"
+  },
+  "tools/verify_db_parity.py": {
+    "role": "cli_tool",
+    "owner": "optimizer",
+    "reason": "P-64 parity check between logs/luxpower.db and the flat files; human-run gate before any reader switch"
+  },
+  "tests/test_db_mirror.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "P-64 dual-write invariants: disabled no-op, idempotent runs, fail-soft on bad DB/schema"
+  },
+  "tests/test_db_read_switch.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "P-64 A/B: every reader (gate, calibration, twin, sync/heartbeat/mute state) returns identical results from CSV and SQLite"
   }
 }
