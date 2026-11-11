@@ -153,9 +153,12 @@ def main():
             rows = ldb.history_rows()
             gate = tl.stage1_gate()
             expectations = tl.read_expectations(datetime.date.fromisoformat(days[-1]))
+            passes, err = hb.read_passes(datetime.date.fromisoformat(days[-1]), tl.OPT_HISTORY_CSV)
         check("sqlite mode serves history with no CSV present", len(rows) > 0, len(rows))
         check("the gate still computes with no CSV present", isinstance(gate, tuple))
         check("read_expectations works with no CSV present", isinstance(expectations, tuple))
+        check("heartbeat read_passes serves from SQLite with no CSV present",
+              bool(passes) and err is None, f"{passes} err={err}")
         with mode("csv"):
             csv_gate = tl.stage1_gate()
         check("csv mode degrades to an empty gate, not an exception", isinstance(csv_gate, tuple))

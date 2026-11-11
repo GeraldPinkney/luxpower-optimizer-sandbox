@@ -140,24 +140,39 @@ def save_state(path, state):
     lpc.db_mirror_heartbeat(state)
 
 
+def _passes_from_rows(rows, day):
+    seen = set()
+    for row in rows:
+        ts = (row.get("timestamp") or "").strip()
+        if not ts:
+            continue
+        try:
+            when = datetime.datetime.fromisoformat(ts)
+        except ValueError:
+            continue
+        if when.date() == day:
+            seen.add((row.get("execution_pass") or "").strip())
+    return seen
+
+
 def read_passes(day, path):
-    """Set of execution_pass values logged for the operating day `day`."""
+    """Set of execution_pass values logged for the operating day `day`.
+
+    Reads the store the rest of the system is reading: once P-64's switch points at
+    SQLite, the frozen CSV would otherwise look like "Pass 1 never ran" every day.
+    """
+    if lpc.db_read_mode() == "sqlite":
+        try:
+            return _passes_from_rows(lpc.db_history_rows(), day), None
+        except Exception as exc:
+            return set(), f"history store unreadable: {type(exc).__name__}"
     seen = set()
     try:
         with open(path, newline="", encoding="utf-8-sig") as f:
             reader = csv.DictReader(f)
             if not {"timestamp", "execution_pass"}.issubset(reader.fieldnames or []):
                 return seen, "history CSV missing required columns"
-            for row in reader:
-                ts = (row.get("timestamp") or "").strip()
-                if not ts:
-                    continue
-                try:
-                    when = datetime.datetime.fromisoformat(ts)
-                except ValueError:
-                    continue
-                if when.date() == day:
-                    seen.add((row.get("execution_pass") or "").strip())
+            seen = _passes_from_rows(list(reader), day)
     except (OSError, UnicodeError, csv.Error) as exc:
         return set(), f"history CSV unreadable: {type(exc).__name__}"
     # A legacy-width row read under a migrated header still yields a timestamp,
