@@ -49,15 +49,25 @@ def main(argv=None):
     finally:
         con.close()
 
+    # Missing or differing rows are always failures: the DB has to hold what the
+    # flat file holds. Rows only in the DB mean one of two things, and the switch
+    # tells them apart: during dual-write it is drift, after the switch it is just
+    # what has been written since the flat files froze.
     bad = 0
+    db_only = 0
     print(f"{'table':26} {'source':>7} {'missing':>8} {'differs':>8} {'db-only':>8}")
     for table, (src, missing, diffs, extra, samples) in result.items():
-        bad += missing + diffs + extra
+        bad += missing + diffs
+        db_only += extra
         print(f"{table:26} {src:7d} {missing:8d} {diffs:8d} {extra:8d}")
         for row_key, fields in samples:
             print(f"   e.g. {row_key}: {fields}")
     for problem in problems:
         print(f"WARN {problem}")
+    if db_only and ldb.flat_write():
+        bad += db_only
+    elif db_only:
+        print(f"note: {db_only} row(s) exist only in the store - written after the flat files froze")
     print("PARITY OK" if bad == 0 else f"PARITY FAILED: {bad} discrepancy(ies)")
     return 0 if bad == 0 else 2
 
