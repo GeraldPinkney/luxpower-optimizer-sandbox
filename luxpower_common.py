@@ -58,6 +58,60 @@ def is_current_forecast_parser(value) -> bool:
     return text in (str(FORECAST_PARSER_VERSION), f"{FORECAST_PARSER_VERSION}.0")
 
 
+LUX_ENV_FILE = os.environ.get("LUXPOWER_ENV_FILE", "/opt/data/.luxpower.env")
+
+
+class CredentialError(RuntimeError):
+    """A required credential is missing. The message names keys, never values."""
+
+
+def _read_env_file(path):
+    values = {}
+    with open(path) as f:
+        for line in f:
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                values[k.strip()] = v.strip()
+    return values
+
+
+def load_portal_env(path=None, required=True):
+    """LuxPower portal credentials: real environment first, then the 0600 env file.
+
+    `load_ha_env` tolerates a missing file and returns empty strings, which is fine
+    for an optional integration but not for a login: an empty password produces a
+    portal rejection that looks like a credential fault. Here a missing key raises
+    with the file and the key names, so the caller can fail loudly once rather than
+    counting silent 401s. The file's mode is checked too - a group- or
+    world-readable credential file is a finding, not a warning to bury.
+    """
+    path = path or LUX_ENV_FILE
+    values = {"LUX_USER": "", "LUX_PASS": ""}
+    if os.path.exists(path):
+        try:
+            values.update(_read_env_file(path))
+        except OSError as exc:
+            if required:
+                raise CredentialError(f"cannot read {path}: {type(exc).__name__}") from None
+        try:
+            mode = os.stat(path).st_mode & 0o777
+            if mode & 0o077:
+                print(f"WARNING: {path} is mode {mode:o}; expected 600", file=sys.stderr)
+        except OSError:
+            pass
+    elif required:
+        raise CredentialError(f"credential file not found: {path} (expected LUX_USER and LUX_PASS)")
+    for key in ("LUX_USER", "LUX_PASS"):
+        env_value = os.environ.get(key)
+        if env_value:
+            values[key] = env_value
+    missing = [k for k, v in values.items() if not v]
+    if missing and required:
+        raise CredentialError(f"{path} is missing {', '.join(missing)}")
+    return values
+
+
 def load_ha_env(path=HA_ENV_FILE):
     """Read HA_URL / HA_TOKEN from the env file (never logged)."""
     env = {"HA_URL": "", "HA_TOKEN": ""}

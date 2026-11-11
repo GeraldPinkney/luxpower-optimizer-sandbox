@@ -31,13 +31,14 @@ import datetime
 import http.cookiejar
 import json
 import os
-import re
 import sys
 import urllib.error
 import urllib.parse
 import urllib.request
 
-LUX_WATCH = "/opt/data/scripts/luxpower_watch.py"
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import luxpower_common as lpc  # noqa: E402
+
 LOGS = "/opt/data/scripts/logs"
 AUDIT_LOG = f"{LOGS}/luxpower_write_audit.log"
 BEFORE_FILE = f"{LOGS}/luxpower_write_test_before.json"
@@ -56,16 +57,12 @@ WINDOW_MINUTES = 5
 
 
 def load_credentials():
-    src = open(LUX_WATCH).read()
-
-    def literal(name):
-        m = re.search(rf'os\.environ\.get\(["\']{name}["\'],\s*["\']([^"\']*)["\']\)', src)
-        if not m:
-            raise SystemExit(f"credential literal {name} not found in {LUX_WATCH}")
-        return m.group(1)
-
-    return (os.environ.get("LUX_USER") or literal("LUX_USER"),
-            os.environ.get("LUX_PASS") or literal("LUX_PASS"))
+    """Portal credentials from the 0600 env file (TASK-36), never from source."""
+    try:
+        env = lpc.load_portal_env()
+    except lpc.CredentialError as exc:
+        raise SystemExit(f"REFUSING: {exc}") from None
+    return env["LUX_USER"], env["LUX_PASS"]
 
 
 def login(base):

@@ -27,13 +27,14 @@ import datetime
 import http.cookiejar
 import json
 import os
-import re
 import sys
 import urllib.error
 import urllib.parse
 import urllib.request
 
-LUX_WATCH = "/opt/data/scripts/luxpower_watch.py"
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import luxpower_common as lpc  # noqa: E402
+
 AUDIT_LOG = "/opt/data/scripts/logs/luxpower_write_audit.log"
 WRITE_PARAM = "HOLD_AC_CHARGE_SOC_LIMIT"
 BASE_EU = "https://eu.luxpowertek.com"
@@ -41,23 +42,17 @@ BASE_CLUSTER = "https://server.luxpowertek.com"
 
 
 def load_inverter_credentials():
-    """Read the inverter account credentials from the app's own configuration.
+    """Portal credentials from the 0600 env file (TASK-36).
 
-    Used, never printed, never logged.
+    Used, never printed, never logged. This used to regex the literal out of
+    luxpower_watch.py's source, which meant the secret could not be removed from
+    the source without silently breaking the tool.
     """
-    src = open(LUX_WATCH).read()
-
-    def literal(name):
-        m = re.search(
-            rf'os\.environ\.get\(["\']{name}["\'],\s*["\']([^"\']*)["\']\)', src
-        )
-        if not m:
-            raise SystemExit(f"credential literal {name} not found in {LUX_WATCH}")
-        return m.group(1)
-
-    user = os.environ.get("LUX_USER") or literal("LUX_USER")
-    password = os.environ.get("LUX_PASS") or literal("LUX_PASS")
-    return user, password
+    try:
+        env = lpc.load_portal_env()
+    except lpc.CredentialError as exc:
+        raise SystemExit(f"REFUSING: {exc}") from None
+    return env["LUX_USER"], env["LUX_PASS"]
 
 
 def session(user, password, base):

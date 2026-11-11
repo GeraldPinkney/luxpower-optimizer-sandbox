@@ -39,8 +39,15 @@ EVENT_PAGE = "https://server.luxpowertek.com/WManage/web/analyze/event"
 
 LOGIN_URL = "https://eu.luxpowertek.com/WManage/web/login"
 EVENT_API = "https://server.luxpowertek.com/WManage/api/analyze/event/list"
-USERNAME = os.environ.get("LUX_USER", "Gerald Pinkey")
-PASSWORD = os.environ.get("LUX_PASS", "17BensonCloseNew")
+def portal_credentials():
+    """Portal login from /opt/data/.luxpower.env (mode 600), resolved at call time.
+
+    Imported lazily so this module keeps working as a standalone script with no
+    luxpower_common import of its own.
+    """
+    import luxpower_common as lpc
+    env = lpc.load_portal_env()
+    return env["LUX_USER"], env["LUX_PASS"]
 TIMEOUT = 30
 UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) HeadlessChrome/151.0 Safari/537.36")
@@ -163,7 +170,8 @@ def fetch_events_via_portal():
     """Log in and return the raw portal event list. Read-only; raises on failure."""
     jar = http.cookiejar.CookieJar()
     opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
-    with post(opener, LOGIN_URL, {"account": USERNAME, "password": PASSWORD}) as resp:
+    user, password = portal_credentials()
+    with post(opener, LOGIN_URL, {"account": user, "password": password}) as resp:
         resp.read()
     return fetch_events(opener)
 
@@ -181,6 +189,11 @@ def portal_active_events(fetch=None):
 
 
 def main():
+    try:
+        portal_credentials()
+    except Exception as exc:  # noqa: BLE001 - CredentialError or an unreadable file
+        print(f"CHECK_FAILED {exc}")
+        return 1
     try:
         active = portal_active_events()
     except Exception as exc:  # noqa: BLE001

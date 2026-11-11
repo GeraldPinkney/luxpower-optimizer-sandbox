@@ -323,5 +323,10 @@
     "role": "test",
     "owner": "optimizer",
     "reason": "P-64 close-out checker: passes on a healthy store and bites on stale rows, a rewritten flat file, a rewritten history row and a missing store"
+  },
+  "tests/test_portal_credentials.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "TASK-36: env-file loader (0600, env wins, missing key names file and keys), no credential literal in any of the four call sites, tools no longer scrape the secret, sync exits 2 before a portal call, watchdog reports CHECK_FAILED"
   }
 }

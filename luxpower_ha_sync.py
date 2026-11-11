@@ -41,8 +41,14 @@ LOGIN_URL = "https://eu.luxpowertek.com/WManage/web/login"
 RUNTIME_API = "https://server.luxpowertek.com/WManage/api/inverter/getInverterRuntime"
 INFO_API = "https://server.luxpowertek.com/WManage/api/inverter/getInverterInfo"
 
-USERNAME = os.environ.get("LUX_USER", "Gerald Pinkey")
-PASSWORD = os.environ.get("LUX_PASS", "17BensonCloseNew")
+def portal_credentials():
+    """Portal login, resolved at call time from /opt/data/.luxpower.env (mode 600).
+
+    Import must not need credentials: tools and tests import this module, and a
+    missing file should cost one clear cron line, not an import traceback.
+    """
+    env = lpc.load_portal_env()
+    return env["LUX_USER"], env["LUX_PASS"]
 INVERTER_SN = os.environ.get("LUX_SERIAL", "2232005016")
 
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"
@@ -290,7 +296,8 @@ def _fetch_runtime_http():
     opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
 
     # 1. Login to LuxPower Portal
-    login_body = urllib.parse.urlencode({"account": USERNAME, "password": PASSWORD}).encode()
+    user, password = portal_credentials()
+    login_body = urllib.parse.urlencode({"account": user, "password": password}).encode()
     login_req = urllib.request.Request(LOGIN_URL, data=login_body, method="POST",
                                        headers={"User-Agent": UA, "Content-Type": "application/x-www-form-urlencoded"})
     with opener.open(login_req, timeout=15) as resp:
@@ -396,6 +403,14 @@ def sync_luxpower(state_path=None, now=None, fetch=None):
 
 def run_cli(fetch=None):
     """CLI entry point: silent on success, one line per alert/recovery, 1 on hard failure."""
+    if fetch is None:
+        # Fail once, loudly, before any portal call: an empty password would be
+        # read as a rejection and counted toward the alert streak instead.
+        try:
+            portal_credentials()
+        except lpc.CredentialError as exc:
+            print(f"LuxPower HA sync: {exc}", file=sys.stderr)
+            return 2
     ok, event, state = sync_luxpower(fetch=fetch)
     if event:
         print(format_event(event, state))

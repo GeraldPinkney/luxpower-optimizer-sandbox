@@ -101,9 +101,11 @@ list of every homelab job.
 Cron executes the **working tree** at `/opt/data/scripts`, not an abstract commit.
 Keep it on `main`; make changes in a separate worktree, test, use a PR, then
 fast-forward the clean deployment checkout. Runtime logs are gitignored. Secrets
-must not be versioned; tracked `LUX_USER`/`LUX_PASS` fallbacks in two scripts are
-a known defect (TASK-14). Remove them in a separate tested change and rotate the
-credential; deleting the current lines alone does not remove prior git history.
+must not be versioned. The portal login lives in `/opt/data/.luxpower.env` (mode 600,
+`LUX_USER` and `LUX_PASS`), read through `luxpower_common.load_portal_env()`; no script
+carries a literal (TASK-36). A missing key fails the job with one line naming the file
+rather than logging in with an empty password. The old literals remain in git history
+by owner decision - rotation, not deletion, is what would retire them.
 
 Run regression suites from the worktree under test:
 
