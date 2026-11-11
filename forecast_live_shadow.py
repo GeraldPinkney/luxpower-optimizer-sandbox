@@ -377,7 +377,25 @@ def integrate_actual_hourly(samples, day):
     return ({k: round(v, 6) for k, v in hourly.items()}, covered, max_seen_gap)
 
 
+_TABLES = {
+    os.path.abspath(CAPTURE_CSV): "forecast_live_shadow_capture",
+    os.path.abspath(SCORE_CSV): "forecast_live_shadow_score",
+}
+
+
+def _table(path):
+    import luxpower_db as ldb
+    return _TABLES.get(os.path.abspath(path))
+
+
 def _read(path):
+    table = _table(path)
+    if table:
+        import luxpower_db as ldb
+        if ldb.read_mode() == 'sqlite':
+            rows = ldb.phase2_rows_safe(table)
+            if rows is not None:
+                return rows
     if not os.path.exists(path):
         return []
     with open(path, newline='') as source:
@@ -387,6 +405,12 @@ def _read(path):
 def _append(path, fields, row, dry_run=False):
     if dry_run:
         return
+    table = _table(path)
+    if table:
+        import luxpower_db as ldb
+        if not ldb.flat_write():
+            ldb.write(table, row)
+            return
     os.makedirs(os.path.dirname(path), exist_ok=True)
     lpc.guard_csv_header(path, fields, label=os.path.basename(path))
     fresh = not os.path.exists(path) or os.path.getsize(path) == 0
@@ -395,6 +419,9 @@ def _append(path, fields, row, dry_run=False):
         if fresh:
             writer.writeheader()
         writer.writerow(row)
+    if table:
+        import luxpower_db as ldb
+        ldb.write(table, row)
 
 
 def _code_version():

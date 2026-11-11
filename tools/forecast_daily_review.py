@@ -65,7 +65,25 @@ def om_historical_forecast(day, lat=LAT, lon=LON, fetch=None):
     return out
 
 
+_TABLES = {}
+
+
+def _table(path):
+    import luxpower_db as ldb
+    _TABLES.setdefault(os.path.abspath(ALT_SCORES_CSV), "forecast_alt_scores")
+    _TABLES.setdefault(os.path.abspath(os.path.join(LOGS, "luxpower_shadow_score.csv")),
+                       "luxpower_shadow_score")
+    return _TABLES.get(os.path.abspath(path))
+
+
 def _read(path, fields):
+    table = _table(path)
+    if table:
+        import luxpower_db as ldb
+        if ldb.read_mode() == "sqlite":
+            rows = ldb.phase2_rows_safe(table)
+            if rows is not None:
+                return rows
     if not os.path.exists(path):
         return []
     with open(path, newline="") as f:
@@ -110,6 +128,10 @@ def score_alt_day(day, ghi_by_hour, actual, history_k=None):
         "actual_kwh": round(actual, 3),
         "error_pct": round((forecast - actual) / actual * 100.0, 1),
     }
+    import luxpower_db as ldb
+    if not ldb.flat_write():
+        ldb.write("forecast_alt_scores", row)
+        return row
     lpc.guard_csv_header(ALT_SCORES_CSV, ALT_FIELDS, label="alternative forecast scores")
     is_new = not os.path.exists(ALT_SCORES_CSV) or os.path.getsize(ALT_SCORES_CSV) == 0
     with open(ALT_SCORES_CSV, "a", newline="") as f:
@@ -117,6 +139,7 @@ def score_alt_day(day, ghi_by_hour, actual, history_k=None):
         if is_new:
             w.writeheader()
         w.writerow(row)
+    ldb.write("forecast_alt_scores", row)
     return row
 
 

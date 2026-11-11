@@ -130,6 +130,22 @@ def main():
     a, b = both(opt.load_virtual_state)
     check("load_virtual_state identical", a == b, f"csv={a} sqlite={b}")
 
+    # 3b. phase 2: every forecast/shadow artifact reads the same either way
+    import forecast_live_shadow as fls
+    import luxpower_shadow_forecast as lsf
+    for table, spec in ldb.PHASE2.items():
+        with mode("csv"):
+            src = list(__import__("csv").DictReader(
+                open(os.path.join(LOGS, spec["file"]), newline="", encoding="utf-8-sig")))
+        with mode("sqlite"):
+            got = ldb.phase2_rows(table)
+        check(f"{table}: SQLite row count matches the CSV", len(src) == len(got),
+              f"{len(src)} vs {len(got)}")
+        sample = spec["key"][0]
+        a = sorted(r[sample] for r in src)
+        b = sorted(r[sample] for r in got)
+        check(f"{table}: same keys in both stores", a == b)
+
     # 4. state machines. Re-import first: the live cron keeps writing the flat
     #    files, so a DB seeded minutes ago is legitimately behind them.
     con = ldb.connect(db)

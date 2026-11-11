@@ -88,7 +88,25 @@ def code_version():
         return "unknown"
 
 
+_TABLES = {
+    os.path.abspath(CAPTURE_CSV): "luxpower_shadow_capture",
+    os.path.abspath(SCORE_CSV): "luxpower_shadow_score",
+}
+
+
+def _table(path):
+    import luxpower_db as ldb
+    return _TABLES.get(os.path.abspath(path))
+
+
 def read_csv(path):
+    table = _table(path)
+    if table:
+        import luxpower_db as ldb
+        if ldb.read_mode() == "sqlite":
+            rows = ldb.phase2_rows_safe(table)
+            if rows is not None:
+                return rows
     if not os.path.exists(path):
         return []
     with open(path, newline="") as f:
@@ -98,6 +116,12 @@ def read_csv(path):
 def append_row(path, fields, row, dry_run=False):
     if dry_run:
         return
+    table = _table(path)
+    if table:
+        import luxpower_db as ldb
+        if not ldb.flat_write():
+            ldb.write(table, row)
+            return
     os.makedirs(os.path.dirname(path), exist_ok=True)
     lpc.guard_csv_header(path, fields, label=os.path.basename(path))
     new = not os.path.exists(path) or os.path.getsize(path) == 0
@@ -106,6 +130,9 @@ def append_row(path, fields, row, dry_run=False):
         if new:
             w.writeheader()
         w.writerow(row)
+    if table:
+        import luxpower_db as ldb
+        ldb.write(table, row)
 
 
 # --------------------------------------------------------------------------

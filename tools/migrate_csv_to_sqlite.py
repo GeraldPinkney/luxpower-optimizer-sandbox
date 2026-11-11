@@ -38,7 +38,8 @@ SCRATCH = "/opt/data/cache/scratch/p64_dryrun.db"
 
 def _check_version(con):
     version = ldb.schema_version(con)
-    if version not in (0, ldb.SCHEMA_VERSION):
+    # v2 databases are upgraded in place by ensure_schema (additive only).
+    if version not in (0, 2, ldb.SCHEMA_VERSION):
         print(f"REFUSING: {ldb.db_path()} is schema v{version}, this tool writes v{ldb.SCHEMA_VERSION}.",
               file=sys.stderr)
         return False

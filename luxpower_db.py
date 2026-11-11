@@ -30,7 +30,8 @@ from zoneinfo import ZoneInfo
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCHEMA_PATH = os.path.join(HERE, "docs", "db", "schema_v2.sql")
-SCHEMA_VERSION = 2
+PHASE2_SCHEMA_PATH = os.path.join(HERE, "docs", "db", "schema_phase2.sql")
+SCHEMA_VERSION = 3
 DEFAULT_DB = os.path.join(HERE, "logs", "luxpower.db")
 TZ = ZoneInfo("Europe/London")
 DAY_START_HOUR = 2
@@ -99,8 +100,14 @@ def schema_version(con: sqlite3.Connection) -> int:
 
 
 def ensure_schema(con: sqlite3.Connection) -> None:
-    """Apply docs/db/schema_v2.sql. Used by the ETL, never by the live mirror."""
+    """Apply the schema files, base first. Used by the ETL, never by the live mirror.
+
+    Both scripts are idempotent (IF NOT EXISTS), so re-running also upgrades a v2
+    database to v3 without touching a row.
+    """
     con.executescript(open(SCHEMA_PATH, encoding="utf-8").read())
+    if os.path.exists(PHASE2_SCHEMA_PATH):
+        con.executescript(open(PHASE2_SCHEMA_PATH, encoding="utf-8").read())
 
 
 def parse_ts(raw):
@@ -327,7 +334,173 @@ def insert_audit(con, rec, raw=None):
     return 1
 
 
+# --- Phase 2: forecast and shadow artifacts ---------------------------------
+# Each entry mirrors one CSV one-for-one: the same columns, the same natural key.
+# Columns are read from the file header at import time, so a header change fails
+# loudly instead of writing into the wrong field; only the numeric column sets are
+# declared here, because they decide the storage type.
+PHASE2 = {
+    "forecast_planes_capture": {
+        "file": "forecast_planes_capture.csv",
+        "key": ("captured_at", "entry_id"),
+        "int": ("azimuth", "declination", "modules_power", "inverter_size", "hours"),
+        "real": ("damping_morning", "damping_evening", "forecast_kwh"),
+    },
+    "forecast_planes_scores": {
+        "file": "forecast_planes_scores.csv",
+        "key": ("scored_at", "entry_id"),
+        "int": ("hours_scored",),
+        "real": ("forecast_kwh", "actual_kwh", "error_pct", "bias_ratio",
+                 "morning_forecast_kwh", "morning_actual_kwh",
+                 "evening_forecast_kwh", "evening_actual_kwh", "mae_w"),
+    },
+    "forecast_alt_scores": {
+        "file": "forecast_alt_scores.csv",
+        "key": ("scored_at", "operating_day"),
+        "int": ("days_in_fit",),
+        "real": ("ghi_kwh_m2", "k_used", "forecast_kwh", "actual_kwh", "error_pct"),
+    },
+    "forecast_live_shadow_capture": {
+        "file": "forecast_live_shadow_capture.csv",
+        "key": ("captured_at", "operating_day"),
+        "int": ("forecast_parser_version", "v3_calibration_days", "fit_days"),
+        "real": ("forecast_group_scale", "forecast_group_cap_w", "v3_calibration_factor",
+                 "ghi_kwh_m2"),
+    },
+    "forecast_live_shadow_score": {
+        "file": "forecast_live_shadow_score.csv",
+        "key": ("scored_at", "operating_day"),
+        "int": ("forecast_parser_version", "actual_coverage_hours", "fit_days",
+                "v3_calibration_days"),
+        "real": ("actual_kwh", "max_sample_gap_seconds", "ghi_kwh_m2", "v3_calibration_factor",
+                 "forecast_solar_raw_kwh", "forecast_solar_raw_error_pct", "forecast_solar_kwh",
+                 "forecast_solar_error_pct", "forecast_solar_hourly_mae_w"),
+    },
+    "luxpower_shadow_capture": {
+        "file": "luxpower_shadow_capture.csv",
+        "key": ("captured_at", "operating_day"),
+        "int": ("forecast_parser_version", "forecast_hours"),
+        "real": ("solar_forecast_kwh",),
+    },
+    "luxpower_shadow_score": {
+        "file": "luxpower_shadow_score.csv",
+        "key": ("computed_at", "operating_day"),
+        "int": ("forecast_parser_version",),
+        "real": ("solar_forecast_kwh", "solar_actual_kwh", "solar_error_pct",
+                 "held_sample_seconds"),
+    },
+}
+
+
+def _phase2_value(value, column, spec):
+    if value is None:
+        return None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return value
+    text = str(value).strip()
+    if text == "":
+        return None
+    if column in spec["int"]:
+        try:
+            return int(float(text))
+        except ValueError:
+            return None
+    if column in spec["real"]:
+        try:
+            return float(text)
+        except ValueError:
+            return None
+    return value
+
+
+def upsert_phase2_row(con, table, record):
+    spec = PHASE2[table]
+    cols = list(record.keys())
+    key = [c for c in spec["key"] if c in cols]
+    if not key:
+        raise ValueError(f"{table}: record has no key column among {spec['key']}")
+    placeholders = ",".join("?" * len(cols))
+    update = ",".join(f"{c}=excluded.{c}" for c in cols if c not in key)
+    sql = f"insert into {table} ({','.join(cols)}) values ({placeholders}) on conflict({','.join(key)})"
+    if update:
+        sql += f" do update set {update}"
+    con.execute(sql, [_phase2_value(record[c], c, spec) for c in cols])
+    return 1
+
+
+def import_phase2(con, logs_dir, problems):
+    """Import every phase-2 CSV. Returns {table: (read, keys)}."""
+    out = {}
+    for table, spec in PHASE2.items():
+        path = os.path.join(logs_dir, spec["file"])
+        read, keys = 0, []
+        if not os.path.exists(path):
+            problems.append(f"{table}: source missing ({spec['file']})")
+            out[table] = (0, keys)
+            continue
+        with open(path, newline="", encoding="utf-8-sig") as fh:
+            reader = csv.DictReader(fh)
+            header = list(reader.fieldnames or [])
+            missing = [c for c in spec["key"] if c not in header]
+            if missing:
+                problems.append(f"{table}: source header lacks key column(s) {missing}")
+                out[table] = (0, keys)
+                continue
+            table_cols = {r[1] for r in con.execute(f"pragma table_info({table})")}
+            unknown = [c for c in header if c not in table_cols]
+            if unknown:
+                # A header the table does not know is schema drift: refuse the file
+                # rather than write half a row into a mapping that no longer holds.
+                problems.append(f"{table}: source header has column(s) the table does not: "
+                                f"{unknown}")
+                out[table] = (0, keys)
+                continue
+            for row in reader:
+                if not any((v or "").strip() for v in row.values()):
+                    continue
+                read += 1
+                keys.append(tuple((row.get(c) or "").strip() for c in spec["key"]))
+                upsert_phase2_row(con, table, row)
+        out[table] = (read, keys)
+    return out
+
+
+def phase2_rows(table, path=None):
+    """The CSV-shaped rows for one phase-2 artifact, from its view."""
+    if table not in PHASE2:
+        raise KeyError(table)
+
+    def run(con):
+        return _rows(con, f"select * from v_{table}_csv")
+    return _query(run, path)
+
+
+def phase2_rows_safe(table, path=None):
+    """phase2_rows with a CSV fallback: None means "read the file instead"."""
+    try:
+        if not phase2_available(table, path):
+            warn_once(f"db read: {table} not in the store yet (schema v{SCHEMA_VERSION} "
+                      "pending); using the CSV")
+            return None
+        return phase2_rows(table, path)
+    except Exception as exc:
+        warn_once(f"db read: {table} unreadable ({exc}); using the CSV")
+        return None
+
+
+def phase2_available(table, path=None):
+    """True when the store holds this artifact's table and view (i.e. v3 applied)."""
+    def run(con):
+        return con.execute("select 1 from sqlite_master where type='view' and name=?",
+                           (f"v_{table}_csv",)).fetchone() is not None
+    try:
+        return bool(_query(run, path))
+    except Exception:
+        return False
+
+
 _MIRRORS = {
+    **{_t: (lambda con, payload, _t=_t: upsert_phase2_row(con, _t, payload)) for _t in PHASE2},
     "history": upsert_history,
     "virtual_state": upsert_virtual_state,
     "trial": upsert_trial,
@@ -353,10 +526,17 @@ def mirror(kind, payload, raw=None, path=None) -> bool:
         return False
     try:
         version = schema_version(con)
-        if version != SCHEMA_VERSION:
+        if version < 2:
             warn_once(f"db mirror: {db_path(path)} is schema v{version}, expected v{SCHEMA_VERSION}; "
                       "mirroring skipped until it is migrated")
             return False
+        if version < SCHEMA_VERSION and kind in PHASE2:
+            # Additive upgrade window: the v2 database predates the phase-2 tables.
+            has = con.execute("select 1 from sqlite_master where type='table' and name=?",
+                              (kind,)).fetchone()
+            if not has:
+                warn_once(f"db mirror: {kind} needs schema v{SCHEMA_VERSION}; run the migration")
+                return False
         if kind == "audit":
             fn(con, payload, raw)
         else:
@@ -537,6 +717,10 @@ PARITY = {
 }
 
 
+for _table, _spec in PHASE2.items():
+    PARITY[_table] = (_spec["key"], None)
+
+
 def _canon(value):
     if value is None:
         return None
@@ -554,6 +738,8 @@ def _canon(value):
 
 
 def _dump(con, table, cols, key):
+    if cols is None:
+        cols = tuple(r[1] for r in con.execute(f"pragma table_info({table})"))
     rows = {}
     for row in con.execute(f"select {','.join(cols)} from {table}"):
         record = {c: _canon(v) for c, v in zip(cols, row)}
@@ -592,6 +778,14 @@ def import_all(con, live_dir, logs_dir, epoch="unassigned"):
             return k if isinstance(k, tuple) else (k,)
         missing = [k for k in set(keys) if as_key(k) not in stored_rows]
         report.append((table, name, read, len(set(keys)), len(missing), "ok" if read else "skipped"))
+
+    imported = import_phase2(con, logs_dir, problems)
+    for table, (read, keys) in imported.items():
+        key = PHASE2[table]["key"]
+        stored_rows = _dump(con, table, None, key)
+        missing = [k for k in set(keys) if k not in stored_rows]
+        report.append((table, PHASE2[table]["file"], read, len(set(keys)), len(missing),
+                       "ok" if read else "skipped"))
     return report, problems
 
 

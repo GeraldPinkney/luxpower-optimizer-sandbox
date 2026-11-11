@@ -308,5 +308,10 @@
     "role": "test",
     "owner": "optimizer",
     "reason": "P-64 A/B: every reader (gate, calibration, twin, sync/heartbeat/mute state) returns identical results from CSV and SQLite"
+  },
+  "tests/test_phase2_forecast_store.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "P-64 phase 2: forecast/shadow CSVs import cell-for-cell, keys are unique, header drift is refused, v2 DB upgrades in place"
   }
 }
