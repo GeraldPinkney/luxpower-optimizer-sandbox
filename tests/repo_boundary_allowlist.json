@@ -313,5 +313,15 @@
     "role": "test",
     "owner": "optimizer",
     "reason": "P-64 phase 2: forecast/shadow CSVs import cell-for-cell, keys are unique, header drift is refused, v2 DB upgrades in place"
+  },
+  "tools/verify_daily_catchup.py": {
+    "role": "cli_tool",
+    "owner": "optimizer",
+    "reason": "P-64 close-out: confirms the three daily jobs ran clean against logs/luxpower.db, the store still holds every frozen flat-file row, and no flat file was rewritten; one-shot cron 2026-11-12"
+  },
+  "tests/test_p64_catchup.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "P-64 close-out checker: passes on a healthy store and bites on stale rows, a rewritten flat file, a rewritten history row and a missing store"
   }
 }
