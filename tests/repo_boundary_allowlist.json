@@ -12,23 +12,54 @@
     "cron_job": "638b38e25a40",
     "reason": "compatibility shim only; backup status checks implementation and tests live in /opt/data/ops"
   },
+  "container_log_watchdog.py": {
+    "role": "shim_external",
+    "owner": "home-infra",
+    "cron_job": "a57e764fb3fa",
+    "reason": "compatibility shim only; Docker stdout/access-log watchdog implementation and tests live in /opt/data/ops"
+  },
   "container_update_check.py": {
     "role": "shim_external",
     "owner": "home-infra",
     "cron_job": "32bc5dfc4bce",
     "reason": "compatibility shim only; Docker registry update checks implementation and tests live in /opt/data/ops"
   },
-  "sync_nextcloud_log.py": {
-    "role": "shim_external",
-    "owner": "home-infra",
-    "cron_job": "7ae80a8095ae",
-    "reason": "cron requires a script under this directory; implementation lives in /opt/data/nextcloud-tools"
-  },
-  "luxpower_watch.py": {
+  "forecast_daily_review.sh": {
     "role": "cron_entry",
     "owner": "optimizer",
-    "cron_job": "6ae0822d5f69",
-    "reason": "hourly inverter active-event watcher"
+    "cron_job": "8ba21e13338e",
+    "reason": "daily forecast performance review + Open-Meteo alternative (P-41, Hermes cron 09:20)"
+  },
+  "forecast_plane_probe_daily.sh": {
+    "role": "cron_entry",
+    "owner": "optimizer",
+    "cron_job": "8d9a3e13be9b",
+    "reason": "daily per-plane Forecast.Solar scoring (P-43)"
+  },
+  "generate_solar_charts.py": {
+    "role": "cli_tool",
+    "owner": "optimizer",
+    "reason": "builds the LuxPower dashboard HTML for Nextcloud"
+  },
+  "github_device_auth_poll.py": {
+    "role": "cli_tool",
+    "owner": "dev-tooling",
+    "reason": "manual compatibility shim only; device-flow helper lives in /opt/data/ops"
+  },
+  "ha.py": {
+    "role": "library",
+    "owner": "optimizer",
+    "reason": "Home Assistant env loading and publishing primitives"
+  },
+  "luxpower_common.py": {
+    "role": "library",
+    "owner": "optimizer",
+    "reason": "shared HA/history/tariff primitives"
+  },
+  "luxpower_db.py": {
+    "role": "library",
+    "owner": "optimizer",
+    "reason": "P-64 SQLite contract: schema apply, row upserts, source import and parity; imported by luxpower_common and the two tools"
   },
   "luxpower_ha_sync.py": {
     "role": "cron_entry",
@@ -36,11 +67,15 @@
     "cron_job": "142cc16de963",
     "reason": "2-minute telemetry sync into Home Assistant"
   },
-  "luxpower_trial_heartbeat.py": {
-    "role": "cron_entry",
+  "luxpower_optimizer.py": {
+    "role": "library",
     "owner": "optimizer",
-    "cron_job": "f225ccf978c6",
-    "reason": "hourly trial watchdog"
+    "reason": "the planner; run by the pass shells and imported by every optimizer tool"
+  },
+  "luxpower_optimizer_trial_log.py": {
+    "role": "library",
+    "owner": "optimizer",
+    "reason": "trial harness; run by luxpower_trial_log.sh"
   },
   "luxpower_shadow_forecast.py": {
     "role": "cron_entry",
@@ -60,93 +95,69 @@
     "cron_job": "cad8602a8489",
     "reason": "Pass 2 evening planner run (paused during the battery fault)"
   },
+  "luxpower_trial_heartbeat.py": {
+    "role": "cron_entry",
+    "owner": "optimizer",
+    "cron_job": "f225ccf978c6",
+    "reason": "hourly trial watchdog"
+  },
   "luxpower_trial_log.sh": {
     "role": "cron_entry",
     "owner": "optimizer",
     "cron_job": "63a580a194b9",
     "reason": "Stage 0 trial logger (paused during the battery fault)"
   },
-  "forecast_daily_review.sh": {
+  "luxpower_watch.py": {
     "role": "cron_entry",
     "owner": "optimizer",
-    "cron_job": "8ba21e13338e",
-    "reason": "daily forecast performance review + Open-Meteo alternative (P-41, Hermes cron 09:20)"
+    "cron_job": "6ae0822d5f69",
+    "reason": "hourly inverter active-event watcher"
   },
-  "forecast_plane_probe_daily.sh": {
-    "role": "cron_entry",
-    "owner": "optimizer",
-    "cron_job": "8d9a3e13be9b",
-    "reason": "daily per-plane Forecast.Solar scoring (P-43)"
-  },
-  "luxpower_optimizer.py": {
-    "role": "library",
-    "owner": "optimizer",
-    "reason": "the planner; run by the pass shells and imported by every optimizer tool"
-  },
-  "luxpower_common.py": {
-    "role": "library",
-    "owner": "optimizer",
-    "reason": "shared HA/history/tariff primitives"
-  },
-  "luxpower_optimizer_trial_log.py": {
-    "role": "library",
-    "owner": "optimizer",
-    "reason": "trial harness; run by luxpower_trial_log.sh"
-  },
-  "ha.py": {
-    "role": "library",
-    "owner": "optimizer",
-    "reason": "Home Assistant env loading and publishing primitives"
-  },
-  "generate_solar_charts.py": {
-    "role": "cli_tool",
-    "owner": "optimizer",
-    "reason": "builds the LuxPower dashboard HTML for Nextcloud"
-  },
-  "github_device_auth_poll.py": {
-    "role": "cli_tool",
-    "owner": "dev-tooling",
-    "reason": "manual compatibility shim only; device-flow helper lives in /opt/data/ops"
-  },
-  "tools/forecast_plane_probe.py": {
-    "role": "cli_tool",
-    "owner": "optimizer",
-    "reason": "per-plane Forecast.Solar accuracy probe (P-43)"
-  },
-  "tools/probe_write_path.py": {
-    "role": "cli_tool",
-    "owner": "optimizer",
-    "reason": "read-only cloud write-path probe"
-  },
-  "tools/repair_optimizer_history_schema.py": {
-    "role": "cli_tool",
-    "owner": "optimizer",
-    "reason": "history CSV schema repair"
-  },
-  "tools/repair_trial_csv_schema.py": {
-    "role": "cli_tool",
-    "owner": "optimizer",
-    "reason": "trial CSV schema repair"
-  },
-  "tools/test_forced_discharge_write.py": {
-    "role": "cli_tool",
-    "owner": "optimizer",
-    "reason": "supervised forced-discharge register write test (TASK-30)"
-  },
-  "tools/test_write_propagation.py": {
-    "role": "cli_tool",
-    "owner": "optimizer",
-    "reason": "cloud write propagation test"
+  "sync_nextcloud_log.py": {
+    "role": "shim_external",
+    "owner": "home-infra",
+    "cron_job": "7ae80a8095ae",
+    "reason": "cron requires a script under this directory; implementation lives in /opt/data/nextcloud-tools"
   },
   "tests/backtest_twin_accuracy.py": {
     "role": "test",
     "owner": "optimizer",
     "reason": "offline backtest of the Stage 1 twin"
   },
+  "tests/conftest.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "TASK-38: pytest config plus LEGACY_SUITES, the single list driving both the shim and collect_ignore"
+  },
+  "tests/heartbeat_harness.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "TASK-40 scenario harness for the trial-heartbeat suites: one tmp tree per case (history/jobs writers, state helpers, offline main()), replacing the legacy suite's shared linear tree"
+  },
+  "tests/test_atomic_write_json.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "TASK-34 atomic artifact writes"
+  },
+  "tests/test_board_render.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "P-52 lossless board, full-document coverage and authority regression tests"
+  },
+  "tests/test_db_mirror.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "P-64 dual-write invariants: disabled no-op, idempotent runs, fail-soft on bad DB/schema"
+  },
   "tests/test_faulted_quarantine.py": {
     "role": "test",
     "owner": "optimizer",
     "reason": "P-39"
+  },
+  "tests/test_forecast_daily_review.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "P-41 daily forecast review"
   },
   "tests/test_forecast_group_filter.py": {
     "role": "test",
@@ -168,21 +179,6 @@
     "owner": "optimizer",
     "reason": "P-60 live Open-Meteo forecast shadow model and alignment tests"
   },
-  "tests/test_atomic_write_json.py": {
-    "role": "test",
-    "owner": "optimizer",
-    "reason": "TASK-34 atomic artifact writes"
-  },
-  "tools/forecast_daily_review.py": {
-    "role": "cli_tool",
-    "owner": "optimizer",
-    "reason": "daily forecast performance review + Open-Meteo alternative side-by-side (P-41)"
-  },
-  "tests/test_forecast_daily_review.py": {
-    "role": "test",
-    "owner": "optimizer",
-    "reason": "P-41 daily forecast review"
-  },
   "tests/test_forecast_plane_probe.py": {
     "role": "test",
     "owner": "optimizer",
@@ -193,10 +189,20 @@
     "owner": "optimizer",
     "reason": "HA primitives"
   },
+  "tests/test_ha_sync_guard.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "P-58 empty-read guard, hold-last-value and once-per-episode alert contract"
+  },
   "tests/test_history_csv_schema.py": {
     "role": "test",
     "owner": "optimizer",
     "reason": "schema contract"
+  },
+  "tests/test_kanban.py": {
+    "role": "test",
+    "owner": "gerald",
+    "reason": "tests for tools/kanban.py"
   },
   "tests/test_luxpower_optimizer.py": {
     "role": "test",
@@ -218,10 +224,35 @@
     "owner": "optimizer",
     "reason": "TASK-40: P-59 portal read, active definition and mute contract (stdout contract now with a tmp mute file and a stubbed login)"
   },
+  "tests/test_migrate_csv_to_sqlite.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "P-64 schema + migration invariants: run identity, DST boundary, audit raw preservation, CSV round-trip"
+  },
+  "tests/test_p64_catchup.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "P-64 close-out checker: passes on a healthy store and bites on stale rows, a rewritten flat file, a rewritten history row and a missing store"
+  },
+  "tests/test_phase2_forecast_store.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "P-64 phase 2: forecast/shadow CSVs import cell-for-cell, keys are unique, header drift is refused, v2 DB upgrades in place"
+  },
   "tests/test_planner_golden.py": {
     "role": "test",
     "owner": "optimizer",
     "reason": "golden output fixture"
+  },
+  "tests/test_portal_credentials.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "TASK-36: env-file loader (0600, env wins, missing key names file and keys), no credential literal in any of the four call sites, tools no longer scrape the secret, sync exits 2 before a portal call, watchdog reports CHECK_FAILED"
+  },
+  "tests/test_repair_trial_log.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "TASK-57: the repair tool's dry-run/apply/idempotence and the parity checker's mutable-state rule"
   },
   "tests/test_repo_boundary.py": {
     "role": "test",
@@ -233,33 +264,57 @@
     "owner": "optimizer",
     "reason": "shadow scorer"
   },
+  "tests/test_stage1_gate_parser.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "P-57 Stage 1 exit gate and planner share one forecast parser version stamp"
+  },
+  "tests/test_store_readers.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "store readers vs the frozen sample (replaced test_db_read_switch's A/B)"
+  },
   "tests/test_trial_heartbeat.py": {
     "role": "test",
     "owner": "optimizer",
     "reason": "TASK-40: heartbeat core - default data dir, alert lifecycle and once-only delivery, main() state persistence, --no-state read-only diagnostics"
   },
-  "container_log_watchdog.py": {
-    "role": "shim_external",
-    "owner": "home-infra",
-    "cron_job": "a57e764fb3fa",
-    "reason": "compatibility shim only; Docker stdout/access-log watchdog implementation and tests live in /opt/data/ops"
+  "tests/test_trial_heartbeat_fault.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "TASK-40: P-59 derived known-fault window - suppression of expected conditions, surprises still alert, cleared notice once, and the 3h unreadable-portal tolerance"
+  },
+  "tests/test_trial_heartbeat_passes.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "TASK-40: the operating-day pass_missing state machine (8a-8o) - 00:05 must not announce a recovery, the 02:00 rollover must not clear a miss, an aged-out row is reported unresolved, never recovered"
+  },
+  "tools/forecast_daily_review.py": {
+    "role": "cli_tool",
+    "owner": "optimizer",
+    "reason": "daily forecast performance review + Open-Meteo alternative side-by-side (P-41)"
+  },
+  "tools/forecast_plane_probe.py": {
+    "role": "cli_tool",
+    "owner": "optimizer",
+    "reason": "per-plane Forecast.Solar accuracy probe (P-43)"
   },
   "tools/kanban.py": {
     "role": "cli_tool",
     "owner": "gerald",
     "reason": "CSV-backed kanban board CLI (3640ff4): renders/validates/edits board/tasks.csv, no cron"
   },
-  "tests/test_kanban.py": {
-    "role": "test",
-    "owner": "gerald",
-    "reason": "tests for tools/kanban.py"
+  "tools/migrate_csv_to_sqlite.py": {
+    "role": "cli_tool",
+    "owner": "optimizer",
+    "reason": "P-64 phase 1 ETL: imports optimizer history/trial/audit/state into logs/luxpower.db with row reconciliation; human-run, no cron"
+  },
+  "tools/probe_write_path.py": {
+    "role": "cli_tool",
+    "owner": "optimizer",
+    "reason": "read-only cloud write-path probe"
   },
   "tools/render_board.py": {
-    "role": "ops",
-    "owner": "optimizer",
-    "reason": "P-52 CSV-backed board rendering/compatibility tooling; no inverter access"
-  },
-  "tools/render_board_v2.py": {
     "role": "ops",
     "owner": "optimizer",
     "reason": "P-52 CSV-backed board rendering/compatibility tooling; no inverter access"
@@ -269,99 +324,49 @@
     "owner": "optimizer",
     "reason": "P-52 CSV-backed board rendering/compatibility tooling; no inverter access"
   },
-  "tools/splice_v2.py": {
+  "tools/render_board_v2.py": {
     "role": "ops",
     "owner": "optimizer",
     "reason": "P-52 CSV-backed board rendering/compatibility tooling; no inverter access"
   },
-  "tests/test_board_render.py": {
-    "role": "test",
-    "owner": "optimizer",
-    "reason": "P-52 lossless board, full-document coverage and authority regression tests"
-  },
-  "tests/test_stage1_gate_parser.py": {
-    "role": "test",
-    "owner": "optimizer",
-    "reason": "P-57 Stage 1 exit gate and planner share one forecast parser version stamp"
-  },
-  "tests/test_ha_sync_guard.py": {
-    "role": "test",
-    "owner": "optimizer",
-    "reason": "P-58 empty-read guard, hold-last-value and once-per-episode alert contract"
-  },
-  "tools/migrate_csv_to_sqlite.py": {
+  "tools/repair_optimizer_history_schema.py": {
     "role": "cli_tool",
     "owner": "optimizer",
-    "reason": "P-64 phase 1 ETL: imports optimizer history/trial/audit/state into logs/luxpower.db with row reconciliation; human-run, no cron"
+    "reason": "history CSV schema repair"
   },
-  "tests/test_migrate_csv_to_sqlite.py": {
-    "role": "test",
-    "owner": "optimizer",
-    "reason": "P-64 schema + migration invariants: run identity, DST boundary, audit raw preservation, CSV round-trip"
-  },
-  "luxpower_db.py": {
-    "role": "library",
-    "owner": "optimizer",
-    "reason": "P-64 SQLite contract: schema apply, row upserts, source import and parity; imported by luxpower_common and the two tools"
-  },
-  "tools/verify_db_parity.py": {
+  "tools/repair_trial_csv_schema.py": {
     "role": "cli_tool",
     "owner": "optimizer",
-    "reason": "P-64 parity check between logs/luxpower.db and the flat files; human-run gate before any reader switch"
-  },
-  "tests/test_db_mirror.py": {
-    "role": "test",
-    "owner": "optimizer",
-    "reason": "P-64 dual-write invariants: disabled no-op, idempotent runs, fail-soft on bad DB/schema"
-  },
-  "tests/test_phase2_forecast_store.py": {
-    "role": "test",
-    "owner": "optimizer",
-    "reason": "P-64 phase 2: forecast/shadow CSVs import cell-for-cell, keys are unique, header drift is refused, v2 DB upgrades in place"
-  },
-  "tools/verify_daily_catchup.py": {
-    "role": "cli_tool",
-    "owner": "optimizer",
-    "reason": "P-64 close-out: confirms the three daily jobs ran clean against logs/luxpower.db, the store still holds every frozen flat-file row, and no flat file was rewritten; one-shot cron 2026-11-12"
-  },
-  "tests/test_p64_catchup.py": {
-    "role": "test",
-    "owner": "optimizer",
-    "reason": "P-64 close-out checker: passes on a healthy store and bites on stale rows, a rewritten flat file, a rewritten history row and a missing store"
-  },
-  "tests/test_portal_credentials.py": {
-    "role": "test",
-    "owner": "optimizer",
-    "reason": "TASK-36: env-file loader (0600, env wins, missing key names file and keys), no credential literal in any of the four call sites, tools no longer scrape the secret, sync exits 2 before a portal call, watchdog reports CHECK_FAILED"
-  },
-  "tests/conftest.py": {
-    "role": "test",
-    "owner": "optimizer",
-    "reason": "TASK-38: pytest config plus LEGACY_SUITES, the single list driving both the shim and collect_ignore"
-  },
-  "tests/heartbeat_harness.py": {
-    "role": "test",
-    "owner": "optimizer",
-    "reason": "TASK-40 scenario harness for the trial-heartbeat suites: one tmp tree per case (history/jobs writers, state helpers, offline main()), replacing the legacy suite's shared linear tree"
-  },
-  "tests/test_trial_heartbeat_passes.py": {
-    "role": "test",
-    "owner": "optimizer",
-    "reason": "TASK-40: the operating-day pass_missing state machine (8a-8o) - 00:05 must not announce a recovery, the 02:00 rollover must not clear a miss, an aged-out row is reported unresolved, never recovered"
-  },
-  "tests/test_trial_heartbeat_fault.py": {
-    "role": "test",
-    "owner": "optimizer",
-    "reason": "TASK-40: P-59 derived known-fault window - suppression of expected conditions, surprises still alert, cleared notice once, and the 3h unreadable-portal tolerance"
+    "reason": "trial CSV schema repair"
   },
   "tools/repair_trial_log_from_csv.py": {
     "role": "cli_tool",
     "owner": "optimizer",
     "reason": "TASK-57: re-import trial_log from the trial CSV and drop rows the CSV does not have; dry-run by default"
   },
-  "tests/test_repair_trial_log.py": {
-    "role": "test",
+  "tools/splice_v2.py": {
+    "role": "ops",
     "owner": "optimizer",
-    "reason": "TASK-57: the repair tool's dry-run/apply/idempotence and the parity checker's mutable-state rule"
+    "reason": "P-52 CSV-backed board rendering/compatibility tooling; no inverter access"
+  },
+  "tools/test_forced_discharge_write.py": {
+    "role": "cli_tool",
+    "owner": "optimizer",
+    "reason": "supervised forced-discharge register write test (TASK-30)"
+  },
+  "tools/test_write_propagation.py": {
+    "role": "cli_tool",
+    "owner": "optimizer",
+    "reason": "cloud write propagation test"
+  },
+  "tools/verify_daily_catchup.py": {
+    "role": "cli_tool",
+    "owner": "optimizer",
+    "reason": "P-64 close-out: confirms the three daily jobs ran clean against logs/luxpower.db, the store still holds every frozen flat-file row, and no flat file was rewritten; one-shot cron 2026-11-12"
+  },
+  "tools/verify_db_parity.py": {
+    "role": "cli_tool",
+    "owner": "optimizer",
+    "reason": "P-64 parity check between logs/luxpower.db and the flat files; human-run gate before any reader switch"
   }
 }
