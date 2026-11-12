@@ -80,8 +80,10 @@ All are stdlib-only with no imports from this repo, which is why the move needed
 
 - **Libraries:** `luxpower_optimizer.py` (planner), `luxpower_common.py` (HA/history/tariff
   primitives), `luxpower_optimizer_trial_log.py` (trial harness), `ha.py` (HA env/publish).
-- **CLI tools:** `generate_solar_charts.py` (dashboard), `tools/*` (write-path probes, CSV repairs,
-  the P-43 plane probe). Non-solar CLI implementations are listed under Extracted above.
+- **CLI tools:** `generate_solar_charts.py` (dashboard), `tools/*` (write-path probes, the P-43
+  plane probe, the catch-up gate). The one-off CSV/SQLite migration and repair tools were
+  retired in TASK-60 (`docs/archive/retired-tools.md`). Non-solar CLI implementations are
+  listed under Extracted above.
 - **Tests:** `tests/*`, including the golden planner fixture.
 
 ## Resolved: `whatsapp-bridge/`

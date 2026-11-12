@@ -3,10 +3,11 @@
 
 One implementation of the store contract, shared by:
 
-  * `luxpower_common.db_mirror_*` — the hooks every writer calls;
-  * `tools/migrate_csv_to_sqlite.py` — the historical import;
-  * `tools/verify_db_parity.py` — the checker that compares the store with the
-    frozen flat-file archive.
+  * `luxpower_common.db_mirror_*` — the hooks every writer calls.
+
+The one-off import and parity tools that performed and checked the migration
+(`tools/migrate_csv_to_sqlite.py`, `tools/verify_db_parity.py`) were retired once it
+was done; see `docs/archive/retired-tools.md`.
 
 Design rules:
   * The store is the only store (TASK-54/55). There is no mirror switch and no

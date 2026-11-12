@@ -214,11 +214,6 @@
     "owner": "optimizer",
     "reason": "TASK-40: P-59 portal read, active definition and mute contract (stdout contract now with a tmp mute file and a stubbed login)"
   },
-  "tests/test_migrate_csv_to_sqlite.py": {
-    "role": "test",
-    "owner": "optimizer",
-    "reason": "P-64 schema + migration invariants: run identity, DST boundary, audit raw preservation, CSV round-trip"
-  },
   "tests/test_p64_catchup.py": {
     "role": "test",
     "owner": "optimizer",
@@ -238,11 +233,6 @@
     "role": "test",
     "owner": "optimizer",
     "reason": "TASK-36: env-file loader (0600, env wins, missing key names file and keys), no credential literal in any of the four call sites, tools no longer scrape the secret, sync exits 2 before a portal call, watchdog reports CHECK_FAILED"
-  },
-  "tests/test_repair_trial_log.py": {
-    "role": "test",
-    "owner": "optimizer",
-    "reason": "TASK-57: the repair tool's dry-run/apply/idempotence and the parity checker's mutable-state rule"
   },
   "tests/test_repo_boundary.py": {
     "role": "test",
@@ -289,30 +279,10 @@
     "owner": "optimizer",
     "reason": "per-plane Forecast.Solar accuracy probe (P-43)"
   },
-  "tools/migrate_csv_to_sqlite.py": {
-    "role": "cli_tool",
-    "owner": "optimizer",
-    "reason": "P-64 phase 1 ETL: imports optimizer history/trial/audit/state into logs/luxpower.db with row reconciliation; human-run, no cron"
-  },
   "tools/probe_write_path.py": {
     "role": "cli_tool",
     "owner": "optimizer",
     "reason": "read-only cloud write-path probe"
-  },
-  "tools/repair_optimizer_history_schema.py": {
-    "role": "cli_tool",
-    "owner": "optimizer",
-    "reason": "history CSV schema repair"
-  },
-  "tools/repair_trial_csv_schema.py": {
-    "role": "cli_tool",
-    "owner": "optimizer",
-    "reason": "trial CSV schema repair"
-  },
-  "tools/repair_trial_log_from_csv.py": {
-    "role": "cli_tool",
-    "owner": "optimizer",
-    "reason": "TASK-57: re-import trial_log from the trial CSV and drop rows the CSV does not have; dry-run by default"
   },
   "tools/test_forced_discharge_write.py": {
     "role": "cli_tool",
@@ -328,11 +298,6 @@
     "role": "cli_tool",
     "owner": "optimizer",
     "reason": "P-64 close-out: confirms the three daily jobs ran clean against logs/luxpower.db, the store still holds every frozen flat-file row, and no flat file was rewritten; one-shot cron 2026-11-12"
-  },
-  "tools/verify_db_parity.py": {
-    "role": "cli_tool",
-    "owner": "optimizer",
-    "reason": "P-64 parity check between logs/luxpower.db and the flat files; human-run gate before any reader switch"
   },
   "tests/test_generate_solar_charts.py": {
     "role": "test",
