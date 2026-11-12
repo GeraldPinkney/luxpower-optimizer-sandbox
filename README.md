@@ -58,24 +58,55 @@ resuming the trial or considering writes.
   Its `SHADOW` rows do not count as trial days; battery-dependent fields are blank.
   Per-plane probes also record separate evidence, not control actions.
 
-## Scheduled jobs (snapshot: 7 Nov 2026)
+## Scheduled jobs
 
-Times are local to the scheduler, not fixed BST; check `/opt/data/cron/jobs.json`
-for current state. The following are the relevant LuxPower jobs, not an exhaustive
-list of every homelab job.
+Every cron job that runs a script in this repository, with the schedule it is
+registered under. The table is a contract, not a snapshot: `tests/test_readme_jobs.py`
+fails if a job in `/opt/data/cron/jobs.json` runs a script here and is missing from
+this table, or if a script named here does not exist. Enabled/paused state is
+deliberately absent — it changes without a commit, so read it from the job store.
 
-| Local time / interval | Job | State at snapshot |
+| Schedule | Script | Job |
 |---|---|---|
-| Every 2 min | `luxpower_ha_sync.py` — telemetry to HA | enabled |
-| Hourly | `luxpower_watch.py` — active-event alerts | **paused** |
-| Hourly | `luxpower_trial_heartbeat.py` — trial health | enabled |
-| 00:10 daily | `forecast_plane_probe_daily.sh` — per-plane capture/score | enabled |
-| 02:00 daily | `luxpower_sim_pass1.sh` — morning plan | **paused** |
-| 08:00 daily | `luxpower_trial_log.sh` — trial measurement | **paused** |
-| 08:30 daily | daily kanban review (prompt job) | enabled |
-| 09:00 daily | `luxpower_shadow_forecast.py` — solar shadow score | enabled |
-| 09:20 daily | `forecast_daily_review.sh` — forecast evidence review | enabled |
-| 15:30 daily | `luxpower_sim_pass2.sh` — evening plan | **paused** |
+| every 2m | `luxpower_ha_sync.py` | LuxPower HA Sync Service |
+| every 2m | `sync_nextcloud_log.py` | Nextcloud Log Sync for CrowdSec |
+| every 30m | `container_log_watchdog.py` | Container log watchdog (P-53) |
+| every 60m | `luxpower_watch.py` | LuxPower active-event alert |
+| every 60m | `luxpower_trial_heartbeat.py` | LuxPower trial heartbeat |
+| 00:10 daily | `forecast_plane_probe_daily.sh` | Forecast.Solar per-plane scoring (P-43) |
+| 02:00 daily | `luxpower_sim_pass1.sh` | LuxPower Optimizer Simulation - Pass 1 |
+| 04:00 daily | `backup_watchdog.py` | Backup watchdog |
+| 06:00 daily | `container_update_check.py` | Container Update Watchdog |
+| 08:00 daily | `luxpower_trial_log.sh` | LuxPower Optimizer Trial Log (Stage 0) |
+| 09:00 daily | `luxpower_shadow_forecast.py` | LuxPower shadow forecast score |
+| 09:20 daily | `forecast_daily_review.sh` | Forecast performance daily review (P-41) |
+| 15:30 daily | `luxpower_sim_pass2.sh` | LuxPower Optimizer Simulation - Pass 2 |
+| one-shot | `tools/verify_daily_catchup.py` | P-64 close-out check |
+
+Prompt jobs (the daily kanban review, the Nextcloud log reviews and the resume
+reminders) carry no script and are not listed here.
+
+## Repository map
+
+| Path | What lives there |
+|---|---|
+| `luxpower_optimizer.py` | the planner: simulation, plan, CSV/HA publish |
+| `luxpower_common.py` | shared HA/portal primitives, env loading, thresholds |
+| `luxpower_db.py` | the SQLite store: schema, import, readers, parity |
+| `luxpower_optimizer_trial_log.py` | Stage 1 trial measurement and gate |
+| `luxpower_ha_sync.py` | 2-minute portal → HA telemetry sync |
+| `luxpower_watch.py` | active-event alerting |
+| `luxpower_trial_heartbeat.py` | trial health heartbeat |
+| `luxpower_shadow_forecast.py`, `forecast_live_shadow.py` | forecast shadow capture and scoring |
+| `generate_solar_charts.py` | dashboard render and Nextcloud publish |
+| `ha.py` | small HA helper used by the chart tool |
+| `*_watchdog.py`, `container_update_check.py`, `github_device_auth_poll.py`, `sync_nextcloud_log.py` | five-line cron shims; the implementations live in `/opt/data/ops/` |
+| `tools/` | human-run gates and probes (board renderer, parity, catch-up check) |
+| `tests/` | pytest suites, one per module, plus the golden planner fixture |
+| `docs/` | design notes, reviews and the DB schema |
+| `board/` | retired in-repo board copy; the board of record is `/opt/data/scripts-board` |
+| `logs/` | runtime store and logs (gitignored) |
+| `backups/` | timestamped backups and pre-deploy tarballs (gitignored) |
 
 ## Repository and operations
 
@@ -97,8 +128,12 @@ list of every homelab job.
   `/opt/data/nextcloud-tools/` (Nextcloud tooling and the manual restore drill). The four five-line
   `*_watchdog.py` / `container_update_check.py` / `github_device_auth_poll.py` compatibility
   entry points, plus `sync_nextcloud_log.py`, only delegate there; no operational logic lives
-  in those shims. Cron names and schedules are unchanged. The unrelated, inactive WhatsApp
-  bridge lives at `/opt/data/whatsapp-bridge/`, not in this deployment tree.
+  in those shims. Cron names and schedules are unchanged. The WhatsApp bridge is not this
+  repo's: it is Hermes's own platform adapter, and Hermes resolves it to
+  `/opt/data/scripts/whatsapp-bridge` (the `HERMES_HOME` mirror, because the install tree is
+  read-only) — that directory is Hermes's, not a repo artefact, and deleting it only makes
+  Hermes re-copy it. The stale duplicate at `/opt/data/whatsapp-bridge` was removed on
+  12 Nov 2026; nothing read it.
 - [Historical refactoring review](docs/refactoring-review.md) and
   [historical installer handoff](docs/installer-battery-fault-checklist.md).
 
