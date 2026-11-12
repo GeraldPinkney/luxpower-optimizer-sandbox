@@ -213,3 +213,40 @@ class TestAuthorityGuards:
         for name in ('render_board.py', 'render_board_v2.py'):
             assert subprocess.check_output(
                 [sys.executable, os.path.join(ROOT, 'tools', name)]) == canonical
+
+
+class TestRetiredCards:
+    """A card may leave the board only by being recorded as retired (P-52).
+
+    These three cases lived only on board/daily-review: the TASK-44 conversion
+    dropped them, so the retired-id guard had no test on main at all.
+    """
+
+    @pytest.mark.liveseed
+    @needs_board
+    def test_every_retired_id_is_off_the_board(self):
+        _, ids = rb.load_cards()
+        retired = rb.load_retired()
+        assert set(ids) & retired == set(), "a retired card is still on the board"
+        assert retired, "retired_ids.txt exists, so it should list at least one card"
+
+    def test_retired_id_may_be_named_in_prose_but_not_kept_on_the_board(self, authority):
+        authority.plans.write_text(authority.plans.read_text()
+                                   + '\nRetired: TASK-99 was folded into another card.\n')
+        assert any('TASK-99' in x for x in rb.check_document(authority.rows, str(authority.plans)))
+        assert not any('TASK-99' in x for x in
+                       rb.check_document(authority.rows, str(authority.plans), {'TASK-99'}))
+        with pytest.raises(ValueError, match='retired cards present in CSV'):
+            rb.load_cards(str(authority.csv), retired={'P-1'})
+
+    def test_retired_file_rejects_junk_and_duplicates(self, authority):
+        path = authority.root / 'retired.txt'
+        path.write_text('# comment only\n\nTASK-6   # folded into TASK-5\n')
+        assert rb.load_retired(str(path)) == {'TASK-6'}
+        path.write_text('TASK-6\nTASK-6\n')
+        with pytest.raises(ValueError, match='duplicate'):
+            rb.load_retired(str(path))
+        path.write_text('TASK-6\nnot-a-card\n')
+        with pytest.raises(ValueError, match='invalid retired card id'):
+            rb.load_retired(str(path))
+        assert rb.load_retired(str(authority.root / 'absent.txt')) == set()
