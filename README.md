@@ -58,6 +58,70 @@ resuming the trial or considering writes.
   Its `SHADOW` rows do not count as trial days; battery-dependent fields are blank.
   Per-plane probes also record separate evidence, not control actions.
 
+## Engine policy and formulas
+
+Moved here from PLANS.md on 12 Nov 2026 (TASK-59): the policy, the formulas and the
+tariff numbers are properties of the engine, so they belong with the code rather than
+in the project record.
+
+### Priority hierarchy: spend before payout
+
+The optimization engine prioritizes **Minimizing Grid Spend** above **Maximizing Export Payout**:
+
+1. **Primary Constraint — Minimal Spend (Peak Import Avoidance & Self-Consumption):**
+   - Reserve sufficient battery SoC ($E_{\text{reserve}}$) to cover 100% of projected household consumption ($L_h$) during peak and post-peak rate windows (16:00 to 02:00) plus a **20% safety reserve floor** ($E_{\text{min\_buffer}}$) agreed for the 17-23 Oct trial window (was 15%):
+     $$E_{\text{reserve}} = \frac{\sum_{h=16}^{1} \max(0, L_h - S_h \cdot k_{\text{weather}})}{\eta_{\text{discharge}}} + E_{\text{min\_buffer}}$$
+   - **Rule:** Never allow battery discharge for grid export if it reduces battery SoC below $E_{\text{reserve}}$, preventing costly peak rate grid imports.
+
+2. **Secondary Constraint — Maximum Payout (Grid Export Arbitrage):**
+   - Only export energy when genuine surplus exists ($E_{\text{battery}} > E_{\text{reserve}}$) AND export arbitrage is net profitable considering round-trip efficiency ($\eta_{\text{RTL}} = \eta_{\text{charge}} \times \eta_{\text{discharge}} \approx 86.5\%$):
+     $$\text{Profitability Gate}: (T_{\text{export\_peak}} \cdot \eta_{\text{RTL}}) > T_{\text{import\_offpeak}}$$
+
+3. **Hierarchy Principle:**
+   - **Spend Minimization > Export Payout:** Avoiding peak import spend (saving ~35p–40p/kWh) yields higher net financial benefit than exporting battery energy for payout (25p/kWh) when accounting for round-trip efficiency losses.
+
+### Backup before a run
+- Copy `/opt/data/scripts/luxpower_optimizer.py` to `/opt/data/scripts/backups/luxpower_optimizer.py.bak.$(date +%Y%m%dT%H%M%S)`.
+- Ensure fallback restoration path is verified.
+
+### SoC drift calibration
+- Update `PASS_2_EVENING` in `luxpower_optimizer.py` to compare `virtual_soc_1530` with live `sensor.luxpower_battery_soc`.
+- If drift $> 5\%$, re-calculate available discharge energy based on physical reality, logging the calibration event.
+
+### Tariff schedule and arbitrage economics
+- Attempt fetching state from `sensor.octopus_import_tariff` and `sensor.octopus_export_tariff` or `sensor.luxpower_import_rate` via HA REST API.
+- **Octopus Flux Tariff Schedule (Verified from PDF `price-change-summary.pdf`):**
+  - **Until 18 Oct 2026:** Off-Peak Import = `14.608 p/kWh`, Peak Export = `29.005 p/kWh`, Peak Import = `34.076 p/kWh`.
+  - **From 19 Oct 2026:** Off-Peak Import = `16.088 p/kWh`, Peak Export = `30.164 p/kWh`, Peak Import = `37.203 p/kWh`.
+- **Arbitrage Economics Post-Oct 19:**
+  - Net Arbitrage Profit: $(30.164 \text{ p/kWh} \cdot 0.865) - 16.088 \text{ p/kWh} = 10.00 \text{ p/kWh}$.
+  - Peak Avoidance Value: $37.203 \text{ p/kWh} - 16.088 \text{ p/kWh} = 21.115 \text{ p/kWh}$.
+- Fall back gracefully to `IMPORT_TARIFF_OFFPEAK_P = 16.09` and `EXPORT_TARIFF_PEAK_P = 30.16` if HA sensors are unavailable.
+
+### Load profile
+- Update `get_historical_load_profile()` to compute hourly **median** values instead of simple mean over rolling 7 days.
+- Filter out isolated transient spikes ($>3.5\text{ kW}$ lasting $<15\text{ mins}$) to keep baseload estimation stable.
+
+### Test and rollback procedure
+
+*As written in Oct 2026. Two corrections: the suites run under
+`/opt/data/venvs/luxpower-tests/bin/python3` (the interpreter the tests are installed in),
+and step 4 names `luxpower_post_analysis.py`, which is TASK-5 and is not built yet.*
+
+#### Test sequence
+0. **Full suites (always the venv interpreter - system python3 lacks `websockets`):**
+   `tests/test_luxpower_optimizer.py`, `tests/test_luxpower_optimizer_forecast.py`,
+   `tests/test_luxpower_optimizer_trial_log.py`, `tests/backtest_twin_accuracy.py`
+1. **Syntax & Imports:** `/opt/hermes/.venv/bin/python3 -m py_compile /opt/data/scripts/luxpower_optimizer.py`
+2. **Dry Run Pass 1:** `/opt/hermes/.venv/bin/python3 /opt/data/scripts/luxpower_optimizer.py PASS_1_MORNING`
+3. **Dry Run Pass 2:** `/opt/hermes/.venv/bin/python3 /opt/data/scripts/luxpower_optimizer.py PASS_2_EVENING`
+4. **Analysis Script Probe:** `/opt/hermes/.venv/bin/python3 /opt/data/scripts/luxpower_post_analysis.py --window 6h`
+5. **JSON & CSV Integrity:** Verify output formatting and sensor state updates in Home Assistant.
+
+#### Rollback
+- If any test exits with non-zero exit code or fails validation, automatically restore `/opt/data/scripts/luxpower_optimizer.py` from backup.
+- Clean up any temporary files created during testing.
+
 ## Scheduled jobs
 
 Every cron job that runs a script in this repository, with the schedule it is
@@ -101,12 +165,15 @@ reminders) carry no script and are not listed here.
 | `generate_solar_charts.py` | dashboard render and Nextcloud publish |
 | `ha.py` | small HA helper used by the chart tool |
 | `*_watchdog.py`, `container_update_check.py`, `github_device_auth_poll.py`, `sync_nextcloud_log.py` | five-line cron shims; the implementations live in `/opt/data/ops/` |
-| `tools/` | human-run gates and probes (board renderer, parity, catch-up check) |
+| `tools/` | human-run gates and probes (parity, catch-up check, forecast probes) |
 | `tests/` | pytest suites, one per module, plus the golden planner fixture |
 | `docs/` | design notes, reviews and the DB schema |
-| `board/` | retired in-repo board copy; the board of record is `/opt/data/scripts-board` |
 | `logs/` | runtime store and logs (gitignored) |
 | `backups/` | timestamped backups and pre-deploy tarballs (gitignored) |
+
+The board of record is a separate repository, `GeraldPinkney/scripts-board`, checked out at
+`/opt/data/scripts-board`. It holds the kanban board, the card detail, the board history and
+the renderer; nothing board-related lives here any more (TASK-59).
 
 ## Repository and operations
 
@@ -116,13 +183,11 @@ reminders) carry no script and are not listed here.
 - `luxpower_trial_heartbeat.py` — once-per-condition alerts and recovery notices.
 - `luxpower_shadow_forecast.py`, `tools/forecast_plane_probe.py` — solar-only evidence.
 - `luxpower_ha_sync.py`, `luxpower_watch.py` — HA telemetry and event alerts.
-- `tools/` — board tools, diagnostics and manual probes; some probes can write.
+- `tools/` — diagnostics and manual probes; some probes can write.
 - `tests/` — standalone test scripts and golden planner fixture.
-- `board/` — **not here any more.** The board of record is its own checkout,
-  `/opt/data/scripts-board` (override with `LUXPOWER_BOARD`); `tools/kanban.py` and
-  `tools/render_board_csv.py` resolve it from there. The copy that used to live in this
-  repo went stale (62 cards against 78) and the board tests were asserting that a stale
-  copy was self-consistent.
+- The board is **not here.** It is its own repository, `GeraldPinkney/scripts-board`, checked
+  out at `/opt/data/scripts-board`. The board tooling, its tests and the daily review brief
+  moved there in TASK-59; this repo keeps only the code the board talks about.
 - [Script inventory](docs/script-inventory.md) — deployment boundary. Non-solar implementations
   and their tests live outside this repo: `/opt/data/ops/` (backup/container/GitHub tools) and
   `/opt/data/nextcloud-tools/` (Nextcloud tooling and the manual restore drill). The four five-line
@@ -205,15 +270,14 @@ own temp config, so it would have passed with the deployed config missing. The f
 imports from the checkout; the second is a `liveseed` case that reads the deployment file
 by path and skips without one.
 
-The board and platform family (TASK-44): `test_kanban`, `test_board_render`,
-`test_repo_boundary`, `test_atomic_write_json` and `test_p64_catchup`. Three things
-changed beyond the mechanics:
+The board and platform family (TASK-44): `test_repo_boundary`, `test_atomic_write_json` and
+`test_p64_catchup`. The board's own suites (`test_kanban`, `test_board_render`) left with the
+board in TASK-59. Three things changed beyond the mechanics:
 
 - **The board of record is no longer in this repo.** `board/` was a stale copy (62 cards
   against 78) and `test_board_render` was asserting that a stale copy was
-  self-consistent. `tools/kanban.py` and `tools/render_board_csv.py` now resolve
-  `/opt/data/scripts-board` (override with `LUXPOWER_BOARD`), and the board cases are
-  `liveseed` and skip when there is no board checkout.
+  self-consistent. The board then left entirely in TASK-59: it is its own repository,
+  `GeraldPinkney/scripts-board`, and this repo no longer carries the renderer or its tests.
 - **`test_p64_catchup` no longer writes to the live tree.** It used to append a byte to
   the live `logs/luxpower_optimizer_trial.csv`, bump its mtime and rewrite the live
   baseline, restoring in a `finally` — a crash there left the live trial CSV modified.

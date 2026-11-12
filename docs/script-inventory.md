@@ -31,8 +31,8 @@ and a file nothing runs or owns.
 | `sync_nextcloud_log.py` | `7ae80a8095ae` Nextcloud log sync | every 2m | home-infra (shim) |
 
 Times above are scheduler-local and switch between GMT and BST. The daily kanban
-review (`a3abce4f95dd`, 08:30) is a prompt-only job, not a script-backed job; its
-board worktree is `/opt/data/scripts-board`. See `board/README.md`.
+review (`a3abce4f95dd`, 08:30) is a prompt-only job, not a script-backed job; it works in
+the board repository at `/opt/data/scripts-board`. See that repository's `README.md`.
 
 The 09:00 shadow forecast job also runs the read-only P-60 live Open-Meteo
 comparison described in [forecast-live-shadow.md](forecast-live-shadow.md).
