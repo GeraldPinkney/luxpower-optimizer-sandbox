@@ -31,9 +31,12 @@ import re
 import sys
 import textwrap
 
-BOARD_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "board")
+# The board of record is its own checkout; this repo no longer carries a copy of it.
+# Override with LUXPOWER_BOARD for a different checkout or a fixture.
+BOARD_ROOT = os.environ.get("LUXPOWER_BOARD", "/opt/data/scripts-board")
+BOARD_DIR = os.path.join(BOARD_ROOT, "board")
 TASKS_CSV = os.path.join(BOARD_DIR, "tasks.csv")
-PLANS_MD = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "PLANS.md")
+PLANS_MD = os.path.join(BOARD_ROOT, "PLANS.md")
 
 FIELDS = ["id", "title", "status", "priority", "owner", "evidence", "notes", "updated"]
 

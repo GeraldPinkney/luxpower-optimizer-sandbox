@@ -13,9 +13,15 @@ from pathlib import Path
 import kanban
 
 ROOT = Path(__file__).resolve().parents[1]
-TASKS_CSV = str(ROOT / 'board/tasks.csv')
-PLANS_MD = str(ROOT / 'PLANS.md')
-MANIFEST = str(ROOT / 'board/card_ids.txt')
+# The board of record is its own checkout (/opt/data/scripts-board), not a copy inside
+# this repo: the copy that used to live here went stale (62 cards against 78) and the
+# tests were asserting that a stale copy was self-consistent. Override with
+# LUXPOWER_BOARD for a different checkout or a fixture.
+BOARD_ROOT = Path(os.environ.get('LUXPOWER_BOARD', '/opt/data/scripts-board'))
+TASKS_CSV = str(BOARD_ROOT / 'board/tasks.csv')
+PLANS_MD = str(BOARD_ROOT / 'PLANS.md')
+MANIFEST = str(BOARD_ROOT / 'board/card_ids.txt')
+RETIRED = str(BOARD_ROOT / 'board/retired_ids.txt')
 CW, FIRST, CONT = 35, 33, 29
 INDENT = '    '
 COLUMNS = kanban.COLUMNS
@@ -32,7 +38,32 @@ def wrap_card(cid, title):
                          break_on_hyphens=False)
 
 
-def load_cards(path=TASKS_CSV, manifest=None):
+def load_retired(path=RETIRED):
+    """Retired card ids: deliberately absent from the CSV, still nameable in prose.
+
+    Without this, retiring a card is blocked by the whole-document coverage guard
+    the moment any historical note mentions its id, which pushed earlier
+    consolidations towards either keeping dead cards or editing history. The file
+    is the audit trail: an id may leave the board only by appearing here, the
+    renderer refuses a CSV that still contains one, and an id that is neither on
+    the board nor listed here is still a coverage failure.
+    """
+    if not path or not os.path.isfile(path):
+        return set()
+    out = []
+    for line in Path(path).read_text(encoding='utf-8').splitlines():
+        item = line.split('#', 1)[0].strip()
+        if not item:
+            continue
+        if not re.fullmatch(r'(?:TASK|P)-\d+', item):
+            raise ValueError(f'invalid retired card id {item!r} in {path}')
+        out.append(item)
+    if len(set(out)) != len(out):
+        raise ValueError(f'duplicate retired card id in {path}')
+    return set(out)
+
+
+def load_cards(path=TASKS_CSV, manifest=None, retired=None):
     """A missing or invalid source is never treated as an empty board."""
     if not os.path.isfile(path):
         raise FileNotFoundError(path)
@@ -52,6 +83,12 @@ def load_cards(path=TASKS_CSV, manifest=None):
             problems.append('manifest cards missing from CSV: ' + ', '.join(sorted(missing)))
         if new:
             problems.append('CSV cards missing from manifest: ' + ', '.join(sorted(new)))
+    if retired is None and os.path.abspath(path) == os.path.abspath(TASKS_CSV):
+        retired = load_retired()
+    if retired:
+        back = {card['id'] for card in cards} & set(retired)
+        if back:
+            problems.append('retired cards present in CSV: ' + ', '.join(sorted(back)))
     if problems:
         raise ValueError('; '.join(problems))
     cols = {k: [] for k, _ in COLUMNS}
@@ -87,12 +124,12 @@ def block_bounds(lines):
     return start, end
 
 
-def coverage_problems(rows, text):
+def coverage_problems(rows, text, retired=()):
     ids = ID_RE.findall('\n'.join(rows))
     problems = []
     if len(ids) != len(set(ids)):
         problems.append('duplicate rendered card id')
-    missing = set(REFERENCE_RE.findall(text)) - set(ids)
+    missing = set(REFERENCE_RE.findall(text)) - set(ids) - set(retired or ())
     if missing:
         problems.append('cards referenced in PLANS.md missing from CSV board: ' + ', '.join(sorted(missing)))
     return problems
@@ -110,12 +147,12 @@ def stray_board_rows(lines, start, end):
     return stray
 
 
-def check_document(rows, path=PLANS_MD):
+def check_document(rows, path=PLANS_MD, retired=()):
     """Check whole-document IDs, exact title/status layout and fences."""
     text = Path(path).read_text(encoding='utf-8')
     lines = text.split('\n')
     start, end = block_bounds(lines)
-    problems = coverage_problems(rows, text)
+    problems = coverage_problems(rows, text, retired)
     if lines[start + 1:end] != rows:
         problems.append('PLANS.md board is stale; run tools/render_board_csv.py --write')
     stray = stray_board_rows(lines, start, end)
@@ -124,11 +161,11 @@ def check_document(rows, path=PLANS_MD):
     return problems
 
 
-def splice(rows, path=PLANS_MD):
+def splice(rows, path=PLANS_MD, retired=()):
     """Refuse card loss; back up then atomically replace only the fenced view."""
     path = Path(path)
     text = path.read_text(encoding='utf-8')
-    problems = coverage_problems(rows, text)
+    problems = coverage_problems(rows, text, retired)
     if any(len(row) != 181 for row in rows):
         problems.append('board rows must be exactly 181 characters')
     if problems:
@@ -161,19 +198,22 @@ def main(argv=None):
     mode.add_argument('--check', action='store_true')
     parser.add_argument('--csv', default=TASKS_CSV)
     parser.add_argument('--plans', default=PLANS_MD)
+    parser.add_argument('--retired', default=RETIRED,
+                        help='retired card ids: nameable in prose, refused on the board')
     args = parser.parse_args(argv)
     try:
-        cols, ids = load_cards(args.csv)
+        retired = load_retired(args.retired)
+        cols, ids = load_cards(args.csv, retired=retired)
         rows = render(cols)
         if set(ids) != set(ID_RE.findall('\n'.join(rows))):
             raise ValueError('render lost a CSV card')
         if args.check:
-            problems = check_document(rows, args.plans)
+            problems = check_document(rows, args.plans, retired)
             if problems:
                 raise ValueError('; '.join(problems))
             print(f'clean: {len(ids)} cards, {len(rows)} rows, width 181; full-document coverage verified')
         elif args.write:
-            old, new, total = splice(rows, args.plans)
+            old, new, total = splice(rows, args.plans, retired)
             print(f'spliced: {old} -> {new} board lines, {len(ids)} cards, PLANS.md {total} lines, width 181')
         else:
             print('\n'.join(rows))

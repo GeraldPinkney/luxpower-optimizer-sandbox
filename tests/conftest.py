@@ -22,11 +22,6 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TESTS = os.path.join(ROOT, "tests")
 
 LEGACY_SUITES = [
-    "tests/test_atomic_write_json.py",
-    "tests/test_board_render.py",
-    "tests/test_kanban.py",
-    "tests/test_p64_catchup.py",
-    "tests/test_repo_boundary.py",
 ]
 
 collect_ignore = [os.path.basename(p) for p in LEGACY_SUITES]
@@ -37,6 +32,11 @@ CONVERTED = {
     "tests/test_ha_sync_guard.py",
     "tests/test_portal_credentials.py",
     "tests/test_ha_primitives.py",
+    "tests/test_atomic_write_json.py",
+    "tests/test_board_render.py",
+    "tests/test_repo_boundary.py",
+    "tests/test_kanban.py",
+    "tests/test_p64_catchup.py",
     "tests/test_db_mirror.py",
     "tests/test_forecast_daily_review.py",
     "tests/test_forecast_group_filter.py",

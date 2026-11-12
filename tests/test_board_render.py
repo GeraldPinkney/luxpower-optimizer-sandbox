@@ -3,23 +3,39 @@
 Guards the two failures that recurred on 6 Nov:
   * a card in the CSV that never reaches the rendered board
   * stray board rows left behind after the closing fence by a bad splice
+
+Converted to pytest (TASK-44). The assertions are unchanged. Two things changed
+beyond the mechanics:
+
+  * the board under test is the **board of record** (`/opt/data/scripts-board`, or
+    `LUXPOWER_BOARD`), not a copy inside this repo. The copy that used to live here
+    went stale - 62 cards against 78 - so these tests were asserting that a stale
+    copy was self-consistent. They are marked `liveseed` and skip when there is no
+    board checkout, because a clean checkout of this repo has no board in it.
+  * `AuthorityGuards` builds its board in `tmp_path` instead of a TemporaryDirectory
+    in setUp, so each case owns its files.
 """
 import csv
 import os
 import re
-import sys
-import unittest
-import tempfile
 import subprocess
+import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PLANS = os.path.join(ROOT, "PLANS.md")
-CSV_PATH = os.path.join(ROOT, "board", "tasks.csv")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 
 import render_board_csv as rb  # noqa: E402
+
+BOARD_ROOT = Path(rb.BOARD_ROOT)
+PLANS = rb.PLANS_MD
+CSV_PATH = rb.TASKS_CSV
+needs_board = pytest.mark.skipif(
+    not (BOARD_ROOT / "board" / "tasks.csv").exists(),
+    reason=f"no board of record at {BOARD_ROOT} (set LUXPOWER_BOARD)")
 
 
 def board_block():
@@ -34,154 +50,166 @@ def board_block():
     return lines, start + 1, end
 
 
-class BoardIntegrity(unittest.TestCase):
+@pytest.mark.liveseed
+@needs_board
+class TestBoardIntegrity:
+    """The board of record: every card reaches it, and it matches its CSV."""
+
     def test_card_text_is_lossless(self):
         for title in (' '.join(['battery monitoring evidence'] * 12), 'x' * 90):
             lines = rb.wrap_card('P-99', title)
-            self.assertEqual(''.join(''.join(lines).split()),
-                             ''.join(('[P-99] ' + title).split()))
-            self.assertLessEqual(len(lines[0]), 33)
+            assert ''.join(''.join(lines).split()) == ''.join(('[P-99] ' + title).split())
+            assert len(lines[0]) <= 33
             for line in lines[1:]:
-                self.assertTrue(line.startswith('    '))
-                self.assertLessEqual(len(line[4:]), 29)
+                assert line.startswith('    ')
+                assert len(line[4:]) <= 29
 
     def test_every_card_reaches_the_board(self):
         cols, ids = rb.load_cards()
         rows = rb.render(cols)
         board = "\n".join(rows)
         missing = [cid for cid in ids if f"[{cid}]" not in board]
-        self.assertEqual(missing, [])
-        self.assertEqual(len(ids), len(set(ids)), "duplicate card id in tasks.csv")
+        assert missing == []
+        assert len(ids) == len(set(ids)), "duplicate card id in tasks.csv"
 
     def test_rows_are_uniform_width(self):
         cols, _ = rb.load_cards()
         rows = rb.render(cols)
-        self.assertEqual({len(r) for r in rows}, {181})
+        assert {len(r) for r in rows} == {181}
 
     def test_no_stray_rows_after_closing_fence(self):
         lines, _, end = board_block()
         nxt = end + 1
         while nxt < len(lines) and lines[nxt] == "":
             nxt += 1
-        self.assertFalse(lines[nxt].startswith("|") or lines[nxt].startswith("+--"),
-                         f"stray board row after fence: {lines[nxt]!r}")
+        assert not (lines[nxt].startswith("|") or lines[nxt].startswith("+--")), \
+            f"stray board row after fence: {lines[nxt]!r}"
 
     def test_board_matches_csv(self):
         cols, _ = rb.load_cards()
         rendered = "\n".join(rb.render(cols))
         lines, start, end = board_block()
         on_disk = "\n".join(lines[start:end])
-        self.assertEqual(on_disk, rendered, "PLANS.md board is stale; re-run tools/render_board_csv.py --write")
+        assert on_disk == rendered, \
+            "PLANS.md board is stale; re-run tools/render_board_csv.py --write"
 
     def test_all_document_references_exist(self):
         cols, _ = rb.load_cards()
-        self.assertEqual(rb.check_document(rb.render(cols)), [])
+        # the CLI passes the retired-id list; without it, historical prose that names a
+        # retired card reads as a coverage failure
+        assert rb.check_document(rb.render(cols), retired=rb.load_retired()) == []
 
     def test_versioned_review_preserves_branch_and_csv(self):
         prompt = Path(ROOT, 'docs/daily-kanban-review-prompt.txt').read_text()
-        self.assertIn('board/tasks.csv', prompt)
-        self.assertIn('git merge --ff-only origin/board/daily-review', prompt)
-        self.assertIn('git merge --no-edit origin/main', prompt)
-        self.assertNotIn('checkout -B', prompt)
-        self.assertIn('tools/render_board_csv.py --check', prompt)
+        assert 'board/tasks.csv' in prompt
+        assert 'git merge --ff-only origin/board/daily-review' in prompt
+        assert 'git merge --no-edit origin/main' in prompt
+        assert 'checkout -B' not in prompt
+        assert 'tools/render_board_csv.py --check' in prompt
 
     def test_csv_card_ids_match_board_headings(self):
         with open(CSV_PATH, newline="", encoding="utf-8") as f:
             ids = [r["id"] for r in csv.DictReader(f)]
         lines, start, end = board_block()
         found = set(re.findall(r"\[((?:TASK|P)-\d+)\]", "\n".join(lines[start:end])))
-        self.assertEqual(set(ids), found)
+        assert set(ids) == found
 
 
-class AuthorityGuards(unittest.TestCase):
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
-        self.csv = self.root / 'tasks.csv'
-        self.plans = self.root / 'PLANS.md'
-        self.csv.write_text('id,title,status,priority,owner,evidence,notes,updated\n'
-                            'P-1,Keep me,todo,,hermes,,,\n')
-        cols, _ = rb.load_cards(str(self.csv))
-        self.rows = rb.render(cols)
-        self.plans.write_text('## Kanban Board\n\n```\n' + '\n'.join(self.rows)
-                              + '\n```\n\n## History\nP-1 is retained.\n')
+@pytest.fixture
+def authority(tmp_path):
+    """A one-card board and its rendered PLANS.md, both under tmp_path."""
+    csv_path = tmp_path / 'tasks.csv'
+    plans = tmp_path / 'PLANS.md'
+    csv_path.write_text('id,title,status,priority,owner,evidence,notes,updated\n'
+                        'P-1,Keep me,todo,,hermes,,,\n')
+    cols, _ = rb.load_cards(str(csv_path))
+    rows = rb.render(cols)
+    plans.write_text('## Kanban Board\n\n```\n' + '\n'.join(rows)
+                     + '\n```\n\n## History\nP-1 is retained.\n')
+    return type("Board", (), {"root": tmp_path, "csv": csv_path,
+                              "plans": plans, "rows": rows})()
 
-    def test_all_prose_card_ids_are_covered(self):
-        text = self.plans.read_text() + '\n### P-999 — evidence outside the board\n'
-        self.plans.write_text(text)
-        self.assertTrue(any('P-999' in x for x in rb.check_document(self.rows, str(self.plans))))
 
-    def test_missing_card_cannot_be_erased_by_write(self):
-        before = self.plans.read_bytes()
+class TestAuthorityGuards:
+    """The renderer refuses to lose a card, invent one, or mutate on --check."""
+
+    def test_all_prose_card_ids_are_covered(self, authority):
+        text = authority.plans.read_text() + '\n### P-999 — evidence outside the board\n'
+        authority.plans.write_text(text)
+        assert any('P-999' in x for x in rb.check_document(authority.rows, str(authority.plans)))
+
+    def test_missing_card_cannot_be_erased_by_write(self, authority):
+        before = authority.plans.read_bytes()
         blank = rb.render({key: [] for key, _ in rb.COLUMNS})
-        with self.assertRaises(ValueError):
-            rb.splice(blank, str(self.plans))
-        self.assertEqual(self.plans.read_bytes(), before)
+        with pytest.raises(ValueError):
+            rb.splice(blank, str(authority.plans))
+        assert authority.plans.read_bytes() == before
 
-    def test_stale_title_or_status_is_a_check_failure(self):
-        self.plans.write_text(self.plans.read_text().replace('Keep me', 'Changed'))
-        self.assertTrue(rb.check_document(self.rows, str(self.plans)))
+    def test_stale_title_or_status_is_a_check_failure(self, authority):
+        authority.plans.write_text(authority.plans.read_text().replace('Keep me', 'Changed'))
+        assert rb.check_document(authority.rows, str(authority.plans))
 
-    def test_duplicate_csv_id_is_rejected(self):
-        with self.csv.open('a') as f:
+    def test_duplicate_csv_id_is_rejected(self, authority):
+        with authority.csv.open('a') as f:
             f.write('P-1,Duplicate,todo,,,,,\n')
-        with self.assertRaises(ValueError):
-            rb.load_cards(str(self.csv))
+        with pytest.raises(ValueError):
+            rb.load_cards(str(authority.csv))
 
-    def test_missing_csv_is_not_an_empty_board(self):
-        with self.assertRaises(FileNotFoundError):
-            rb.load_cards(str(self.root / 'missing.csv'))
+    def test_missing_csv_is_not_an_empty_board(self, authority):
+        with pytest.raises(FileNotFoundError):
+            rb.load_cards(str(authority.root / 'missing.csv'))
 
-    def test_write_backs_up_and_preserves_nonboard_prose(self):
-        before = self.plans.read_bytes()
-        rb.splice(self.rows, str(self.plans))
-        self.assertEqual(self.plans.read_bytes(), before)
-        self.assertEqual(len(list(self.root.glob('PLANS.md.bak.*'))), 1)
+    def test_write_backs_up_and_preserves_nonboard_prose(self, authority):
+        before = authority.plans.read_bytes()
+        rb.splice(authority.rows, str(authority.plans))
+        assert authority.plans.read_bytes() == before
+        assert len(list(authority.root.glob('PLANS.md.bak.*'))) == 1
 
-    def test_render_check_is_read_only(self):
-        before = (self.csv.read_bytes(), self.plans.read_bytes())
+    def test_render_check_is_read_only(self, authority):
+        before = (authority.csv.read_bytes(), authority.plans.read_bytes())
         p = subprocess.run([sys.executable, os.path.join(ROOT, 'tools/render_board_csv.py'),
-                            '--csv', str(self.csv), '--plans', str(self.plans), '--check'],
+                            '--csv', str(authority.csv), '--plans', str(authority.plans),
+                            '--check'],
                            capture_output=True, text=True)
-        self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(before, (self.csv.read_bytes(), self.plans.read_bytes()))
+        assert p.returncode == 0, p.stderr
+        assert before == (authority.csv.read_bytes(), authority.plans.read_bytes())
 
-    def test_stray_fragment_after_prose_fails_check_and_write(self):
-        fragment = self.rows[3]
-        self.plans.write_text(self.plans.read_text() + '\nUnrelated prose\n\n' + fragment + '\n')
-        before = self.plans.read_bytes()
-        self.assertTrue(any('stray' in x for x in rb.check_document(self.rows, str(self.plans))))
-        with self.assertRaises(ValueError):
-            rb.splice(self.rows, str(self.plans))
-        self.assertEqual(self.plans.read_bytes(), before)
+    def test_stray_fragment_after_prose_fails_check_and_write(self, authority):
+        fragment = authority.rows[3]
+        authority.plans.write_text(authority.plans.read_text() + '\nUnrelated prose\n\n'
+                                   + fragment + '\n')
+        before = authority.plans.read_bytes()
+        assert any('stray' in x for x in rb.check_document(authority.rows, str(authority.plans)))
+        with pytest.raises(ValueError):
+            rb.splice(authority.rows, str(authority.plans))
+        assert authority.plans.read_bytes() == before
 
-    def test_manifest_rejects_dropped_csv_and_view_card(self):
-        manifest = self.root / 'ids.txt'
+    def test_manifest_rejects_dropped_csv_and_view_card(self, authority):
+        manifest = authority.root / 'ids.txt'
         manifest.write_text('P-1\nP-2\n')
-        with self.assertRaisesRegex(ValueError, 'P-2'):
-            rb.load_cards(str(self.csv), str(manifest))
+        with pytest.raises(ValueError, match='P-2'):
+            rb.load_cards(str(authority.csv), str(manifest))
 
-    def test_manifest_must_not_silently_accept_unregistered_addition(self):
-        manifest = self.root / 'ids.txt'
+    def test_manifest_must_not_silently_accept_unregistered_addition(self, authority):
+        manifest = authority.root / 'ids.txt'
         manifest.write_text('P-2\n')
-        with self.assertRaisesRegex(ValueError, 'P-1'):
-            rb.load_cards(str(self.csv), str(manifest))
+        with pytest.raises(ValueError, match='P-1'):
+            rb.load_cards(str(authority.csv), str(manifest))
 
     def test_title_cannot_inject_board_delimiters(self):
-        with self.assertRaisesRegex(ValueError, 'delimiter'):
+        with pytest.raises(ValueError, match='delimiter'):
             rb.wrap_card('P-1', 'injected | fake cell')
 
-    def test_duplicate_board_headings_are_rejected(self):
-        self.plans.write_text(self.plans.read_text() + '\n## Kanban Board\n')
-        with self.assertRaises(ValueError):
-            rb.check_document(self.rows, str(self.plans))
+    def test_duplicate_board_headings_are_rejected(self, authority):
+        authority.plans.write_text(authority.plans.read_text() + '\n## Kanban Board\n')
+        with pytest.raises(ValueError):
+            rb.check_document(authority.rows, str(authority.plans))
 
+    @pytest.mark.liveseed
+    @needs_board
     def test_legacy_renderers_use_csv(self):
-        canonical = subprocess.check_output([sys.executable, os.path.join(ROOT, 'tools/render_board_csv.py')])
+        canonical = subprocess.check_output(
+            [sys.executable, os.path.join(ROOT, 'tools/render_board_csv.py')])
         for name in ('render_board.py', 'render_board_v2.py'):
-            self.assertEqual(subprocess.check_output([sys.executable, os.path.join(ROOT, 'tools', name)]), canonical)
-
-
-if __name__ == "__main__":
-    unittest.main()
+            assert subprocess.check_output(
+                [sys.executable, os.path.join(ROOT, 'tools', name)]) == canonical

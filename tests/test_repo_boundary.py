@@ -160,5 +160,105 @@ def main():
     return 1 if errors else 0
 
 
+# --- the gate's own tests (TASK-44) ------------------------------------------------
+#
+# Until now this file was only ever run against the real repo, so a mutation in
+# check() - dropping the STALE_ALLOWLIST loop, say - would have gone unnoticed. Each
+# error class below is now pinned by a case on a synthetic repo. `check()` and
+# `main()` stay exactly as they are: the shim and the manual gate run the script.
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture
+def synthetic(tmp_path, monkeypatch):
+    """Run check() over an injected file list, allowlist and scheduler."""
+    def build(files, allowlist, jobs=None):
+        monkeypatch.setattr(sys.modules[__name__], "tracked_files",
+                            lambda root=ROOT: list(files))
+        jobs_path = tmp_path / "jobs.json"
+        jobs_path.write_text(json.dumps({"jobs": jobs or []}), encoding="utf-8")
+        return check(root=str(tmp_path), allowlist=allowlist, jobs_path=str(jobs_path))
+    return build
+
+
+def test_a_clean_repo_passes(synthetic):
+    errors, _, classified = synthetic(["a.py"], {"a.py": {"role": "library", "owner": "x"}})
+    assert errors == []
+    assert classified == {"a.py"}
+
+
+def test_an_unclassified_script_is_an_error(synthetic):
+    errors, _, _ = synthetic(["stray.py"], {})
+    assert any(e.startswith("UNCLASSIFIED stray.py") for e in errors), errors
+
+
+def test_a_bad_role_is_an_error(synthetic):
+    errors, _, _ = synthetic(["a.py"], {"a.py": {"role": "wizard", "owner": "x"}})
+    assert any(e.startswith("BAD_ROLE a.py") for e in errors), errors
+
+
+def test_a_missing_owner_is_an_error(synthetic):
+    errors, _, _ = synthetic(["a.py"], {"a.py": {"role": "library", "owner": ""}})
+    assert any(e.startswith("NO_OWNER a.py") for e in errors), errors
+
+
+def test_a_cron_entry_without_a_job_id_is_an_error(synthetic):
+    errors, _, _ = synthetic(["a.py"], {"a.py": {"role": "cron_entry", "owner": "x"}})
+    assert any(e.startswith("NO_JOB a.py") for e in errors), errors
+
+
+def test_a_cron_entry_no_longer_scheduled_is_an_error(synthetic):
+    errors, _, _ = synthetic(["a.py"], {"a.py": {"role": "cron_entry", "owner": "x",
+                                                 "cron_job": "j1"}})
+    assert any(e.startswith("NOT_SCHEDULED a.py") for e in errors), errors
+
+
+def test_a_reachable_file_needs_no_classification(synthetic, tmp_path):
+    """Reachability wins: a file a job runs is in the repo by definition.
+
+    This is also why the JOB_DRIFT branch in check() is unreachable - a file whose job
+    runs it is reachable, so it never reaches the classification loop. Reported on
+    TASK-44 rather than papered over with a test that cannot pass.
+    """
+    (tmp_path / "a.py").write_text("VALUE = 1\n", encoding="utf-8")
+    errors, reachable, _ = synthetic(["a.py"], {},
+                                     jobs=[{"id": "j1", "name": "n", "script": "a.py"}])
+    assert reachable == {"a.py"}
+    assert errors == [], errors
+
+
+def test_a_stale_allowlist_entry_is_an_error(synthetic):
+    errors, _, _ = synthetic([], {"gone.py": {"role": "library", "owner": "x"}})
+    assert any(e.startswith("STALE_ALLOWLIST gone.py") for e in errors), errors
+
+
+def test_a_job_whose_script_is_missing_is_an_error(synthetic):
+    errors, _, _ = synthetic([], {}, jobs=[{"id": "j1", "name": "n", "script": "gone.py"}])
+    assert any(e.startswith("MISSING_SCRIPT gone.py") for e in errors), errors
+
+
+def test_reachability_follows_local_imports(tmp_path, monkeypatch):
+    (tmp_path / "entry.py").write_text("import lib\n", encoding="utf-8")
+    (tmp_path / "lib.py").write_text("VALUE = 1\n", encoding="utf-8")
+    monkeypatch.setattr(sys.modules[__name__], "tracked_files",
+                        lambda root=ROOT: ["entry.py", "lib.py"])
+    jobs_path = tmp_path / "jobs.json"
+    jobs_path.write_text(json.dumps({"jobs": [{"id": "j1", "name": "n",
+                                               "script": "entry.py"}]}), encoding="utf-8")
+    errors, reachable, _ = check(root=str(tmp_path), allowlist={}, jobs_path=str(jobs_path))
+    assert errors == [], errors
+    assert reachable == {"entry.py", "lib.py"}
+
+
+@pytest.mark.liveseed
+def test_the_repo_passes_its_own_boundary_check():
+    """The real gate: this checkout, its allowlist and the live scheduler."""
+    errors, reachable, classified = check()
+    assert errors == [], errors
+    assert reachable, "no cron entry point resolved - the scheduler file is missing"
+    assert classified, "nothing classified - the allowlist did not load"
+
+
 if __name__ == "__main__":
     sys.exit(main())

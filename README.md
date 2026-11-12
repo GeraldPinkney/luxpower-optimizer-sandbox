@@ -87,7 +87,11 @@ list of every homelab job.
 - `luxpower_ha_sync.py`, `luxpower_watch.py` — HA telemetry and event alerts.
 - `tools/` — board tools, diagnostics and manual probes; some probes can write.
 - `tests/` — standalone test scripts and golden planner fixture.
-- `board/tasks.csv` — authoritative task board; see [board workflow](board/README.md).
+- `board/` — **not here any more.** The board of record is its own checkout,
+  `/opt/data/scripts-board` (override with `LUXPOWER_BOARD`); `tools/kanban.py` and
+  `tools/render_board_csv.py` resolve it from there. The copy that used to live in this
+  repo went stale (62 cards against 78) and the board tests were asserting that a stale
+  copy was self-consistent.
 - [Script inventory](docs/script-inventory.md) — deployment boundary. Non-solar implementations
   and their tests live outside this repo: `/opt/data/ops/` (backup/container/GitHub tools) and
   `/opt/data/nextcloud-tools/` (Nextcloud tooling and the manual restore drill). The four five-line
@@ -166,12 +170,32 @@ own temp config, so it would have passed with the deployed config missing. The f
 imports from the checkout; the second is a `liveseed` case that reads the deployment file
 by path and skips without one.
 
-The rest still run standalone (`/opt/hermes/.venv/bin/python3
-tests/test_x.py`) until they convert (TASK-44..TASK-49);
-`tests/test_legacy_shim.py` drives them as subprocesses, and
-`tests/conftest.py`'s `LEGACY_SUITES` is the single list that also keeps pytest from
-importing them. An autouse fixture redirects every state path a test could touch into
-`tmp_path`, so no run can write deployment state.
+The board and platform family (TASK-44): `test_kanban`, `test_board_render`,
+`test_repo_boundary`, `test_atomic_write_json` and `test_p64_catchup`. Three things
+changed beyond the mechanics:
+
+- **The board of record is no longer in this repo.** `board/` was a stale copy (62 cards
+  against 78) and `test_board_render` was asserting that a stale copy was
+  self-consistent. `tools/kanban.py` and `tools/render_board_csv.py` now resolve
+  `/opt/data/scripts-board` (override with `LUXPOWER_BOARD`), and the board cases are
+  `liveseed` and skip when there is no board checkout.
+- **`test_p64_catchup` no longer writes to the live tree.** It used to append a byte to
+  the live `logs/luxpower_optimizer_trial.csv`, bump its mtime and rewrite the live
+  baseline, restoring in a `finally` — a crash there left the live trial CSV modified.
+  The frozen-file cases now run on a tmp root with its own `logs/` and baseline, and the
+  parity cases run on the `store_sample` fixture. The healthy-store verdict stays a
+  `liveseed` monitor and is expected to be red while P-62 keeps the jobs paused.
+- **`test_repo_boundary` has tests of its own.** It is still a gate script (`check()` and
+  `main()` unchanged, the shim and manual runs still call it), but each error class is
+  now pinned by a case on a synthetic repo. Writing them found that the `JOB_DRIFT`
+  branch is unreachable: a file whose job runs it is reachable, so it never reaches the
+  classification loop.
+
+`LEGACY_SUITES` is now empty: every suite in the repo is an ordinary pytest case, and
+`tests/test_legacy_shim.py` skips with an empty parameter set. Removing the shim and the
+autouse state redirect is TASK-37's close-out, not a conversion. An autouse fixture still
+redirects every state path a test could touch into `tmp_path`, so no run can write
+deployment state.
 
 The golden planner fixture must remain byte-identical for documentation-only or
 behaviour-preserving work. `tests/test_repo_boundary.py` checks that each tracked
