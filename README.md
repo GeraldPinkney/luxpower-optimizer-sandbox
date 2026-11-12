@@ -191,11 +191,19 @@ changed beyond the mechanics:
   branch is unreachable: a file whose job runs it is reachable, so it never reaches the
   classification loop.
 
-`LEGACY_SUITES` is now empty: every suite in the repo is an ordinary pytest case, and
-`tests/test_legacy_shim.py` skips with an empty parameter set. Removing the shim and the
-autouse state redirect is TASK-37's close-out, not a conversion. An autouse fixture still
-redirects every state path a test could touch into `tmp_path`, so no run can write
-deployment state.
+## The conversion scaffolding is gone (TASK-37 close-out)
+
+`tests/test_legacy_shim.py`, the `LEGACY_SUITES` list, `collect_ignore`, the `CONVERTED`
+registry and the autouse `isolated_state_paths` redirect have all been deleted. Every
+suite now owns its own tmp paths, and the proof is a full run that leaves the deployment
+tree byte-identical: the state files, the logs, the store's row counts and the backups
+directory are unchanged across `pytest -q`.
+
+Deleting the redirect found one suite that had been relying on it:
+`test_ha_sync_guard.test_stdout_contract` calls `run_cli()`, which takes no state path and
+resolves `sync.STATE_FILE` at call time, so it wrote `.luxpower_sync_state.json` into the
+repo root. It now monkeypatches that constant to `tmp_path`. That is the shape of the
+whole close-out: the redirect was hiding a real leak, not preventing one.
 
 The golden planner fixture must remain byte-identical for documentation-only or
 behaviour-preserving work. `tests/test_repo_boundary.py` checks that each tracked

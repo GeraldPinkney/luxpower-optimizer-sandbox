@@ -344,11 +344,6 @@
     "owner": "optimizer",
     "reason": "TASK-38: pytest config plus LEGACY_SUITES, the single list driving both the shim and collect_ignore"
   },
-  "tests/test_legacy_shim.py": {
-    "role": "test",
-    "owner": "optimizer",
-    "reason": "TASK-38: runs each unconverted suite as a subprocess so one pytest command covers everything; asserts exit 0, no failed check and non-empty output"
-  },
   "tests/heartbeat_harness.py": {
     "role": "test",
     "owner": "optimizer",

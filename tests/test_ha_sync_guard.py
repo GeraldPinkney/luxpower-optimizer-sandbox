@@ -226,7 +226,10 @@ def test_retry_recovery(tmp_path, ha_writes):
 
 # --- the stdout contract the cron job delivers on --------------------------
 
-def test_stdout_contract(ha_writes, capsys):
+def test_stdout_contract(ha_writes, capsys, tmp_path, monkeypatch):
+    # run_cli() takes no state path, so it resolves sync.STATE_FILE at call time; point
+    # that at tmp_path or the case writes .luxpower_sync_state.json into the repo root
+    monkeypatch.setattr(sync, "STATE_FILE", str(tmp_path / "state.json"))
     rc_ok = sync.run_cli(fetch=lambda: LIVE)
     out = capsys.readouterr()
     assert rc_ok == 0 and out.out == "", \
