@@ -34,6 +34,9 @@ def raw_events():
     ]
 
 
+pytestmark = pytest.mark.usefixtures("isolated_state")
+
+
 @pytest.fixture
 def mutes(tmp_path, monkeypatch):
     """The mute file the watchdog reads, inside tmp_path."""

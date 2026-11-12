@@ -9,6 +9,7 @@ Nothing here may read the live store: tests that need a database build one in a
 temp directory.
 """
 import os
+import sys
 
 import pytest
 
@@ -70,3 +71,32 @@ def heartbeat(tmp_path, monkeypatch):
     """
     from heartbeat_harness import HeartbeatHarness
     return HeartbeatHarness(tmp_path, monkeypatch)
+
+
+@pytest.fixture
+def isolated_state(tmp_path, monkeypatch):
+    """Pin the ambient state a suite must not inherit from the tree it runs in.
+
+    The production code resolves these at call time from the repo root, so a suite that
+    exercises it reads whatever the *deployment* has: a real mute file, a real
+    `.luxpower_db_config.json` that switches the store to sqlite, real logs. In a
+    worktree those files are absent and the same suite passes, which is why this used to
+    be an autouse fixture - and why deleting it surfaced 15 failures in the deployment
+    tree. It is opt-in now: a file that needs it says so with
+    `pytestmark = pytest.mark.usefixtures("isolated_state")`, so the dependency is
+    visible instead of global.
+    """
+    state = tmp_path / ".luxpower_sync_state.json"
+    mute = tmp_path / ".luxpower_alert_mute.json"
+    monkeypatch.setenv("LUXPOWER_SYNC_STATE", str(state))
+    monkeypatch.setenv("LUXPOWER_ALERT_MUTE", str(mute))
+    monkeypatch.setenv("LUXPOWER_DATA_DIR", str(tmp_path / "logs"))
+    monkeypatch.setenv("LUXPOWER_DB_CONFIG", str(tmp_path / "switch.json"))
+    (tmp_path / "logs").mkdir(exist_ok=True)
+    for module_name, attribute, value in (("luxpower_ha_sync", "STATE_FILE", state),
+                                          ("luxpower_watch", "MUTE_FILE", mute)):
+        module = sys.modules.get(module_name)
+        if module is not None:
+            monkeypatch.setattr(module, attribute, str(value))
+            assert str(tmp_path) in getattr(module, attribute), \
+                f"{module_name}.{attribute} still points outside tmp_path"

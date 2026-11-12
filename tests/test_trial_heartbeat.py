@@ -11,9 +11,13 @@ the `heartbeat` fixture and re-establishes only the precondition it actually nee
 """
 import os
 
+import pytest
+
 import luxpower_trial_heartbeat as hb
 from heartbeat_harness import (DAY, DAY1, EVENING, HEALTHY_JOBS, NOON, PAUSED_JOBS,
                                at, both, morning, stale_soc)
+
+pytestmark = pytest.mark.usefixtures("isolated_state")
 
 
 def _digest(path):

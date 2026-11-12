@@ -11,7 +11,12 @@ import csv
 import datetime
 import importlib.util
 import os
+
+import pytest
 import sys
+
+pytestmark = pytest.mark.usefixtures("isolated_state")
+
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)

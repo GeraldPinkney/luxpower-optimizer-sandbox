@@ -38,6 +38,8 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO_ROOT)
 import luxpower_optimizer as lpo  # noqa: E402
 
+pytestmark = pytest.mark.usefixtures("isolated_state")
+
 SCRIPT_PATH = os.path.join(REPO_ROOT, "luxpower_optimizer.py")
 # Read-only evidence from the deployment tree: the inverter's own parameter
 # snapshot. A worktree has none of its own, and the comparison is against hardware.

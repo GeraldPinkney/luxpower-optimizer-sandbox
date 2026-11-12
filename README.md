@@ -194,16 +194,27 @@ changed beyond the mechanics:
 ## The conversion scaffolding is gone (TASK-37 close-out)
 
 `tests/test_legacy_shim.py`, the `LEGACY_SUITES` list, `collect_ignore`, the `CONVERTED`
-registry and the autouse `isolated_state_paths` redirect have all been deleted. Every
-suite now owns its own tmp paths, and the proof is a full run that leaves the deployment
-tree byte-identical: the state files, the logs, the store's row counts and the backups
-directory are unchanged across `pytest -q`.
+registry and the autouse `isolated_state_paths` redirect have all been deleted.
 
-Deleting the redirect found one suite that had been relying on it:
+What replaced the redirect is an **opt-in** fixture, `isolated_state`, and six files
+declare that they need it with `pytestmark = pytest.mark.usefixtures("isolated_state")`:
+`test_luxpower_watch`, `test_db_mirror`, `test_luxpower_optimizer_trial_log`,
+`test_trial_heartbeat`, `test_forecast_daily_review` and `test_luxpower_optimizer`. The
+dependency is now visible per file instead of global.
+
+That distinction is the whole point of the close-out. Deleting the autouse fixture and
+running in a worktree still passed - and running in the **deployment** tree failed 15
+cases, because the production code resolves these paths at call time from the repo root:
+a real `.luxpower_alert_mute.json`, a real `.luxpower_db_config.json` that switches the
+store to sqlite, real logs. The redirect had been hiding that ambient dependency, not
+preventing a write. Two smaller leaks surfaced the same way:
 `test_ha_sync_guard.test_stdout_contract` calls `run_cli()`, which takes no state path and
 resolves `sync.STATE_FILE` at call time, so it wrote `.luxpower_sync_state.json` into the
-repo root. It now monkeypatches that constant to `tmp_path`. That is the shape of the
-whole close-out: the redirect was hiding a real leak, not preventing one.
+repo root; it now monkeypatches that constant to `tmp_path`.
+
+The proof is now both trees: `pytest -q` in a worktree and in the deployment tree both
+give 392 passed / 1 failed (the real P-62 store verdict), and the deployment tree's state
+files, logs, store row counts and backups directory are byte-identical across the run.
 
 The golden planner fixture must remain byte-identical for documentation-only or
 behaviour-preserving work. `tests/test_repo_boundary.py` checks that each tracked

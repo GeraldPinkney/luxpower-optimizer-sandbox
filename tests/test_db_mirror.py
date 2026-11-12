@@ -20,6 +20,8 @@ import luxpower_common as lpc
 import luxpower_db as ldb
 import luxpower_optimizer as opt  # noqa: F401  (the flat-write contract case drives it)
 
+pytestmark = pytest.mark.usefixtures("isolated_state")
+
 RECORD = {
     "timestamp": "2026-11-11T10:05:00+00:00", "execution_pass": "PASS_1_MORNING",
     "physical_soc": "62.0", "virtual_soc": "61.5", "solar_forecast_today_kwh": "4.2",

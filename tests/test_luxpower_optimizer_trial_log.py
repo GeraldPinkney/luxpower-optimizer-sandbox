@@ -21,6 +21,8 @@ import pytest
 
 import luxpower_optimizer_trial_log as t
 
+pytestmark = pytest.mark.usefixtures("isolated_state")
+
 UTC = datetime.timezone.utc
 
 STORED_ROW = {
