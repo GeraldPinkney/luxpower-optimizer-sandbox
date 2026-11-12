@@ -358,5 +358,15 @@
     "role": "test",
     "owner": "optimizer",
     "reason": "TASK-40: P-59 derived known-fault window - suppression of expected conditions, surprises still alert, cleared notice once, and the 3h unreadable-portal tolerance"
+  },
+  "tools/repair_trial_log_from_csv.py": {
+    "role": "cli_tool",
+    "owner": "optimizer",
+    "reason": "TASK-57: re-import trial_log from the trial CSV and drop rows the CSV does not have; dry-run by default"
+  },
+  "tests/test_repair_trial_log.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "TASK-57: the repair tool's dry-run/apply/idempotence and the parity checker's mutable-state rule"
   }
 }
