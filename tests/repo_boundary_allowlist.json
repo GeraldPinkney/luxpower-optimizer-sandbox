@@ -139,11 +139,6 @@
     "owner": "optimizer",
     "reason": "TASK-34 atomic artifact writes"
   },
-  "tests/test_board_render.py": {
-    "role": "test",
-    "owner": "optimizer",
-    "reason": "P-52 lossless board, full-document coverage and authority regression tests"
-  },
   "tests/test_db_mirror.py": {
     "role": "test",
     "owner": "optimizer",
@@ -198,11 +193,6 @@
     "role": "test",
     "owner": "optimizer",
     "reason": "schema contract"
-  },
-  "tests/test_kanban.py": {
-    "role": "test",
-    "owner": "gerald",
-    "reason": "tests for tools/kanban.py"
   },
   "tests/test_luxpower_optimizer.py": {
     "role": "test",
@@ -299,11 +289,6 @@
     "owner": "optimizer",
     "reason": "per-plane Forecast.Solar accuracy probe (P-43)"
   },
-  "tools/kanban.py": {
-    "role": "cli_tool",
-    "owner": "gerald",
-    "reason": "CSV-backed kanban board CLI (3640ff4): renders/validates/edits board/tasks.csv, no cron"
-  },
   "tools/migrate_csv_to_sqlite.py": {
     "role": "cli_tool",
     "owner": "optimizer",
@@ -313,21 +298,6 @@
     "role": "cli_tool",
     "owner": "optimizer",
     "reason": "read-only cloud write-path probe"
-  },
-  "tools/render_board.py": {
-    "role": "ops",
-    "owner": "optimizer",
-    "reason": "P-52 CSV-backed board rendering/compatibility tooling; no inverter access"
-  },
-  "tools/render_board_csv.py": {
-    "role": "ops",
-    "owner": "optimizer",
-    "reason": "P-52 CSV-backed board rendering/compatibility tooling; no inverter access"
-  },
-  "tools/render_board_v2.py": {
-    "role": "ops",
-    "owner": "optimizer",
-    "reason": "P-52 CSV-backed board rendering/compatibility tooling; no inverter access"
   },
   "tools/repair_optimizer_history_schema.py": {
     "role": "cli_tool",
@@ -343,11 +313,6 @@
     "role": "cli_tool",
     "owner": "optimizer",
     "reason": "TASK-57: re-import trial_log from the trial CSV and drop rows the CSV does not have; dry-run by default"
-  },
-  "tools/splice_v2.py": {
-    "role": "ops",
-    "owner": "optimizer",
-    "reason": "P-52 CSV-backed board rendering/compatibility tooling; no inverter access"
   },
   "tools/test_forced_discharge_write.py": {
     "role": "cli_tool",
