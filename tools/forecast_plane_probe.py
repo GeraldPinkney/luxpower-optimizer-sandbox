@@ -19,7 +19,6 @@ Read-only against Home Assistant: no service calls that change state.
 """
 
 import argparse
-import csv
 import datetime
 import json
 import os
@@ -124,45 +123,29 @@ def _table(path):
 
 
 def _read(path):
+    """Rows for a capture/score path, from the store (TASK-55: there is no CSV)."""
     table = _table(path)
-    if table:
-        import luxpower_db as ldb
-        if ldb.read_mode() == "sqlite":
-            rows = ldb.phase2_rows_safe(table)
-            if rows is not None:
-                return rows
-    if not os.path.exists(path):
-        return []
-    with open(path, newline="") as f:
-        return list(csv.DictReader(f))
+    if table is None:
+        raise ValueError(f"no store table for {path!r}; the CSV fallback is gone (TASK-55)")
+    import luxpower_db as ldb
+    return ldb.phase2_rows_safe(table) or []
 
 
-def _append(path, fields, row):
+def _append(path, row):
+    """Store one capture/score row (TASK-54: the CSV is no longer written)."""
     table = _table(path)
-    if table:
-        import luxpower_db as ldb
-        if not ldb.flat_write():
-            ldb.write(table, row)
-            return
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    new = not os.path.exists(path) or os.path.getsize(path) == 0
-    lpc.guard_csv_header(path, fields, label=os.path.basename(path))
-    with open(path, "a", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
-        if new:
-            w.writeheader()
-        w.writerow(row)
-    if table:
-        import luxpower_db as ldb
-        ldb.write(table, row)
+    if table is None:
+        raise ValueError(f"no store table for {path!r}; the CSV fallback is gone (TASK-54)")
+    import luxpower_db as ldb
+    ldb.write(table, row)
 
 
-def capture(day=None, env=None, fetch_fn=None, capture_csv=CAPTURE_CSV, planes_fn=None):
+def capture(day=None, env=None, fetch_fn=None, planes_fn=None):
     """Snapshot each entry's curve for `day`. Skips entries already captured."""
     env = env or load_env()
     day = day or datetime.datetime.now().astimezone().date()
     planes = (planes_fn or entry_planes)(env)
-    existing = {(r["operating_day"], r["entry_id"]) for r in _read(capture_csv)}
+    existing = {(r["operating_day"], r["entry_id"]) for r in _read(CAPTURE_CSV)}
     rows = []
     for entry_id, resp in _entries(env, fetch_fn):
         if (day.isoformat(), entry_id) in existing:
@@ -185,7 +168,7 @@ def capture(day=None, env=None, fetch_fn=None, capture_csv=CAPTURE_CSV, planes_f
             "hours": len(curve),
             "hourly_wh_json": json.dumps({str(k): round(v, 1) for k, v in sorted(curve.items())}),
         }
-        _append(capture_csv, CAPTURE_FIELDS, row)
+        _append(CAPTURE_CSV, row)
         rows.append(row)
     return rows
 
@@ -221,7 +204,7 @@ def load_groups(path=GROUPS_JSON):
     return out
 
 
-def _score_curve(curve_kwh, actual_by_hour, day, entry_id, label, score_csv, done):
+def _score_curve(curve_kwh, actual_by_hour, day, entry_id, label, done):
     """Score one forecast curve against the measured hourly PV."""
     if (day.isoformat(), entry_id) in done:
         return None
@@ -244,12 +227,11 @@ def _score_curve(curve_kwh, actual_by_hour, day, entry_id, label, score_csv, don
         "mae_w": round(mae_w, 1) if mae_w is not None else "",
         "hours_scored": len(pairs),
     }
-    _append(score_csv, SCORE_FIELDS, row)
+    _append(SCORE_CSV, row)
     return row
 
 
-def score_day(day, env=None, capture_csv=CAPTURE_CSV, score_csv=SCORE_CSV, history_fn=None,
-              groups=None, tz=None):
+def score_day(day, env=None, history_fn=None, groups=None, tz=None):
     """Score every captured plane curve, plus every configured group, for `day`."""
     env = env or load_env()
     history_fn = history_fn or lpc.fetch_history
@@ -257,15 +239,15 @@ def score_day(day, env=None, capture_csv=CAPTURE_CSV, score_csv=SCORE_CSV, histo
     start, end = lpc.window_bounds(day, lpc.DAY_START_HOUR, lpc.DAY_START_HOUR + 24)
     samples = history_fn(env, SOLAR_POWER_ENTITY, start, end)
     actual_by_hour = hourly_kwh(samples, start, end, tz=tz)
-    done = {(r["operating_day"], r["entry_id"]) for r in _read(score_csv)}
-    captured = [r for r in _read(capture_csv) if r["operating_day"] == day.isoformat()]
+    done = {(r["operating_day"], r["entry_id"]) for r in _read(SCORE_CSV)}
+    captured = [r for r in _read(CAPTURE_CSV) if r["operating_day"] == day.isoformat()]
     rows = []
     per_entry = {}
     for r in captured:
         curve = {int(k): float(v) / 1000.0 for k, v in json.loads(r["hourly_wh_json"]).items()}
         per_entry[r["entry_id"]] = curve
         row = _score_curve(curve, actual_by_hour, day, r["entry_id"], r.get("label", ""),
-                           score_csv, done)
+                           done)
         if row:
             rows.append(row)
     for name, spec in groups.items():
@@ -284,7 +266,7 @@ def score_day(day, env=None, capture_csv=CAPTURE_CSV, score_csv=SCORE_CSV, histo
             cap = f"/cap{int(spec['cap_w'])}" if spec["cap_w"] else ""
             row = _score_curve(merged, actual_by_hour, day, f"group:{name}{tag}{cap}",
                                f"group:{name}({len(spec['entries'])} planes){tag}{cap}",
-                               score_csv, done)
+                               done)
             if row:
                 rows.append(row)
     return rows
@@ -327,8 +309,8 @@ def hourly_kwh(samples, start, end, tz=None):
     return total
 
 
-def report(score_csv=SCORE_CSV):
-    rows = _read(score_csv)
+def report():
+    rows = _read(SCORE_CSV)
     if not rows:
         return "no scored days yet"
     by_label = {}

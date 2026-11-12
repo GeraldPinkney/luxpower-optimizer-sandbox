@@ -15,7 +15,6 @@ Exit is 0 on success; any failure raises (alert-on-failure cron policy).
 No inverter or battery writes.
 """
 
-import csv
 import datetime
 import json
 import os
@@ -30,6 +29,7 @@ import luxpower_common as lpc  # noqa: E402
 
 LOGS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "logs")
 ALT_SCORES_CSV = os.path.join(LOGS, "forecast_alt_scores.csv")
+SHADOW_SCORES_CSV = os.path.join(LOGS, "luxpower_shadow_score.csv")
 LAT = float(os.environ.get("HOME_LAT", "51.4357051"))
 LON = float(os.environ.get("HOME_LON", "-0.9527968"))
 TZ = "Europe/London"
@@ -76,18 +76,13 @@ def _table(path):
     return _TABLES.get(os.path.abspath(path))
 
 
-def _read(path, fields):
+def _read(path):
+    """Rows for a capture/score path, from the store (TASK-55: there is no CSV)."""
     table = _table(path)
-    if table:
-        import luxpower_db as ldb
-        if ldb.read_mode() == "sqlite":
-            rows = ldb.phase2_rows_safe(table)
-            if rows is not None:
-                return rows
-    if not os.path.exists(path):
-        return []
-    with open(path, newline="") as f:
-        return list(csv.DictReader(f))
+    if table is None:
+        raise ValueError(f"no store table for {path!r}; the CSV fallback is gone (TASK-55)")
+    import luxpower_db as ldb
+    return ldb.phase2_rows_safe(table) or []
 
 
 HA_ENV_FILE = "/opt/data/.homeassistant.env"
@@ -129,25 +124,14 @@ def score_alt_day(day, ghi_by_hour, actual, history_k=None):
         "error_pct": round((forecast - actual) / actual * 100.0, 1),
     }
     import luxpower_db as ldb
-    if not ldb.flat_write():
-        ldb.write("forecast_alt_scores", row)
-        return row
-    lpc.guard_csv_header(ALT_SCORES_CSV, ALT_FIELDS, label="alternative forecast scores")
-    is_new = not os.path.exists(ALT_SCORES_CSV) or os.path.getsize(ALT_SCORES_CSV) == 0
-    with open(ALT_SCORES_CSV, "a", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=ALT_FIELDS)
-        if is_new:
-            w.writeheader()
-        w.writerow(row)
     ldb.write("forecast_alt_scores", row)
     return row
 
 
-def review(shadow_csv=os.path.join(LOGS, "luxpower_shadow_score.csv"),
-           alt_csv=ALT_SCORES_CSV, window=7):
+def review(window=7):
     """Compact daily review string over the last `window` scored days."""
-    shadow = _read(shadow_csv, None)
-    alt = _read(alt_csv, ALT_FIELDS)
+    shadow = _read(SHADOW_SCORES_CSV)
+    alt = _read(ALT_SCORES_CSV)
     if not shadow:
         return "no shadow scores yet"
     latest_day = shadow[-1]["operating_day"]
@@ -180,20 +164,19 @@ def review(shadow_csv=os.path.join(LOGS, "luxpower_shadow_score.csv"),
 
 def main(argv):
     day = datetime.date.today() - datetime.timedelta(days=1)
-    shadow_csv = os.path.join(LOGS, "luxpower_shadow_score.csv")
-    shadow = _read(shadow_csv, None)
-    done_days = {r["operating_day"] for r in _read(ALT_SCORES_CSV, ALT_FIELDS)}
+    shadow = _read(SHADOW_SCORES_CSV)
+    done_days = {r["operating_day"] for r in _read(ALT_SCORES_CSV)}
     if day.isoformat() in done_days:
         pass  # idempotent: never re-append a scored day
     else:
         ghi = om_historical_forecast(day)
         actual = actual_kwh(day)
         history_k = []
-        for r in _read(ALT_SCORES_CSV, ALT_FIELDS):
+        for r in _read(ALT_SCORES_CSV):
             if r["actual_kwh"] and float(r["actual_kwh"]) > 0.05:
                 history_k.append(float(r["actual_kwh"]) / float(r["ghi_kwh_m2"]))
         score_alt_day(day, ghi, actual, history_k=history_k)
-    print(review(shadow_csv=shadow_csv))
+    print(review())
     return 0
 
 

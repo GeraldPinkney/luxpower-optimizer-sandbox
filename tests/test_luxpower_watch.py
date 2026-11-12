@@ -6,14 +6,14 @@ and its stdout contract are pinned here.
 
 Converted from the script-style runner (TASK-40). The check labels are kept
 verbatim as assertion messages so a failure still reads the same. Two hermeticity
-changes: the mute file is a tmp_path path instead of a module constant pointing at
-the deployment tree, and the portal login is stubbed - test_portal_credentials owns
-the credential path, and exercising stdout must not need a real login.
+changes: the mute list lives in the isolated store instead of a module constant
+pointing at the deployment tree (TASK-55: there is no mute file), and the portal
+login is stubbed - test_portal_credentials owns the credential path, and exercising
+stdout must not need a real login.
 """
-import json
-
 import pytest
 
+import luxpower_db as ldb
 import luxpower_watch as w
 
 W000_KEY = "W000|Communication failure with battery"
@@ -38,23 +38,16 @@ pytestmark = pytest.mark.usefixtures("isolated_state")
 
 
 @pytest.fixture
-def mutes(tmp_path, monkeypatch):
-    """The mute file the watchdog reads, inside tmp_path."""
-    path = tmp_path / ".luxpower_alert_mute.json"
-    monkeypatch.setattr(w, "MUTE_FILE", str(path))
-
+def mutes():
+    """The mute list the watchdog reads, in the isolated store (TASK-55)."""
     class Mutes:
-        file = path
-
         @staticmethod
         def write(keys, muted_at="2026-11-10T12:00:00+00:00"):
-            path.write_text(json.dumps({"muted": [{"key": k, "muted_at": muted_at}
-                                                  for k in keys]}), encoding="utf-8")
-            return path
+            ldb.write("mute", [{"key": k, "muted_at": muted_at} for k in keys])
 
         @staticmethod
         def read():
-            return [m["key"] for m in json.loads(path.read_text(encoding="utf-8"))["muted"]]
+            return [m["key"] for m in ldb.mutes()]
 
     Mutes.write([])
     return Mutes
@@ -134,7 +127,7 @@ def test_two_muted_events_are_both_silent(mutes, run_main, capsys):
     out, _ = captured(run_main, capsys)
     assert out == "", "two muted events are both silent"
     assert mutes.read() == [W000_KEY, W005_KEY], \
-        "the mute file is not rewritten while events stay active"
+        "the mute list is not rewritten while events stay active"
 
 
 def test_a_mute_whose_event_cleared_is_announced_once(mutes, run_main, capsys):
@@ -143,7 +136,7 @@ def test_a_mute_whose_event_cleared_is_announced_once(mutes, run_main, capsys):
     assert out.count("event recovered") == 1, \
         "a mute whose event has cleared is announced once"
     assert "2026-11-10T12:00:00" in out, "the recovery line carries the mute timestamp"
-    assert mutes.read() == [], "the cleared mute is dropped from the file"
+    assert mutes.read() == [], "the cleared mute is dropped from the store"
     assert "W000" in out, "the still-active events are reported in that same run"
 
 

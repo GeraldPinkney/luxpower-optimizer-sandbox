@@ -10,7 +10,11 @@ import datetime
 import importlib.util
 import json
 import os
+
+import pytest
 import sys
+
+pytestmark = pytest.mark.usefixtures("isolated_state")
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -55,17 +59,16 @@ def test_capture_dedupes_per_entry_and_skips_empty_days(tmp_path):
     entries = [("E1", resp(DAY, {10: 1000})), ("E2", resp(DAY, {})), ("E3", resp(DAY, {11: 500}))]
     planes = {"E1": {"azimuth": 180, "declination": 25, "modules_power": 4000,
                      "damping_morning": 0.0, "damping_evening": 0.0, "inverter_size": None}}
-    rows = probe.capture(DAY, env={}, fetch_fn=lambda e: entries, capture_csv=cap, planes_fn=lambda e: planes)
+    rows = probe.capture(DAY, env={}, fetch_fn=lambda e: entries, planes_fn=lambda e: planes)
     assert len(rows) == 2, rows                       # E2 has no curve for the day
     assert {r["entry_id"] for r in rows} == {"E1", "E3"}
-    again = probe.capture(DAY, env={}, fetch_fn=lambda e: entries, capture_csv=cap, planes_fn=lambda e: planes)
+    again = probe.capture(DAY, env={}, fetch_fn=lambda e: entries, planes_fn=lambda e: planes)
     assert again == [], "second capture must not duplicate rows"
 
 
 def test_capture_stores_forecast_total_in_kwh(tmp_path):
     cap = str(tmp_path / "cap.csv")
-    rows = probe.capture(DAY, env={}, fetch_fn=lambda e: [("E1", resp(DAY, {10: 1500, 11: 500}))],
-                         capture_csv=cap, planes_fn=lambda e: {"E1": {}})
+    rows = probe.capture(DAY, env={}, fetch_fn=lambda e: [("E1", resp(DAY, {10: 1500, 11: 500}))], planes_fn=lambda e: {"E1": {}})
     assert rows[0]["forecast_kwh"] == 2.0, rows[0]
     assert json.loads(rows[0]["hourly_wh_json"])["10"] == 1500.0
 
@@ -73,8 +76,7 @@ def test_capture_stores_forecast_total_in_kwh(tmp_path):
 def test_score_splits_morning_and_evening_and_is_idempotent(tmp_path):
     cap, sc = str(tmp_path / "cap.csv"), str(tmp_path / "score.csv")
     # forecast: 1 kWh at hour 9 (morning), 2 kWh at hour 17 (evening)
-    probe.capture(DAY, env={}, fetch_fn=lambda e: [("E1", resp(DAY, {9: 1000, 17: 2000}))],
-                  capture_csv=cap, planes_fn=lambda e: {"E1": {"azimuth": 180, "declination": 25,
+    probe.capture(DAY, env={}, fetch_fn=lambda e: [("E1", resp(DAY, {9: 1000, 17: 2000}))], planes_fn=lambda e: {"E1": {"azimuth": 180, "declination": 25,
                                                                "modules_power": 4000,
                                                                "damping_morning": 0.0,
                                                                "damping_evening": 0.0,
@@ -85,7 +87,7 @@ def test_score_splits_morning_and_evening_and_is_idempotent(tmp_path):
                (datetime.datetime(2026, 10, 20, 10, 0, tzinfo=TZ), 0.0),
                (datetime.datetime(2026, 10, 20, 17, 0, tzinfo=TZ), 2000.0),
                (datetime.datetime(2026, 10, 20, 18, 0, tzinfo=TZ), 0.0)]
-    rows = probe.score_day(DAY, env={}, capture_csv=cap, score_csv=sc, groups={},
+    rows = probe.score_day(DAY, env={}, groups={},
                            history_fn=lambda e, entity, s, t: samples)
     assert len(rows) == 1, rows
     r = rows[0]
@@ -94,7 +96,7 @@ def test_score_splits_morning_and_evening_and_is_idempotent(tmp_path):
     assert r["bias_ratio"] == 1.2, r
     assert r["morning_actual_kwh"] == 0.5 and r["evening_actual_kwh"] == 2.0, r
     assert r["morning_forecast_kwh"] == 1.0 and r["evening_forecast_kwh"] == 2.0, r
-    again = probe.score_day(DAY, env={}, capture_csv=cap, score_csv=sc, groups={},
+    again = probe.score_day(DAY, env={}, groups={},
                             history_fn=lambda e, entity, s, t: samples)
     assert again == [], "scoring twice must not duplicate rows"
 
@@ -107,12 +109,12 @@ def test_group_scores_planes_as_one_forecast(tmp_path):
                        "damping_morning": 0.0, "damping_evening": 0.0, "inverter_size": None},
               "WEST": {"azimuth": 270, "declination": 25, "modules_power": 2000,
                        "damping_morning": 0.0, "damping_evening": 0.0, "inverter_size": None}}
-    probe.capture(DAY, env={}, fetch_fn=lambda e: entries, capture_csv=cap, planes_fn=lambda e: planes)
+    probe.capture(DAY, env={}, fetch_fn=lambda e: entries, planes_fn=lambda e: planes)
     samples = [(datetime.datetime(2026, 10, 20, 8, 0, tzinfo=TZ), 700.0),
                (datetime.datetime(2026, 10, 20, 10, 0, tzinfo=TZ), 0.0),
                (datetime.datetime(2026, 10, 20, 17, 0, tzinfo=TZ), 1000.0),
                (datetime.datetime(2026, 10, 20, 19, 0, tzinfo=TZ), 0.0)]
-    rows = probe.score_day(DAY, env={}, capture_csv=cap, score_csv=sc,
+    rows = probe.score_day(DAY, env={},
                            groups={"EW": {"entries": ["EAST", "WEST"], "scales": [1.0], "cap_w": None}},
                            history_fn=lambda e, entity, s, t: samples)
     group = [r for r in rows if r["entry_id"] == "group:EW"]
@@ -129,8 +131,7 @@ def test_group_scale_and_cap_fit_capacity_from_actuals(tmp_path):
     """Doubling a plane's kWp doubles its curve; the AC cap flattens the peak."""
     cap, sc = str(tmp_path / "cap.csv"), str(tmp_path / "score.csv")
     # 2 kWh in one hour = 2000 W average, i.e. an unclipped hour at the cap.
-    probe.capture(DAY, env={}, fetch_fn=lambda e: [("WEST", resp(DAY, {12: 2000}))],
-                  capture_csv=cap, planes_fn=lambda e: {"WEST": {"azimuth": 270, "declination": 25,
+    probe.capture(DAY, env={}, fetch_fn=lambda e: [("WEST", resp(DAY, {12: 2000}))], planes_fn=lambda e: {"WEST": {"azimuth": 270, "declination": 25,
                                                                 "modules_power": 2000,
                                                                 "damping_morning": 0.0,
                                                                 "damping_evening": 0.0,
@@ -138,7 +139,7 @@ def test_group_scale_and_cap_fit_capacity_from_actuals(tmp_path):
     samples = [(datetime.datetime(2026, 10, 20, 12, 0, tzinfo=TZ), 2500.0),
                (datetime.datetime(2026, 10, 20, 13, 0, tzinfo=TZ), 0.0)]
     groups = {"EW": {"entries": ["WEST"], "scales": [1.0, 2.0], "cap_w": 3600}}
-    rows = probe.score_day(DAY, env={}, capture_csv=cap, score_csv=sc, groups=groups,
+    rows = probe.score_day(DAY, env={}, groups=groups,
                            history_fn=lambda e, entity, s, t: samples)
     by_id = {r["entry_id"]: r for r in rows}
     assert by_id["group:EW/cap3600"]["forecast_kwh"] == 2.0, rows   # 2000 W, under the cap
@@ -182,13 +183,20 @@ def test_hourly_kwh_splits_across_hour_boundary():
     assert round(by_hour.get(12, 0.0), 4) == 0.0, by_hour
 
 
-def test_report_summarises_bias_by_plane(tmp_path):
-    sc = str(tmp_path / "score.csv")
-    with open(sc, "w") as f:
-        f.write("scored_at,operating_day,entry_id,label,forecast_kwh,actual_kwh,error_pct,bias_ratio,"
-                "morning_forecast_kwh,morning_actual_kwh,evening_forecast_kwh,evening_actual_kwh,mae_w,hours_scored\n")
-        f.write("t,2026-10-20,E1,az180,4.0,2.0,100.0,2.0,1,1,1,1,100,10\n")
-        f.write("t,2026-10-21,E1,az180,3.0,2.0,50.0,1.5,1,1,1,1,80,10\n")
-    out = probe.report(sc)
+def test_report_summarises_bias_by_plane():
+    # TASK-54: the score rows live in the store, not a CSV. The key is
+    # (scored_at, entry_id), so the two days need distinct stamps.
+    import luxpower_db as ldb
+    ldb.write("forecast_planes_scores", {
+        "scored_at": "t1", "operating_day": "2026-10-20", "entry_id": "E1", "label": "az180",
+        "forecast_kwh": 4.0, "actual_kwh": 2.0, "error_pct": 100.0, "bias_ratio": 2.0,
+        "morning_forecast_kwh": 1, "morning_actual_kwh": 1, "evening_forecast_kwh": 1,
+        "evening_actual_kwh": 1, "mae_w": 100, "hours_scored": 10})
+    ldb.write("forecast_planes_scores", {
+        "scored_at": "t2", "operating_day": "2026-10-21", "entry_id": "E1", "label": "az180",
+        "forecast_kwh": 3.0, "actual_kwh": 2.0, "error_pct": 50.0, "bias_ratio": 1.5,
+        "morning_forecast_kwh": 1, "morning_actual_kwh": 1, "evening_forecast_kwh": 1,
+        "evening_actual_kwh": 1, "mae_w": 80, "hours_scored": 10})
+    out = probe.report()
     assert "az180" in out and "mean_bias_ratio=1.75" in out, out
 

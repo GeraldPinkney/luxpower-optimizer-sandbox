@@ -100,50 +100,42 @@ def _table(path):
 
 
 def read_csv(path):
+    """Rows for a capture/score path, from the store (TASK-55: there is no CSV)."""
     table = _table(path)
-    if table:
-        import luxpower_db as ldb
-        if ldb.read_mode() == "sqlite":
-            rows = ldb.phase2_rows_safe(table)
-            if rows is not None:
-                return rows
+    if table is None:
+        raise ValueError(f"no store table for {path!r}; the CSV fallback is gone (TASK-55)")
+    import luxpower_db as ldb
+    return ldb.phase2_rows_safe(table) or []
     if not os.path.exists(path):
         return []
     with open(path, newline="") as f:
         return list(csv.DictReader(f))
 
 
-def append_row(path, fields, row, dry_run=False):
+def append_row(path, row, dry_run=False):
+    """Store one capture/score row.
+
+    TASK-54: the CSV is no longer written, so `fields` is gone with it and `path` is
+    only used to resolve the table. A path that maps to no table is a programming
+    error now - it used to fall through to a CSV write that nothing reads.
+    """
     if dry_run:
         return
     table = _table(path)
-    if table:
-        import luxpower_db as ldb
-        if not ldb.flat_write():
-            ldb.write(table, row)
-            return
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    lpc.guard_csv_header(path, fields, label=os.path.basename(path))
-    new = not os.path.exists(path) or os.path.getsize(path) == 0
-    with open(path, "a", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
-        if new:
-            w.writeheader()
-        w.writerow(row)
-    if table:
-        import luxpower_db as ldb
-        ldb.write(table, row)
+    if table is None:
+        raise ValueError(f"no store table for {path!r}; the CSV fallback is gone (TASK-54)")
+    import luxpower_db as ldb
+    ldb.write(table, row)
 
 
 # --------------------------------------------------------------------------
 # capture
 # --------------------------------------------------------------------------
-def capture(day=None, env=None, forecast_fn=None, capture_csv=CAPTURE_CSV,
-            dry_run=False, version=None):
+def capture(day=None, env=None, forecast_fn=None, dry_run=False, version=None):
     """Snapshot `day`'s hourly forecast once. Returns the row, or None if already captured."""
     day = day or datetime.datetime.now().astimezone().date()
     if any((r.get("operating_day") or "").strip() == day.isoformat()
-           for r in read_csv(capture_csv)):
+           for r in read_csv(CAPTURE_CSV)):
         return None                                   # already captured today
     forecast_fn = forecast_fn or (lambda e, d: opt.get_hourly_solar_forecast(e, day=d))
     hourly = forecast_fn(env or {}, day) or {}
@@ -163,7 +155,7 @@ def capture(day=None, env=None, forecast_fn=None, capture_csv=CAPTURE_CSV,
         "forecast_hours": len(hourly),
         "notes": ";".join(notes),
     }
-    append_row(capture_csv, CAPTURE_FIELDS, row, dry_run=dry_run)
+    append_row(CAPTURE_CSV, row, dry_run=dry_run)
     return row
 
 
@@ -209,12 +201,12 @@ def build_score_row(day, forecast_kwh, parser_version, env, history_fn=None,
     }
 
 
-def pending_captures(now=None, capture_csv=CAPTURE_CSV, score_csv=SCORE_CSV):
+def pending_captures(now=None):
     """Captured days that are complete and not yet scored."""
     last_complete = lpc.default_operating_day(now)
-    scored = {(r.get("operating_day") or "").strip() for r in read_csv(score_csv)}
+    scored = {(r.get("operating_day") or "").strip() for r in read_csv(SCORE_CSV)}
     out = []
-    for r in read_csv(capture_csv):
+    for r in read_csv(CAPTURE_CSV):
         day_s = (r.get("operating_day") or "").strip()
         if not day_s or day_s in scored:
             continue
@@ -233,15 +225,14 @@ def pending_captures(now=None, capture_csv=CAPTURE_CSV, score_csv=SCORE_CSV):
     return out
 
 
-def score_pending(env, history_fn=None, capture_csv=CAPTURE_CSV, score_csv=SCORE_CSV,
-                  dry_run=False, now=None, version=None):
+def score_pending(env, history_fn=None, dry_run=False, now=None, version=None):
     rows = []
-    for cap in pending_captures(now, capture_csv, score_csv):
+    for cap in pending_captures(now):
         day = datetime.date.fromisoformat(cap["operating_day"])
         row = build_score_row(day, cap.get("solar_forecast_kwh"),
                               cap.get("forecast_parser_version"), env,
                               history_fn=history_fn, version=version)
-        append_row(score_csv, SCORE_FIELDS, row, dry_run=dry_run)
+        append_row(SCORE_CSV, row, dry_run=dry_run)
         rows.append(row)
     return rows
 
@@ -262,12 +253,10 @@ def main(argv=None):
     ap.add_argument("--score-only", action="store_true")
     ap.add_argument("--summary", type=int, metavar="N", help="median error over the last N scores")
     ap.add_argument("--no-write", action="store_true", help="report, append nothing")
-    ap.add_argument("--capture-csv", default=CAPTURE_CSV)
-    ap.add_argument("--score-csv", default=SCORE_CSV)
     args = ap.parse_args(argv)
 
     if args.summary:
-        n, med, mae = summarise(args.score_csv, args.summary)
+        n, med, mae = summarise(SCORE_CSV, args.summary)
         if n == 0:
             print("shadow: no scored days yet")
             return 0
@@ -282,13 +271,12 @@ def main(argv=None):
 
     if not args.score_only:
         day = datetime.date.fromisoformat(args.day) if args.day else None
-        row = capture(day, env, capture_csv=args.capture_csv, dry_run=args.no_write)
+        row = capture(day, env, dry_run=args.no_write)
         if row and args.no_write:
             print("capture: " + ", ".join(f"{k}={v}" for k, v in row.items()))
 
     if not args.capture_only:
-        for row in score_pending(env, capture_csv=args.capture_csv,
-                                 score_csv=args.score_csv, dry_run=args.no_write):
+        for row in score_pending(env, dry_run=args.no_write):
             print(f"SHADOW {row['operating_day']}: forecast {row['solar_forecast_kwh']} kWh "
                   f"vs actual {row['solar_actual_kwh']} kWh "
                   f"({row['solar_error_pct']:+}%)" if row["solar_error_pct"] != ""

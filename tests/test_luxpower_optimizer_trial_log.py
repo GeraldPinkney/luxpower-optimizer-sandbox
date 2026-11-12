@@ -42,31 +42,43 @@ def utc(y, m, d, hh=0, mm=0):
 
 
 @pytest.fixture
-def trial_csv(tmp_path, monkeypatch):
-    """A trial CSV under tmp_path; append_row/read_logged_row resolve it per call."""
-    path = tmp_path / "trial.csv"
-    monkeypatch.setattr(t, "TRIAL_CSV", str(path))
-    return path
+def trial_csv(tmp_path):
+    """The store the trial log writes to (TASK-55: there is no CSV).
+
+    The name is kept so the cases below read the same; the fixture exists to make the
+    dependency explicit, and `isolated_state` supplies the tmp store.
+    """
+    return tmp_path
 
 
 @pytest.fixture
-def history_csv(tmp_path, monkeypatch):
-    """The optimizer history the expectation parser reads, with three real rows."""
-    path = tmp_path / "hist.csv"
-    with open(path, "w", newline="", encoding="utf-8") as f:
-        writer = csv.writer(f)
-        writer.writerow(["timestamp", "execution_pass", "physical_soc", "virtual_soc",
-                         "solar_forecast_today_kwh", "target_cutoff_soc", "ac_charge_action",
-                         "exportable_surplus_kwh", "export_target_watts", "arbitrage_viable",
-                         "estimated_savings_gbp", "status"])
-        writer.writerow(["2026-10-15T01:00:46+00:00", "PASS_1_MORNING", 41, 36.0, 8.66, 36.0,
-                         "ENABLED", 0, 0, True, 0.3, "DRY_RUN_SUCCESS"])
-        writer.writerow(["2026-10-15T14:30:46+00:00", "PASS_2_EVENING", 99, 99.0, 8.66, 99.0,
-                         "DISABLED", 6.22, 2072, True, 0.65, "CALIBRATED_DRY_RUN_SUCCESS"])
-        writer.writerow(["2026-10-14T14:30:46+00:00", "PASS_2_EVENING", 98, 98.0, 8.66, 98.0,
-                         "DISABLED", 9.9, 3000, True, 9.9, "DRY_RUN_SUCCESS"])
-    monkeypatch.setattr(t, "OPT_HISTORY_CSV", str(path))
-    return path
+def history_csv():
+    """The optimizer history the expectation parser reads, with three real rows.
+
+    TASK-55: the parser reads the store, so the rows are seeded there. The name is
+    kept so the cases below read the same.
+    """
+    import luxpower_db as ldb
+    rows = [
+        {"timestamp": "2026-10-15T01:00:46+00:00", "execution_pass": "PASS_1_MORNING",
+         "physical_soc": 41, "virtual_soc": 36.0, "solar_forecast_today_kwh": 8.66,
+         "target_cutoff_soc": 36.0, "ac_charge_action": "ENABLED",
+         "exportable_surplus_kwh": 0, "export_target_watts": 0, "arbitrage_viable": True,
+         "estimated_savings_gbp": 0.3, "status": "DRY_RUN_SUCCESS"},
+        {"timestamp": "2026-10-15T14:30:46+00:00", "execution_pass": "PASS_2_EVENING",
+         "physical_soc": 99, "virtual_soc": 99.0, "solar_forecast_today_kwh": 8.66,
+         "target_cutoff_soc": 99.0, "ac_charge_action": "DISABLED",
+         "exportable_surplus_kwh": 6.22, "export_target_watts": 2072, "arbitrage_viable": True,
+         "estimated_savings_gbp": 0.65, "status": "CALIBRATED_DRY_RUN_SUCCESS"},
+        {"timestamp": "2026-10-14T14:30:46+00:00", "execution_pass": "PASS_2_EVENING",
+         "physical_soc": 98, "virtual_soc": 98.0, "solar_forecast_today_kwh": 8.66,
+         "target_cutoff_soc": 98.0, "ac_charge_action": "DISABLED",
+         "exportable_surplus_kwh": 9.9, "export_target_watts": 3000, "arbitrage_viable": True,
+         "estimated_savings_gbp": 9.9, "status": "DRY_RUN_SUCCESS"},
+    ]
+    for row in rows:
+        ldb.write("history", row)
+    return rows
 
 
 def lines_of(path):
@@ -171,33 +183,18 @@ def test_default_operating_day_boundaries(when, expected, label):
 
 # --- 12a. the trial CSV schema guard ---------------------------------------------
 
-def test_append_under_a_drifted_header_is_refused(trial_csv):
-    inserted = ("forecast_parser_version", "stage1_gate")
-    legacy = [f for f in t.FIELDS if f not in inserted]
-    with open(trial_csv, "w", newline="", encoding="utf-8") as f:
-        writer = csv.writer(f)
-        writer.writerow(legacy)
-        writer.writerow([("2026-10-13" if i == 0 else "x") for i in range(len(legacy))])
-    before = trial_csv.read_bytes()
-    raised = ""
-    try:
-        t.append_row({"operating_day": "2026-10-16"})
-    except t.SchemaDriftError as exc:
-        raised = str(exc)
-    assert raised, "append under a drifted header raises SchemaDriftError"
-    assert trial_csv.read_bytes() == before, \
-        "the file is left byte-identical (nothing corrupted)"
-
-
-def test_a_fresh_file_gets_the_canonical_header_once(trial_csv):
+def test_two_appends_land_as_two_store_rows(trial_csv):
+    """TASK-55: there is no CSV header to write once, so the property that survives is
+    that two appends are two rows, each carrying the values it was given."""
     t.append_row({"operating_day": "2026-10-16", "actual_solar_kwh": "12.92"})
     t.append_row({"operating_day": "2026-10-17", "actual_solar_kwh": "11.0"})
-    lines = lines_of(trial_csv)
-    assert len(lines) == 3, "fresh file: header + 2 rows, header written once"
-    assert next(csv.reader([lines[0]])) == t.FIELDS, \
-        "fresh file header is canonical (24 cols)"
-    assert all(len(next(csv.reader([line]))) == len(t.FIELDS) for line in lines), \
-        "fresh file rows are aligned (24 cols each)"
+    rows = {r["operating_day"]: r for r in t._rows_from_store()}
+    assert sorted(rows) == ["2026-10-16", "2026-10-17"], \
+        "two appends are two rows, one per operating day"
+    assert rows["2026-10-16"]["actual_solar_kwh"] == 12.92, \
+        "the first row keeps the value it was given"
+    assert rows["2026-10-17"]["actual_solar_kwh"] == 11.0, \
+        "the second row keeps the value it was given"
 
 
 # --- 12c/12d. daily reporting from a stored row ----------------------------------
@@ -247,7 +244,10 @@ def test_as_bool_handles_bools_and_strings():
             and t.as_bool("") is False), "as_bool handles real bools and strings alike"
 
 
-def test_a_duplicated_day_resolves_to_the_newest_measurement(trial_csv, capsys):
+def test_a_re_measured_day_replaces_the_stored_row(trial_csv, capsys):
+    """TASK-55: the store is keyed on operating_day, so a second measurement of the same
+    day replaces the first instead of appending a duplicate. The old CSV could hold two
+    rows for one day and read_logged_row had to pick the newest; that ambiguity is gone."""
     t.append_row(STORED_ROW)
     newer = dict(STORED_ROW)
     newer["actual_solar_kwh"] = "9.99"
@@ -255,7 +255,7 @@ def test_a_duplicated_day_resolves_to_the_newest_measurement(trial_csv, capsys):
     t.append_row(newer)
     got = t.read_logged_row(datetime.date(2026, 10, 16))
     captured = capsys.readouterr()
-    assert got is not None and got["actual_solar_kwh"] == "9.99", \
-        "a duplicated day resolves to the newest measurement"
-    assert "2 rows for operating day 2026-10-16" in captured.err, \
-        "the duplicate is announced on stderr, not silent"
+    assert got is not None and got["actual_solar_kwh"] == 9.99, \
+        "a re-measured day resolves to the newest measurement"
+    assert "2 rows for operating day 2026-10-16" not in captured.err, \
+        "the store cannot hold two rows for one day, so no duplicate is announced"

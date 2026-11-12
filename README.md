@@ -143,8 +143,8 @@ seven cases against an untouched fixture (`python3 tests/test_planner_golden.py
 stopped it writing real backups into `/opt/data/scripts/backups` - `BACKUP_DIR` is
 sandboxed to `tmp_path` now, which is where the 250-odd accumulated files came from.
 
-The store family (TASK-42): `test_db_mirror`, `test_db_read_switch`,
-`test_migrate_csv_to_sqlite` and `test_phase2_forecast_store`. These used to seed
+The store family (TASK-42): `test_db_mirror`, `test_migrate_csv_to_sqlite`
+and `test_phase2_forecast_store`. These used to seed
 themselves from the live tree, so on a clean checkout they skipped and their case count
 depended on production data. They now run against `tests/fixtures/store_sample` - a
 frozen, reviewed slice of real artifacts plus four deliberately constructed rows (see
@@ -205,8 +205,7 @@ dependency is now visible per file instead of global.
 That distinction is the whole point of the close-out. Deleting the autouse fixture and
 running in a worktree still passed - and running in the **deployment** tree failed 15
 cases, because the production code resolves these paths at call time from the repo root:
-a real `.luxpower_alert_mute.json`, a real `.luxpower_db_config.json` that switches the
-store to sqlite, real logs. The redirect had been hiding that ambient dependency, not
+a real `.luxpower_alert_mute.json`, a real store, real logs. The redirect had been hiding that ambient dependency, not
 preventing a write. Two smaller leaks surfaced the same way:
 `test_ha_sync_guard.test_stdout_contract` calls `run_cli()`, which takes no state path and
 resolves `sync.STATE_FILE` at call time, so it wrote `.luxpower_sync_state.json` into the

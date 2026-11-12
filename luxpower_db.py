@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""SQLite mirror for the optimizer's flat-file state (P-64, stage 1).
+"""The optimizer's SQLite store (P-64).
 
-One implementation of the DB contract, shared by:
+One implementation of the store contract, shared by:
 
-  * `luxpower_common.db_mirror_*` — the hooks the writers call while the flat
-    files are still authoritative (dual-write);
+  * `luxpower_common.db_mirror_*` — the hooks every writer calls;
   * `tools/migrate_csv_to_sqlite.py` — the historical import;
-  * `tools/verify_db_parity.py` — the checker that proves both agree.
+  * `tools/verify_db_parity.py` — the checker that compares the store with the
+    frozen flat-file archive.
 
 Design rules:
-  * Mirroring is opt-in (`LUXPOWER_DB_MIRROR=1`) and FAIL-SOFT: the flat file is
-    the authority in this stage, so a DB error must never fail the run or lose the
-    CSV row. It warns once per process and carries on.
+  * The store is the only store (TASK-54/55). There is no mirror switch and no
+    flat-file fallback: a write that does not land raises, because losing a row
+    silently is the one outcome this migration cannot accept.
   * Nothing is invented. `operating_day` comes from a real timestamp and the
     02:00 Europe/London boundary; `bank_epoch` comes from the caller or the
     `LUXPOWER_BANK_EPOCH` env, defaulting to the seeded 'unassigned' row.
@@ -44,46 +44,8 @@ def db_path(path: str | None = None) -> str:
     return path or os.environ.get("LUXPOWER_DB") or DEFAULT_DB
 
 
-CONFIG_PATH = os.path.join(HERE, ".luxpower_db_config.json")
-
-
-def _truthy(value, default=False) -> bool:
-    if value is None:
-        return default
-    return str(value).strip().lower() in ("1", "true", "yes", "on")
-
-
-def config() -> dict:
-    """Local switch file; env vars override it. Absent file = stage 0 (all off).
-
-    LUXPOWER_DB_CONFIG redirects the file. Tests need it: without it a suite that
-    asserts the disabled-by-default behaviour reads the deployment tree's switch and
-    silently tests whatever stage production is in.
-    """
-    path = os.environ.get("LUXPOWER_DB_CONFIG") or CONFIG_PATH
-    try:
-        with open(path) as fh:
-            data = json.load(fh)
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def enabled() -> bool:
-    """Mirror on/off: env beats the switch file."""
-    return _truthy(os.environ.get("LUXPOWER_DB_MIRROR"), _truthy(config().get("mirror"), False))
-
-
-def read_mode() -> str:
-    """'csv' (flat files authoritative) or 'sqlite'."""
-    mode = os.environ.get("LUXPOWER_READ") or config().get("read") or "csv"
-    mode = str(mode).strip().lower()
-    return mode if mode in ("csv", "sqlite") else "csv"
-
-
-def flat_write() -> bool:
-    """True while the CSV/JSON writes stay in place during the migration."""
-    return _truthy(os.environ.get("LUXPOWER_FLAT_WRITE"), _truthy(config().get("flat_write"), True))
+# TASK-55: the csv/sqlite switch is gone. The store is the only store, so there is no
+# config file to read and no mode to resolve - `LUXPOWER_DB` is the only knob left.
 
 
 def warn_once(message: str) -> None:
@@ -312,6 +274,33 @@ def upsert_mute(con, mute):
     return rows
 
 
+def replace_mutes(con, mutes):
+    """Make the mute set in the store exactly `mutes`, dropping the ones that cleared.
+
+    TASK-54/55: `upsert_mute` can only add, but `save_mutes(list)` is a whole-set
+    operation - the file it replaced was rewritten from scratch, so a mute that cleared
+    disappeared. Without this the store accumulates mutes forever and a cleared event
+    stays silent. Rows that are not mutes are left alone.
+    """
+    keep = set()
+    if isinstance(mutes, dict):
+        mutes = [{"key": k, "muted_at": v} for k, v in mutes.items()]
+    for entry in mutes or []:
+        key = _text(entry.get("key"))
+        if key is not None:
+            keep.add(key)
+    dropped = 0
+    rows = _rows(con, "select condition_key, meta_json from heartbeat_alert_state")
+    for row in rows:
+        meta = json.loads(row["meta_json"] or "{}")
+        if meta.get("muted") and row["condition_key"] not in keep:
+            con.execute("delete from heartbeat_alert_state where condition_key = ?",
+                        (row["condition_key"],))
+            dropped += 1
+    con.commit()
+    return upsert_mute(con, mutes), dropped
+
+
 AUDIT_KNOWN = {"action", "at", "inverter_sn", "parameter", "value_written", "before", "after",
                "read_back", "http", "response", "success_flag"}
 
@@ -512,15 +501,18 @@ _MIRRORS = {
     "trial": upsert_trial,
     "sync_state": upsert_sync_state,
     "heartbeat": upsert_heartbeat,
-    "mute": upsert_mute,
+    "mute": replace_mutes,
     "audit": insert_audit,
 }
 
 
 def mirror(kind, payload, raw=None, path=None) -> bool:
-    """Fail-soft mirror entry point. Returns True when the write landed."""
-    if not enabled():
-        return False
+    """Write one payload to the store. Returns True when it landed.
+
+    TASK-54: this used to be a fail-soft mirror gated on `enabled()`, with the flat
+    file as the authoritative copy. The store is the only writer now, so the gate is
+    gone and `write()` below turns a False into a raise.
+    """
     fn = _MIRRORS.get(kind)
     if fn is None:
         warn_once(f"db mirror: unknown kind {kind!r}")
@@ -918,14 +910,13 @@ def mutes(path=None):
 # --- Write paths (stage 4) -------------------------------------------------
 
 def write(kind, payload, raw=None):
-    """Mirror a write, and raise when the DB is the only store left.
+    """Write one payload to the store, raising if it did not land.
 
-    While flat_write() is true a DB failure is a warning (the CSV is still
-    authoritative). Once flat writes are switched off, a DB failure must fail the
-    pass loudly: losing a history row silently is the one outcome this migration
-    cannot accept.
+    There is no second copy any more (TASK-54), so a failed write must fail the pass
+    loudly: losing a history row silently is the one outcome this migration cannot
+    accept.
     """
     ok = mirror(kind, payload, raw=raw)
-    if not flat_write() and not ok:
-        raise RuntimeError(f"sqlite write failed for {kind!r} and flat-file writes are disabled")
+    if not ok:
+        raise RuntimeError(f"sqlite write failed for {kind!r}")
     return ok

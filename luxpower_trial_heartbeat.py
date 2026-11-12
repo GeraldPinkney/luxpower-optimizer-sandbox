@@ -40,7 +40,6 @@ Usage: python3 luxpower_trial_heartbeat.py [--no-state] [--offline] [--now ISO86
 """
 
 import argparse
-import csv
 import datetime
 import json
 import os
@@ -112,31 +111,22 @@ def operating_day(now):
     return now.date() - datetime.timedelta(days=1)
 
 
-def load_state(path):
-    if lpc.db_read_mode() == "sqlite":
-        try:
-            state = lpc.db_heartbeat_state()
-            if state:
-                return state
-        except Exception as exc:
-            print(f"Warning: SQLite heartbeat state unreadable ({exc}); using the file",
-                  file=sys.stderr)
+def load_state():
+    """The heartbeat state, from the store (TASK-55: there is no state file)."""
     try:
-        with open(path) as f:
-            return json.load(f)
-    except (OSError, ValueError):
+        return lpc.db_heartbeat_state() or {}
+    except Exception as exc:
+        print(f"Warning: heartbeat state unreadable ({exc})", file=sys.stderr)
         return {}
 
 
-def save_state(path, state):
-    if not lpc.db_flat_write():
-        lpc.db_mirror_heartbeat(state)
-        return
-    tmp = path + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(state, f, indent=1, sort_keys=True)
-    os.replace(tmp, path)
-    # P-64 stage 1 dual-write (fail-soft, opt-in).
+def save_state(state):
+    """Persist the heartbeat state to the store.
+
+    TASK-54: the JSON file is no longer written - the store is the only writer, and
+    `db_mirror_heartbeat` raises if the write does not land. `load_state` still takes
+    a path because the read side keeps the csv/sqlite switch until TASK-55.
+    """
     lpc.db_mirror_heartbeat(state)
 
 
@@ -155,26 +145,16 @@ def _passes_from_rows(rows, day):
     return seen
 
 
-def read_passes(day, path):
+def read_passes(day):
     """Set of execution_pass values logged for the operating day `day`.
 
     Reads the store the rest of the system is reading: once P-64's switch points at
     SQLite, the frozen CSV would otherwise look like "Pass 1 never ran" every day.
     """
-    if lpc.db_read_mode() == "sqlite":
-        try:
-            return _passes_from_rows(lpc.db_history_rows(), day), None
-        except Exception as exc:
-            return set(), f"history store unreadable: {type(exc).__name__}"
-    seen = set()
     try:
-        with open(path, newline="", encoding="utf-8-sig") as f:
-            reader = csv.DictReader(f)
-            if not {"timestamp", "execution_pass"}.issubset(reader.fieldnames or []):
-                return seen, "history CSV missing required columns"
-            seen = _passes_from_rows(list(reader), day)
-    except (OSError, UnicodeError, csv.Error) as exc:
-        return set(), f"history CSV unreadable: {type(exc).__name__}"
+        return _passes_from_rows(lpc.db_history_rows(), day), None
+    except Exception as exc:
+        return set(), f"history store unreadable: {type(exc).__name__}"
     # A legacy-width row read under a migrated header still yields a timestamp,
     # so the pass check works even before the schema repair is applied.
     return seen, None
@@ -261,7 +241,7 @@ def tracked_misses(state, now, hist_path):
     if alerted_at.tzinfo is None and now.tzinfo is not None:
         alerted_at = alerted_at.replace(tzinfo=now.tzinfo)
     alerted_day = operating_day(alerted_at)
-    passes, err = read_passes(alerted_day, hist_path)
+    passes, err = read_passes(alerted_day)
     if err:
         # No CSV to reason from: treat the old alert as unverified, not resolved.
         earlier = {"count": 1, "first": str(alerted_day), "last": str(alerted_day),
@@ -290,7 +270,7 @@ def review_misses(rows, earlier, day, passes_today, now, hist_path):
         if d == day:
             present = set(passes_today)
         else:
-            present, err = read_passes(d, hist_path)
+            present, err = read_passes(d)
             if err:
                 continue                       # cannot verify: keep the miss
         keep = [n for n in rows[d] if n not in present]
@@ -476,7 +456,7 @@ def check(now=None, env=None, paths=None, soc_reader=None, data_dir=None, jobs_f
     paths = paths or resolve_paths(data_dir, jobs_file)
     conditions = []
 
-    state = load_state(paths["state"])
+    state = load_state()
     previous = state.get("known_fault") if isinstance(state.get("known_fault"), dict) else None
 
     # The known-fault window is derived from the portal, not from a dated marker:
@@ -523,12 +503,12 @@ def check(now=None, env=None, paths=None, soc_reader=None, data_dir=None, jobs_f
         state.pop("pass_missing", None)
         for key in META_KEYS:
             state.pop(key, None)
-        passes_today, hist_err = read_passes(day, paths["history"])
+        passes_today, hist_err = read_passes(day)
         if not hist_err:
             current = missing_passes(day, now, passes_today)
     else:
         rows, earlier = tracked_misses(state, now, paths["history"])
-        passes_today, hist_err = read_passes(day, paths["history"])
+        passes_today, hist_err = read_passes(day)
         if not hist_err:
             rows, earlier, current = review_misses(
                 rows, earlier, day, passes_today, now, paths["history"])
@@ -627,14 +607,14 @@ def main(argv=None):
     if args.no_state:
         paths["state"] = os.devnull
     else:
-        before = load_state(paths["state"])
+        before = load_state()
     lines, _, state = check(now=now, paths=paths,
                             fault_reader=offline_fault_reader if args.offline else None)
     # Save when the state changed, not only when something was printed: a run
     # that is silent because the alert was already delivered still has to
     # persist the dated miss evidence the next run will re-check.
     if not args.no_state and state != before:
-        save_state(paths["state"], state)
+        save_state(state)
     if lines:
         print("\n".join(lines))
     return 0

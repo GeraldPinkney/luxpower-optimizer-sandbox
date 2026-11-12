@@ -12,12 +12,16 @@ Split by concern from the single legacy suite (TASK-40); labels are byte-identic
 """
 import datetime
 
+import pytest
+
 from heartbeat_harness import (DAY, DAY1, EVENING, HEALTHY_JOBS, NOON, PAUSED_JOBS,
                                W000_START, at, both, broken_soc, fault_closed,
                                fault_open, fault_other, fault_unreadable, morning,
                                portal, stale_soc)
 
 import luxpower_trial_heartbeat as hb
+
+pytestmark = pytest.mark.usefixtures("isolated_state")
 
 
 # --- E. a derived known-fault window suppresses the open alert -------------------

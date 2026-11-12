@@ -111,20 +111,12 @@ def fetch_data():
 
     # Virtual SoC Digital Twin State
     virtual_soc = {}
-    v_file = "/opt/data/scripts/.virtual_battery_state.json"
     v_data = None
     try:
         import luxpower_db as _ldb
-        if _ldb.read_mode() == "sqlite":
-            v_data = _ldb.virtual_state() or None
+        v_data = _ldb.virtual_state() or None
     except Exception:
         v_data = None
-    if v_data is None and os.path.exists(v_file):
-        try:
-            with open(v_file) as f:
-                v_data = json.load(f)
-        except Exception:
-            v_data = None
     if v_data:
         try:
             if True:

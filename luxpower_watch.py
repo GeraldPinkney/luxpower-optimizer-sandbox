@@ -62,48 +62,21 @@ def event_key(e):
     return f"{e.get('event', '')}|{e.get('eventText', '')}".strip("|")
 
 
-def load_mutes(path=None):
-    if path is None:
-        try:
-            import luxpower_db as _ldb
-            if _ldb.read_mode() == "sqlite":
-                return _ldb.mutes()
-        except Exception:
-            pass
-    path = path or MUTE_FILE
-    try:
-        with open(path) as f:
-            data = json.load(f)
-    except (OSError, ValueError):
-        return []
-    rows = data.get("muted") if isinstance(data, dict) else None
-    return [m for m in (rows or []) if isinstance(m, dict) and m.get("key")]
+def load_mutes():
+    """The mute list, from the store (TASK-55: there is no mute file)."""
+    import luxpower_db as _ldb
+    return _ldb.mutes()
 
 
-def save_mutes(mutes, path=None):
-    if path is None:
-        try:
-            import luxpower_db as _ldb
-            if not _ldb.flat_write():
-                _ldb.write("mute", mutes)
-                return
-        except ImportError:
-            pass
-    path = path or MUTE_FILE
-    tmp = f"{path}.tmp"
-    with open(tmp, "w") as f:
-        json.dump({"muted": mutes}, f, indent=1)
-        f.write("\n")
-    os.replace(tmp, path)
-    # P-64 dual-write, imported lazily because this module deliberately has no
-    # luxpower_common dependency. Once flat writes are off the DB is the only
-    # store, so a failure raises instead of being swallowed.
-    try:
-        import luxpower_db as _ldb
-        _ldb.write("mute", mutes)
-    except Exception:
-        if not _ldb.flat_write():
-            raise
+def save_mutes(mutes):
+    """Persist the mute list to the store.
+
+    TASK-54: the JSON file is no longer written, so the `path` argument is gone with
+    it. Imported lazily because this module deliberately has no luxpower_common
+    dependency; `write` raises if the store does not take the row.
+    """
+    import luxpower_db as _ldb
+    _ldb.write("mute", mutes)
 
 
 def post(opener, url, data):

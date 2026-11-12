@@ -20,6 +20,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 import forecast_live_shadow as shadow  # noqa: E402
 
+pytestmark = pytest.mark.usefixtures("isolated_state")
+
 
 @pytest.fixture(autouse=True)
 def group(monkeypatch):
@@ -159,14 +161,12 @@ def test_operating_day_capture_keeps_fit_warmup_and_is_idempotent(tmp_path):
     first = shadow.capture_day(day, {'HA_URL': 'http://example.invalid', 'HA_TOKEN': 'dummy'},
                                captures=rows, scores=[],
                                openmeteo_fn=lambda _day: {x.isoformat(): 0.1 for x in shadow.operating_slots(_day)},
-                               solar_fn=lambda _env, _day: {x.isoformat(): 0.2 for x in shadow.operating_slots(_day)},
-                               capture_path=str(path))
+                               solar_fn=lambda _env, _day: {x.isoformat(): 0.2 for x in shadow.operating_slots(_day)})
     assert first['fit_days'] == 0
     assert first['openmeteo_pv_curve_json'] == '{}'
     assert 'FIT_WARMUP' in first['notes']
     assert shadow.capture_day(day, {}, captures=[first], scores=[],
-                              openmeteo_fn=lambda _day: {}, solar_fn=lambda *_: {},
-                              capture_path=str(path)) is None
+                              openmeteo_fn=lambda _day: {}, solar_fn=lambda *_: {}) is None
 
 
 def test_capture_freezes_actual_planner_calibration_and_raw_curve(tmp_path):
@@ -175,8 +175,7 @@ def test_capture_freezes_actual_planner_calibration_and_raw_curve(tmp_path):
     with patch.object(shadow.opt, 'solar_calibration_factor', return_value=(1.2, 4, 'trial_log')):
         row = shadow.capture_day(day, {}, captures=[], scores=[],
                                  openmeteo_fn=lambda d: {x.isoformat(): 0.1 for x in shadow.operating_slots(d)},
-                                 solar_fn=lambda _env, d: {x.isoformat(): 0.5 for x in shadow.operating_slots(d)},
-                                 capture_path=str(pathlib.Path(tmp) / 'cap.csv'))
+                                 solar_fn=lambda _env, d: {x.isoformat(): 0.5 for x in shadow.operating_slots(d)})
         assert row is not None
         raw = __import__('json').loads(row['forecast_solar_raw_curve_json'])
         calibrated = __import__('json').loads(row['forecast_solar_curve_json'])
@@ -268,14 +267,15 @@ def test_unknown_state_breaks_the_hold_until_a_valid_recovery():
 
 def test_malformed_capture_row_does_not_block_future_capture(tmp_path):
     now = datetime.datetime(2026, 11, 10, 9, tzinfo=datetime.timezone.utc)
-    tmp = str(tmp_path)
-    cap = str(pathlib.Path(tmp) / 'cap.csv')
-    score = str(pathlib.Path(tmp) / 'score.csv')
-    shadow._append(cap, shadow.CAPTURE_FIELDS, {'operating_day': 'invalid-date'})
+    # TASK-54: seed the store directly. The row still needs its key columns
+    # (captured_at, operating_day) plus one non-key column to land; the malformed
+    # part is the operating day.
+    shadow._append(shadow.CAPTURE_CSV, {'captured_at': '2026-11-09T00:00:00+00:00',
+                                        'operating_day': 'invalid-date',
+                                        'notes': 'MALFORMED_ROW'})
     output = shadow.run(now=now, env={'HA_URL': 'http://ha', 'HA_TOKEN': 'dummy'},
-                        capture_path=cap, score_path=score,
                         openmeteo_fn=lambda d: {x.isoformat(): 0.1 for x in shadow.operating_slots(d)},
                         solar_fn=lambda _e, d: {x.isoformat(): 0.2 for x in shadow.operating_slots(d)})
     assert 'invalid capture' in output.lower()
     assert '2026-11-11' in output
-    assert len(shadow._read(cap)) == 2
+    assert len(shadow._read(shadow.CAPTURE_CSV)) == 2

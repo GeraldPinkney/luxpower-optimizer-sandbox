@@ -17,7 +17,6 @@ on trust from the optimizer's own drift/calibration fields.
 Exit codes: 0 = day logged (or already logged), 1 = failure (used by cron alerting).
 """
 
-import csv
 import datetime
 import os
 import sys
@@ -82,23 +81,14 @@ tariff_for = lpc.tariff_for
 default_operating_day = lpc.default_operating_day
 
 
-def _rows_from_store(csv_path):
-    """Rows for the trial file, from SQLite when that is the active read store."""
-    if lpc.db_read_mode() == "sqlite":
-        return lpc.db_trial_rows()
-    if not os.path.exists(csv_path):
-        return None
-    with open(csv_path, newline="") as f:
-        return list(csv.DictReader(f))
+def _rows_from_store(csv_path=None):
+    """Rows for the trial log, from the store (TASK-55: there is no CSV)."""
+    return lpc.db_trial_rows()
 
 
 def _history_rows():
-    if lpc.db_read_mode() == "sqlite":
-        return lpc.db_history_rows()
-    if not os.path.exists(OPT_HISTORY_CSV):
-        return None
-    with open(OPT_HISTORY_CSV, newline="") as f:
-        return list(csv.DictReader(f))
+    """History rows, from the store (TASK-55: there is no CSV)."""
+    return lpc.db_history_rows()
 
 
 def read_expectations(day):
@@ -182,48 +172,14 @@ def already_logged(day):
     return any(r.get("operating_day") == day.isoformat() for r in rows)
 
 
-class SchemaDriftError(RuntimeError):
-    """The trial CSV was created under a different column set than FIELDS."""
-
-
 def append_row(row):
-    """Append one operating day, refusing to write if the file's schema has drifted.
+    """Store one operating day.
 
-    DictWriter appends using the *current* FIELDS order, and csv cannot tell that
-    the header it wrote earlier had fewer columns. So adding a field after the
-    file exists silently shifts every value after it into the wrong column and
-    drops the tail - which happened once, when `forecast_parser_version` and
-    `stage1_gate` were added and the next row was written with 24 values under a
-    22-column header. Values afterwards read under the wrong names.
-
-    Data collected for a trial cannot be repaired by guessing, so this now fails
-    loudly and leaves the file untouched. To change the schema deliberately:
-    migrate the existing rows first - see tools/repair_trial_csv_schema.py,
-    which did exactly this for the 22 -> 24 column change.
+    TASK-54: the CSV is no longer written, so the schema-drift guard that used to
+    live here is gone with it - a misaligned append was a property of the file, and
+    the store has typed columns. `db_mirror_trial` raises if the write does not land,
+    so a day is never silently dropped.
     """
-    if not lpc.db_flat_write():
-        # P-64 stage 4: SQLite is the only store. A failed write raises so the day
-        # is never silently dropped.
-        lpc.db_mirror_trial(row)
-        return
-    os.makedirs(os.path.dirname(TRIAL_CSV), exist_ok=True)
-    new = not os.path.exists(TRIAL_CSV) or os.path.getsize(TRIAL_CSV) == 0
-    if not new:
-        with open(TRIAL_CSV, newline="") as f:
-            existing = next(csv.reader(f), [])
-        if existing != FIELDS:
-            raise SchemaDriftError(
-                f"{TRIAL_CSV} header has {len(existing)} columns but FIELDS has {len(FIELDS)}. "
-                f"Missing: {[c for c in FIELDS if c not in existing]}; "
-                f"unexpected: {[c for c in existing if c not in FIELDS]}. "
-                "Refusing to append a misaligned row - migrate the file first."
-            )
-    with open(TRIAL_CSV, "a", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=FIELDS, extrasaction="ignore")
-        if new:
-            w.writeheader()
-        w.writerow(row)
-    # P-64 stage 1 dual-write (fail-soft, opt-in).
     lpc.db_mirror_trial(row)
 
 

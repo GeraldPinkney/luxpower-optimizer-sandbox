@@ -11,7 +11,6 @@ Automates morning off-peak battery grid charging and evening peak grid export ba
 """
 
 import asyncio
-import csv
 import datetime
 import http.cookiejar
 import json
@@ -222,34 +221,20 @@ def load_virtual_state():
     Reads SQLite once P-64's reader switch is on, so the JSON file can stop being
     written without the next pass planning from a stale twin.
     """
-    if lpc.db_read_mode() == "sqlite":
-        return lpc.db_virtual_state()
-    if os.path.exists(VIRTUAL_STATE_FILE):
-        try:
-            with open(VIRTUAL_STATE_FILE) as f:
-                return json.load(f)
-        except Exception:
-            pass
-    return {}
+    return lpc.db_virtual_state()
 
 def save_virtual_state(state):
     """Persist the digital twin's state for the next pass to read.
 
-    Atomic (temp + rename, TASK-34): a crash mid-write must not leave torn
-    JSON for the next pass to choke on.
+    TASK-54: the store is the only writer, so there is no JSON copy and no atomic
+    rename to do. A failed write raises: a silent loss would make the next pass plan
+    from an anchor that never happened.
     """
     try:
-        if lpc.db_flat_write():
-            lpc.atomic_write_json(VIRTUAL_STATE_FILE, state)
-        # Raises only once flat writes are off, so a stale twin cannot be read
-        # back by the next pass.
         lpc.db_mirror_virtual_state(state)
     except Exception as e:
         print(f"Warning: Failed to save virtual state: {e}", file=sys.stderr)
-        if not lpc.db_flat_write():
-            # The twin has no second copy once the JSON write is off: a silent loss
-            # would make the next pass plan from an anchor that never happened.
-            raise
+        raise
 
 def load_ha_env():
     return lpc.load_ha_env(HA_ENV_FILE)
@@ -451,7 +436,7 @@ def get_hourly_solar_forecast(ha_env, day=None, return_detail=False):
 
 
 def solar_calibration_factor(min_days=SOLAR_FACTOR_MIN_DAYS, max_days=SOLAR_FACTOR_MAX_DAYS,
-                             clamp=SOLAR_FACTOR_CLAMP, trial_csv=None):
+                             clamp=SOLAR_FACTOR_CLAMP):
     """Scale factor from observed yield vs forecast, learned from the trial log.
 
     Returns (factor, n_days_used, source). Only rows written by the current
@@ -460,14 +445,9 @@ def solar_calibration_factor(min_days=SOLAR_FACTOR_MIN_DAYS, max_days=SOLAR_FACT
     usable days exist, and clamps to `clamp` so one anomalous day cannot drive
     the planner to something unsafe.
     """
-    path = trial_csv or TRIAL_CSV
     ratios = []
     try:
-        if trial_csv is None and lpc.db_read_mode() == "sqlite":
-            rows = lpc.db_trial_rows()
-        else:
-            with open(path, newline="") as f:
-                rows = list(csv.DictReader(f))
+        rows = lpc.db_trial_rows()
         if True:
             for row in rows:
                 # Strict: only rows explicitly stamped with the current parser
@@ -508,28 +488,14 @@ def write_plan_artifact(plan):
 
 
 def log_execution_csv(record):
-    """Append one execution row, writing the header only when the file is new.
+    """Store one execution row.
 
-    Refuses to append when the file's header does not match the current schema.
-    The live file was created under the 12-column v1 schema while the code
-    writes 20 columns, so every row for months went in misaligned: `status`
-    read back as `soc_drift_percent`, `forecast_parser_version` never existed
-    as a readable column at all, and the Stage 1 gate - which counts only rows
-    stamped with the current parser version - could never count a single day.
+    TASK-54: the history CSV is no longer written. The header guard that used to
+    live here existed because the file was created under the 12-column v1 schema
+    while the code wrote 20, so every row for months went in misaligned - a property
+    of the file, not of the store, which has typed columns. `db_mirror_history`
+    raises if the write does not land.
     """
-    if not lpc.db_flat_write():
-        lpc.db_mirror_history(record)
-        return
-    os.makedirs(os.path.dirname(CSV_LOG_FILE), exist_ok=True)
-    lpc.guard_csv_header(CSV_LOG_FILE, lpc.HISTORY_CSV_FIELDS, label="optimizer history")
-    new = not os.path.exists(CSV_LOG_FILE) or os.path.getsize(CSV_LOG_FILE) == 0
-    with open(CSV_LOG_FILE, "a", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=lpc.HISTORY_CSV_FIELDS, extrasaction="ignore")
-        if new:
-            writer.writeheader()
-        writer.writerow(record)
-    # P-64 stage 1: dual-write. Fail-soft and off unless LUXPOWER_DB_MIRROR=1; the
-    # CSV above stays authoritative until the parity check has passed.
     lpc.db_mirror_history(record)
 
 

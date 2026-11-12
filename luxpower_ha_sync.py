@@ -206,41 +206,23 @@ def fetch_with_retry(fetch, attempts=None, deadline_s=None, sleep=time.sleep, mo
     raise FetchFailed(_describe(last), used)
 
 
-def load_state(path=None):
-    if lpc.db_read_mode() == "sqlite" and path is None:
-        try:
-            state = lpc.db_sync_state()
-            if state:
-                return state
-        except Exception as exc:
-            print(f"Warning: SQLite sync state unreadable ({exc}); using the file",
-                  file=sys.stderr)
-    path = path or STATE_FILE
+def load_state():
+    """The sync state, from the store (TASK-55: there is no state file)."""
     try:
-        with open(path) as f:
-            state = json.load(f)
-        return state if isinstance(state, dict) else {}
-    except (OSError, ValueError):
+        return lpc.db_sync_state() or {}
+    except Exception as exc:
+        print(f"Warning: sync state unreadable ({exc})", file=sys.stderr)
         return {}
 
 
-def save_state(state, path=None):
-    if not lpc.db_flat_write() and path is None:
-        lpc.db_mirror_sync_state(state)
-        return
-    path = path or STATE_FILE
-    directory = os.path.dirname(os.path.abspath(path))
-    fd, tmp = tempfile.mkstemp(prefix=".luxpower_sync_state.", dir=directory)
-    try:
-        with os.fdopen(fd, "w") as f:
-            json.dump(state, f, indent=1, sort_keys=True)
-        os.replace(tmp, path)
-        # P-64 stage 1 dual-write (fail-soft, opt-in).
-        lpc.db_mirror_sync_state(state)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
-        raise
+def save_state(state):
+    """Persist the sync state to the store.
+
+    TASK-54: the JSON file is no longer written - the store is the only writer, and
+    `db_mirror_sync_state` raises if the write does not land. `load_state` still takes
+    a path because the read side keeps the csv/sqlite switch until TASK-55.
+    """
+    lpc.db_mirror_sync_state(state)
 
 
 def next_state(state, usable, reason, now_iso, soc=None, attempts=None):
@@ -328,10 +310,10 @@ def sync_luxpower(state_path=None, now=None, fetch=None):
         data, attempts, usable, reason = {}, exc.attempts, False, exc.reason
 
     stamp = (now or datetime.datetime.now(datetime.timezone.utc)).isoformat(timespec="seconds")
-    state = load_state(state_path)
+    state = load_state()
     state, event = next_state(state, usable, reason, stamp,
                               soc=data.get("soc") if usable else None, attempts=attempts)
-    save_state(state, state_path)
+    save_state(state)
 
     if not usable:
         # Nothing is published: HA keeps the last good value (P-58).

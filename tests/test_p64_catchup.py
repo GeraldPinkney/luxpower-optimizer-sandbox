@@ -83,59 +83,19 @@ def test_missing_runs_for_the_three_daily_jobs_are_reported(monkeypatch):
     assert len(jobs) >= 3, jobs
 
 
-# --- the frozen-file guard, on a tmp root -----------------------------------------
+# --- parity, on the controlled sample ---------------------------------------------
 
 @pytest.fixture
-def frozen(monkeypatch, tmp_path):
-    """A tmp root with every frozen file and no baseline yet."""
-    root = tmp_path / "root"
-    (root / "logs").mkdir(parents=True)
-    m = load(monkeypatch, root=str(root), db=str(root / "logs" / "luxpower.db"))
-    for rel in m.FROZEN:
-        path = root / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("a,b\n1,2\n", encoding="utf-8")
-    return m, root
-
-
-def test_a_first_run_records_a_baseline_instead_of_alarming(frozen):
-    m, _ = frozen
-    problems, written = [], []
-    m.check_frozen(problems, written)
-    assert problems == [], problems
-    assert written == [m.BASELINE], written
-    assert json.loads(open(m.BASELINE).read())["format"] == 2
-
-
-def test_a_touched_flat_file_is_not_an_alarm(frozen):
-    m, root = frozen
-    m.check_frozen([], [])                       # record the baseline
-    victim = root / "logs" / "luxpower_optimizer_trial.csv"
-    stat = os.stat(victim)
-    os.utime(victim, (stat.st_atime, stat.st_mtime + 120))
-    touched = []
-    m.check_frozen(touched, [])
-    assert not touched, touched[:1]
-
-
-def test_a_rewritten_flat_file_is_caught(frozen):
-    m, root = frozen
-    m.check_frozen([], [])                       # record the baseline
-    with open(root / "logs" / "luxpower_optimizer_trial.csv", "ab") as fh:
-        fh.write(b"\n")
-    rewritten = []
-    m.check_frozen(rewritten, [])
-    assert any("content changed" in p for p in rewritten), rewritten[:1]
-
-
-# --- parity, on the controlled sample store ---------------------------------------
-
-@pytest.fixture
-def sample_parity(seeded_sample_db, store_sample, monkeypatch):
-    """The sample store imported into a tmp DB, with the checker pointed at it."""
-    con, _ = seeded_sample_db
-    db_path = con.execute("pragma database_list").fetchone()[2]
-    return load(monkeypatch, root=store_sample, db=db_path), con
+def sample_parity(monkeypatch, tmp_path, store_sample):
+    """The sample store and the module pointed at it, so parity has both sides."""
+    import luxpower_db as ldb
+    db = str(tmp_path / "sample.db")
+    con = ldb.connect(db)
+    ldb.ensure_schema(con)
+    ldb.import_all(con, store_sample, os.path.join(store_sample, "logs"), "unassigned")
+    con.commit()
+    m = load(monkeypatch, root=store_sample, db=db)
+    return m, con
 
 
 def test_a_rewritten_history_row_is_caught(sample_parity):

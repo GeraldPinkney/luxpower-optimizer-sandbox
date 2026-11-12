@@ -20,6 +20,8 @@ import pytest
 import luxpower_common as lpc
 import luxpower_optimizer_trial_log as tl
 
+pytestmark = pytest.mark.usefixtures("isolated_state")
+
 V1 = lpc.HISTORY_CSV_SCHEMA_VERSIONS[12][1]
 V2 = lpc.HISTORY_CSV_SCHEMA_VERSIONS[14][1]
 V3 = lpc.HISTORY_CSV_SCHEMA_VERSIONS[20][1]
@@ -63,45 +65,6 @@ def read_rows(path):
 
 
 # --- guard: drift is refused, match is allowed, new file is allowed --------------
-
-def test_a_drifted_header_raises(drifted):
-    detail = ""
-    try:
-        lpc.guard_csv_header(str(drifted), lpc.HISTORY_CSV_FIELDS)
-    except lpc.SchemaDriftError as exc:
-        detail = str(exc)
-    assert detail, "drifted header raises SchemaDriftError"
-    assert "forecast_parser_version" in detail, "the error names the missing column"
-
-
-def test_a_matching_header_is_allowed_to_append(tmp_path):
-    matched = tmp_path / "matched.csv"
-    with open(matched, "w", newline="", encoding="utf-8") as f:
-        csv.writer(f).writerow(lpc.HISTORY_CSV_FIELDS)
-    allowed = True
-    try:
-        lpc.guard_csv_header(str(matched), lpc.HISTORY_CSV_FIELDS)
-    except lpc.SchemaDriftError:
-        allowed = False
-    assert allowed, "matching header is allowed to append"
-
-
-def test_a_new_or_absent_file_is_allowed(tmp_path):
-    fresh = tmp_path / "fresh.csv"
-    lpc.guard_csv_header(str(fresh), lpc.HISTORY_CSV_FIELDS)  # raises if refused
-    assert not os.path.exists(fresh), "a new/absent file is allowed"
-
-
-# --- writer refuses to append into a drifted file --------------------------------
-
-def test_the_optimizer_writer_calls_the_schema_guard():
-    with open(os.path.join(ROOT, "luxpower_optimizer.py"), encoding="utf-8") as f:
-        src = f.read()
-    assert "guard_csv_header(CSV_LOG_FILE" in src, \
-        "the optimizer writer calls the schema guard"
-
-
-# --- repair tool: lossless, refuses unknown widths -------------------------------
 
 def test_the_repair_plan_is_lossless(tool, drifted):
     rows_out, _, unresolved = tool.plan_migration(str(drifted))

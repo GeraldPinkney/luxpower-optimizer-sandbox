@@ -12,13 +12,14 @@ parser version - and the five-iteration legacy loop became parametrised cases so
 failure names the stamp it refused. tempfile became tmp_path, and the module-level
 constant swap became monkeypatch so it cannot leak into another case.
 """
-import csv
-
 import pytest
 
 import luxpower_common as lpc
+import luxpower_db as ldb
 import luxpower_optimizer as opt
 import luxpower_optimizer_trial_log as tl
+
+pytestmark = pytest.mark.usefixtures("isolated_state")
 
 CURRENT = str(lpc.FORECAST_PARSER_VERSION)
 
@@ -29,18 +30,15 @@ def gate_row(day, version, err="2.0", quality="MEASURED"):
 
 
 @pytest.fixture
-def trial_csv(tmp_path):
-    """Write a trial CSV the calibration reader can consume; returns the path."""
+def trial_store():
+    """Seed the trial log in the store the calibration reader consumes.
+
+    TASK-54: the reader reads the store, so a case seeds rows there instead of
+    writing a CSV it no longer opens. `ldb.write` raises if a row does not land.
+    """
     def write(rows):
-        path = tmp_path / "trial.csv"
-        fields = ["operating_day", "forecast_parser_version", "expected_solar_kwh",
-                  "actual_solar_kwh", "notes"]
-        with open(path, "w", newline="", encoding="utf-8") as f:
-            writer = csv.DictWriter(f, fieldnames=fields)
-            writer.writeheader()
-            for row in rows:
-                writer.writerow({k: row.get(k, "") for k in fields})
-        return str(path)
+        for row in rows:
+            ldb.write("trial", row)
     return write
 
 
@@ -84,8 +82,8 @@ def test_the_empty_gate_message_names_the_current_parser_version():
 
 # --- calibration trusts exactly the same stamp -----------------------------------
 
-def test_calibration_counts_only_the_current_parser_rows(trial_csv):
-    path = trial_csv([
+def test_calibration_counts_only_the_current_parser_rows(trial_store):
+    trial_store([
         {"operating_day": "2026-11-08", "forecast_parser_version": CURRENT,
          "expected_solar_kwh": "10.0", "actual_solar_kwh": "12.0"},
         {"operating_day": "2026-11-09", "forecast_parser_version": f"{CURRENT}.0",
@@ -93,7 +91,7 @@ def test_calibration_counts_only_the_current_parser_rows(trial_csv):
         {"operating_day": "2026-11-07", "forecast_parser_version": "2",
          "expected_solar_kwh": "10.0", "actual_solar_kwh": "30.0"},
     ])
-    factor, days, source = opt.solar_calibration_factor(min_days=2, trial_csv=path)
+    factor, days, source = opt.solar_calibration_factor(min_days=2)
     assert days == 2, "calibration counts only the current-parser rows"
     assert abs(factor - 1.2) < 1e-6 and source == "trial_log", \
         "calibration reads the v3 ratios, not the v2 outlier"
@@ -101,7 +99,7 @@ def test_calibration_counts_only_the_current_parser_rows(trial_csv):
 
 # --- one bump moves every reader at once ------------------------------------------
 
-def test_a_version_bump_moves_every_reader_at_once(monkeypatch, trial_csv):
+def test_a_version_bump_moves_every_reader_at_once(monkeypatch, trial_store):
     original = lpc.FORECAST_PARSER_VERSION
     monkeypatch.setattr(lpc, "FORECAST_PARSER_VERSION", original + 1)
 
@@ -112,8 +110,8 @@ def test_a_version_bump_moves_every_reader_at_once(monkeypatch, trial_csv):
     ok, considered, _ = tl.stage1_gate(rows=[gate_row("2026-11-10", str(original + 1))])
     assert (ok, considered) == (1, 1), "and the new stamp counts immediately"
 
-    path = trial_csv([{"operating_day": "2026-11-08",
-                       "forecast_parser_version": str(original),
-                       "expected_solar_kwh": "10.0", "actual_solar_kwh": "20.0"}])
-    _, days, _ = opt.solar_calibration_factor(min_days=1, trial_csv=path)
+    trial_store([{"operating_day": "2026-11-08",
+                  "forecast_parser_version": str(original),
+                  "expected_solar_kwh": "10.0", "actual_solar_kwh": "20.0"}])
+    _, days, _ = opt.solar_calibration_factor(min_days=1)
     assert days == 0, "calibration follows the same bump in the same run"

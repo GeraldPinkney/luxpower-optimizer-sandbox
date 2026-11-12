@@ -19,7 +19,6 @@ the harness and are fixed here:
   * the group config was pointed at a temp path in `__main__` only, so the module-level
     state depended on how the file was started. It is an autouse fixture now.
 """
-import csv
 import datetime
 import os
 import sys
@@ -29,7 +28,10 @@ import pytest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import luxpower_common as lpc  # noqa: E402
+import luxpower_db as ldb  # noqa: E402
 import luxpower_optimizer as lpo  # noqa: E402
+
+pytestmark = pytest.mark.usefixtures("isolated_state")
 
 TODAY = datetime.datetime.now().astimezone().date()
 TOMORROW = TODAY + datetime.timedelta(days=1)
@@ -63,18 +65,17 @@ def entries(monkeypatch):
 
 
 @pytest.fixture
-def trial_csv(tmp_path):
-    """A trial CSV writer for the calibration cases."""
-    path = tmp_path / "trial.csv"
+def trial_store():
+    """Seed the trial log in the store for the calibration cases.
 
-    def write(rows, fields=("operating_day", "expected_solar_kwh", "actual_solar_kwh",
-                            "notes", "forecast_parser_version")):
-        with open(path, "w", newline="") as f:
-            w = csv.DictWriter(f, fieldnames=list(fields))
-            w.writeheader()
-            for r in rows:
-                w.writerow(r)
-    return path, write
+    TASK-54: the calibration reader reads the store, so a case seeds rows there
+    instead of writing a CSV the reader no longer opens. `ldb.write` raises if the
+    row does not land, so a case cannot silently calibrate against nothing.
+    """
+    def write(rows):
+        for row in rows:
+            ldb.write("trial", row)
+    return write
 
 
 # --- 1. day filtering -------------------------------------------------------------
@@ -153,63 +154,64 @@ def test_the_recorded_defect_plays_back_as_the_live_curve(entries):
 
 # --- 6-9. calibration factor ------------------------------------------------------
 
-def test_the_calibration_factor_is_the_median_of_usable_days(trial_csv):
-    path, write = trial_csv
+def test_the_calibration_factor_is_the_median_of_usable_days(trial_store):
+    write = trial_store
     write([{"operating_day": "2026-10-17", "expected_solar_kwh": 10.0, "actual_solar_kwh": 13.0,
             "notes": "", "forecast_parser_version": 3},
            {"operating_day": "2026-10-18", "expected_solar_kwh": 10.0, "actual_solar_kwh": 12.0,
             "notes": "", "forecast_parser_version": 3},
            {"operating_day": "2026-10-19", "expected_solar_kwh": 10.0, "actual_solar_kwh": 14.0,
             "notes": "", "forecast_parser_version": 3}])
-    factor, days, src = lpo.solar_calibration_factor(trial_csv=str(path))
+    factor, days, src = lpo.solar_calibration_factor()
     assert abs(factor - 1.3) < 1e-9, f"median of 1.2/1.3/1.4 = 1.3 got {factor}"
     assert days == 3, f"3 usable days reported got {days}"
 
 
-def test_parser_v1_rows_are_not_calibration_data(trial_csv):
-    path, write = trial_csv
+def test_parser_v1_rows_are_not_calibration_data(trial_store):
+    write = trial_store
     write([{"operating_day": "2026-10-13", "expected_solar_kwh": 4.82, "actual_solar_kwh": 14.105,
             "notes": "", "forecast_parser_version": 1},
            {"operating_day": "2026-10-14", "expected_solar_kwh": 8.66, "actual_solar_kwh": 11.984,
             "notes": "", "forecast_parser_version": 1},
            {"operating_day": "2026-10-15", "expected_solar_kwh": 8.66, "actual_solar_kwh": 10.707,
             "notes": "", "forecast_parser_version": 1}])
-    factor, days, src = lpo.solar_calibration_factor(trial_csv=str(path))
+    factor, days, src = lpo.solar_calibration_factor()
     assert factor == 1.0, f"stale-forecast rows ignored -> no correction (1.0) got {factor}"
     assert src == "insufficient_days", f"source says insufficient_days got {src}"
 
 
-def test_legacy_rows_without_a_parser_column_are_ignored(trial_csv):
-    path, write = trial_csv
+def test_legacy_rows_without_a_parser_column_are_ignored(trial_store):
+    # The store always has the column; a legacy row is one where it is NULL, which is
+    # what a row written without the key produces (the CSV had no column at all).
+    write = trial_store
     write([{"operating_day": f"2026-10-{d}", "expected_solar_kwh": 8.66,
-            "actual_solar_kwh": 11.0, "notes": ""} for d in (13, 14, 15)],
-          fields=("operating_day", "expected_solar_kwh", "actual_solar_kwh", "notes"))
-    factor, days, src = lpo.solar_calibration_factor(trial_csv=str(path))
+            "actual_solar_kwh": 11.0, "notes": ""} for d in (13, 14, 15)])
+    factor, days, src = lpo.solar_calibration_factor()
     assert factor == 1.0 and days == 0, \
         f"missing column (legacy v1 row) -> no correction got {factor}/{days}"
 
 
-def test_clamping_and_the_minimum_day_rule(trial_csv):
-    path, write = trial_csv
+def test_clamping_and_the_minimum_day_rule(trial_store):
+    write = trial_store
     write([{"operating_day": "2026-10-17", "expected_solar_kwh": 10.0, "actual_solar_kwh": 10.0,
             "notes": "", "forecast_parser_version": 3}])
-    factor, days, src = lpo.solar_calibration_factor(trial_csv=str(path))
+    factor, days, src = lpo.solar_calibration_factor()
     assert factor == 1.0 and days == 1, f"one day is below min_days -> 1.0 got {factor}/{days}"
     write([{"operating_day": f"2026-10-{d}", "expected_solar_kwh": 10.0, "actual_solar_kwh": 100.0,
             "notes": "", "forecast_parser_version": 3} for d in (17, 18, 19)])
-    factor, _, _ = lpo.solar_calibration_factor(trial_csv=str(path))
+    factor, _, _ = lpo.solar_calibration_factor()
     assert factor == 1.8, f"absurd ratio clamped to 1.8 got {factor}"
     write([{"operating_day": f"2026-10-{d}", "expected_solar_kwh": 10.0, "actual_solar_kwh": 1.0,
             "notes": "", "forecast_parser_version": 3} for d in (17, 18, 19)])
-    factor, _, _ = lpo.solar_calibration_factor(trial_csv=str(path))
+    factor, _, _ = lpo.solar_calibration_factor()
     assert factor == 0.6, f"absurd low ratio clamped to 0.6 got {factor}"
 
 
-def test_near_zero_forecasts_are_not_calibration_data(trial_csv):
-    path, write = trial_csv
+def test_near_zero_forecasts_are_not_calibration_data(trial_store):
+    write = trial_store
     write([{"operating_day": f"2026-10-{d}", "expected_solar_kwh": 0.2, "actual_solar_kwh": 9.0,
             "notes": "", "forecast_parser_version": 3} for d in (17, 18, 19)])
-    factor, days, _ = lpo.solar_calibration_factor(trial_csv=str(path))
+    factor, days, _ = lpo.solar_calibration_factor()
     assert factor == 1.0 and days == 0, \
         f"expected <= 0.5 kWh rows skipped got {factor}/{days}"
 

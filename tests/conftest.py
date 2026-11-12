@@ -91,8 +91,18 @@ def isolated_state(tmp_path, monkeypatch):
     monkeypatch.setenv("LUXPOWER_SYNC_STATE", str(state))
     monkeypatch.setenv("LUXPOWER_ALERT_MUTE", str(mute))
     monkeypatch.setenv("LUXPOWER_DATA_DIR", str(tmp_path / "logs"))
-    monkeypatch.setenv("LUXPOWER_DB_CONFIG", str(tmp_path / "switch.json"))
     (tmp_path / "logs").mkdir(exist_ok=True)
+
+    # TASK-54: the store is the only writer, so a suite that exercises a write needs
+    # one. It is as ambient as the state paths were - the production code resolves
+    # LUXPOWER_DB from the repo root - so it is pinned here for the same reason.
+    import luxpower_db as ldb
+    db = str(tmp_path / "luxpower.db")
+    con = ldb.connect(db)
+    ldb.ensure_schema(con)
+    con.close()
+    monkeypatch.setenv("LUXPOWER_DB", db)
+
     for module_name, attribute, value in (("luxpower_ha_sync", "STATE_FILE", state),
                                           ("luxpower_watch", "MUTE_FILE", mute)):
         module = sys.modules.get(module_name)

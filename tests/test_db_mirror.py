@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
-"""Tests for the P-64 stage 1 SQLite mirror (dual-write).
+"""Tests for the P-64 SQLite store writes.
 
-The mirror must be invisible when disabled, fail-soft when broken, and exact when
-enabled. Those three properties are what make it safe to ship ahead of the reader
-switch.
+TASK-54/55: the store is the only store. There is no mirror switch and no flat-file
+fallback, so the properties pinned here are the ones that replaced "invisible when
+disabled, fail-soft when broken": a write either lands exactly, or it raises and
+leaves the store untouched. A missing or unmigrated database is a deployment state,
+not a licence to build a half-schema.
 
-Converted from the script-style runner (TASK-42). The assertions are unchanged; what
-changed is ownership of state. The old runner built one temp dir and one DB, then walked
-through 23 checks in order, leaving `LUXPOWER_DB` and `LUXPOWER_DB_MIRROR` set for
-whatever ran afterwards. Each case now builds its own DB and pins its own environment, so
-a case can run alone and cannot inherit the previous case's rows or switches.
+Converted from the script-style runner (TASK-42). The assertions are unchanged where
+the behaviour is unchanged; what changed is ownership of state. The old runner built
+one temp dir and one DB, then walked through 23 checks in order, leaving `LUXPOWER_DB`
+and `LUXPOWER_DB_MIRROR` set for whatever ran afterwards. Each case now builds its own
+DB and pins its own environment, so a case can run alone and cannot inherit the
+previous case's rows or switches.
 """
-import os
 import sqlite3
 
 import pytest
@@ -35,29 +37,37 @@ RECORD = {
 
 @pytest.fixture
 def mirror(tmp_path, monkeypatch):
-    """A migrated DB with the mirror enabled and the environment pinned to it."""
+    """A migrated DB with the environment pinned to it."""
     path = tmp_path / "luxpower.db"
     con = ldb.connect(str(path))
     ldb.ensure_schema(con)
     monkeypatch.setenv("LUXPOWER_DB", str(path))
-    monkeypatch.setenv("LUXPOWER_DB_MIRROR", "1")
     monkeypatch.delenv("LUXPOWER_BANK_EPOCH", raising=False)
     yield con
     con.close()
 
 
-# --- 1. disabled is a true no-op -------------------------------------------------
+# --- 1. a write never builds a store out of nothing ------------------------------
 
-def test_the_mirror_is_disabled_by_default(tmp_path, monkeypatch):
+def test_a_write_to_a_missing_store_raises_and_builds_nothing(tmp_path, monkeypatch):
+    # TASK-54: there is no switch to turn the store off, so the old "disabled by
+    # default" case becomes the property that replaced it - a write to a store that
+    # does not exist fails loudly and leaves no half-schema behind.
     path = tmp_path / "should_not_appear.db"
     monkeypatch.setenv("LUXPOWER_DB", str(path))
-    monkeypatch.delenv("LUXPOWER_DB_MIRROR", raising=False)
-    assert lpc.db_mirror_enabled() is False, "disabled by default"
-    assert lpc.db_mirror_history(RECORD) is False, "disabled mirror writes nothing"
-    assert not os.path.exists(path), "disabled mirror creates no database file"
+    with pytest.raises(RuntimeError) as exc:
+        lpc.db_mirror_history(RECORD)
+    assert "sqlite write failed" in str(exc.value), \
+        "a missing store fails the write instead of being skipped"
+    con = sqlite3.connect(str(path))
+    try:
+        assert con.execute("select count(*) from sqlite_master").fetchone()[0] == 0, \
+            "a failed write creates no schema"
+    finally:
+        con.close()
 
 
-# --- 2. enabled writes the row ---------------------------------------------------
+# --- 2. a write lands the row ----------------------------------------------------
 
 def test_an_enabled_mirror_writes_the_row(mirror):
     assert lpc.db_mirror_history(RECORD) is True, "enabled mirror reports success"
@@ -128,36 +138,43 @@ def test_the_audit_mirror_keeps_the_shape_of_each_line(mirror):
         "audit keeps shape-specific keys"
 
 
-# --- 4/5. fail-soft --------------------------------------------------------------
+# --- 4/5. a broken store fails the write -----------------------------------------
 
-def test_a_wrong_schema_version_is_skipped_not_raised(tmp_path, monkeypatch):
+def test_a_wrong_schema_version_is_refused_not_written(tmp_path, monkeypatch):
+    # TASK-54: the store is the only copy, so an unmigrated database can no longer be
+    # skipped - the write raises, and the old table is left exactly as it was.
     v1 = tmp_path / "v1.db"
     other = sqlite3.connect(str(v1))
     other.execute("create table optimizer_history (x integer)")
     other.commit()
     other.close()
     monkeypatch.setenv("LUXPOWER_DB", str(v1))
-    monkeypatch.setenv("LUXPOWER_DB_MIRROR", "1")
-    assert lpc.db_mirror_history(RECORD) is False, "wrong schema version is skipped, not raised"
+    with pytest.raises(RuntimeError):
+        lpc.db_mirror_history(RECORD)
+    con = sqlite3.connect(str(v1))
+    try:
+        assert con.execute("select count(*) from optimizer_history").fetchone()[0] == 0, \
+            "a wrong schema version is refused, not written into"
+    finally:
+        con.close()
 
 
-def test_an_unopenable_database_is_skipped_not_raised(tmp_path, monkeypatch):
+def test_an_unopenable_database_raises_instead_of_being_skipped(tmp_path, monkeypatch):
     monkeypatch.setenv("LUXPOWER_DB", str(tmp_path / "no" / "such" / "dir" / "x.db"))
-    monkeypatch.setenv("LUXPOWER_DB_MIRROR", "1")
-    assert lpc.db_mirror_history(RECORD) is False, "unopenable database is skipped, not raised"
+    with pytest.raises(RuntimeError):
+        lpc.db_mirror_history(RECORD)
 
 
-# --- stage 4 contract: once the flat writes are off the DB is the only copy -------
+# --- the store is the only copy ---------------------------------------------------
 
-def test_a_broken_db_with_flat_writes_off_raises(tmp_path, monkeypatch):
+def test_a_dead_store_raises_instead_of_losing_the_state(tmp_path, monkeypatch):
     # Losing the twin silently is the one thing the executor must never do: with no
     # flat file to fall back on, a dead DB has to be an exception.
     monkeypatch.setenv("LUXPOWER_DB", str(tmp_path / "missing-dir" / "luxpower.db"))
-    monkeypatch.setenv("LUXPOWER_FLAT_WRITE", "0")
     raised = False
     try:
         opt.save_virtual_state({"last_update": "2026-11-11T12:00:00+00:00",
                                 "pass": "PASS_1_MORNING"})
     except Exception:
         raised = True
-    assert raised, "a broken DB with flat writes off raises instead of losing the twin"
+    assert raised, "a dead store raises instead of losing the twin"

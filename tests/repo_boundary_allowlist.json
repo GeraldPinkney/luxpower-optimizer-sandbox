@@ -314,11 +314,6 @@
     "owner": "optimizer",
     "reason": "P-64 dual-write invariants: disabled no-op, idempotent runs, fail-soft on bad DB/schema"
   },
-  "tests/test_db_read_switch.py": {
-    "role": "test",
-    "owner": "optimizer",
-    "reason": "P-64 A/B: every reader (gate, calibration, twin, sync/heartbeat/mute state) returns identical results from CSV and SQLite"
-  },
   "tests/test_phase2_forecast_store.py": {
     "role": "test",
     "owner": "optimizer",

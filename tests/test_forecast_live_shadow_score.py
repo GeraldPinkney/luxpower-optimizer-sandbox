@@ -15,6 +15,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 import forecast_live_shadow as shadow  # noqa: E402
 
+pytestmark = pytest.mark.usefixtures("isolated_state")
+
 
 @pytest.fixture(autouse=True)
 def group(monkeypatch):
@@ -52,8 +54,7 @@ def test_score_day_pairs_both_forecasts_with_same_measured_hourly_curve(tmp_path
     tmp = str(tmp_path)
     path = pathlib.Path(tmp) / 'score.csv'
     result = shadow.score_day(day, {'HA_URL': 'http://example.invalid', 'HA_TOKEN': 'dummy'},
-                              captures=[capture], scores=[], history_fn=lambda *_args: samples,
-                              score_path=str(path))
+                              captures=[capture], scores=[], history_fn=lambda *_args: samples)
     assert result['actual_kwh'] == 24.0
     assert result['forecast_solar_kwh'] == 12.0
     assert result['openmeteo_kwh'] == 19.2
@@ -73,8 +74,7 @@ def test_score_day_marks_missing_actual_coverage_invalid_for_fit(tmp_path):
                'k_used': '', 'fit_days': 0}
     tmp = str(tmp_path)
     result = shadow.score_day(day, {'HA_URL': 'http://example.invalid', 'HA_TOKEN': 'dummy'},
-                              captures=[capture], scores=[], history_fn=lambda *_args: [],
-                              score_path=str(pathlib.Path(tmp) / 'score.csv'))
+                              captures=[capture], scores=[], history_fn=lambda *_args: [])
     assert result['openmeteo_valid'] == 'false'
     assert result['data_quality'] == 'MISSING_ACTUAL'
 
@@ -119,41 +119,37 @@ def test_run_scores_only_closed_window_and_is_idempotent(tmp_path):
     cap = str(pathlib.Path(tmp) / 'capture.csv')
     score = str(pathlib.Path(tmp) / 'score.csv')
     shadow.capture_day(captured_day, {}, captures=[], scores=[], openmeteo_fn=ghi,
-                       solar_fn=solar, capture_path=cap)
-    output = shadow.run(now=now, env={'HA_URL': 'http://ha', 'HA_TOKEN': 'dummy'},
-                        capture_path=cap, score_path=score, openmeteo_fn=ghi,
+                       solar_fn=solar)
+    output = shadow.run(now=now, env={'HA_URL': 'http://ha', 'HA_TOKEN': 'dummy'}, openmeteo_fn=ghi,
                         solar_fn=solar, history_fn=history)
     assert '2026-11-09' in output
     assert '2026-11-11' in output
-    assert len(shadow._read(cap)) == 2
-    assert len(shadow._read(score)) == 1
-    assert shadow._read(score)[0]['actual_coverage_hours'] == '24'
-    shadow.run(now=now, env={'HA_URL': 'http://ha', 'HA_TOKEN': 'dummy'},
-               capture_path=cap, score_path=score, openmeteo_fn=ghi,
+    assert len(shadow._read(shadow.CAPTURE_CSV)) == 2
+    assert len(shadow._read(shadow.SCORE_CSV)) == 1
+    assert shadow._read(shadow.SCORE_CSV)[0]['actual_coverage_hours'] == '24'
+    shadow.run(now=now, env={'HA_URL': 'http://ha', 'HA_TOKEN': 'dummy'}, openmeteo_fn=ghi,
                solar_fn=solar, history_fn=history)
-    assert len(shadow._read(cap)) == 2
-    assert len(shadow._read(score)) == 1
+    assert len(shadow._read(shadow.CAPTURE_CSV)) == 2
+    assert len(shadow._read(shadow.SCORE_CSV)) == 1
 
 
 def test_duplicate_captures_are_not_scored_as_one_chosen_forecast(tmp_path):
     captured_day = datetime.date(2026, 11, 9)
     now = datetime.datetime(2026, 11, 10, 9, tzinfo=datetime.timezone.utc)
-    tmp = str(tmp_path)
-    cap = str(pathlib.Path(tmp) / 'cap.csv')
-    score = str(pathlib.Path(tmp) / 'score.csv')
     row = shadow.capture_day(captured_day, {}, captures=[], scores=[],
                              openmeteo_fn=lambda d: {x.isoformat(): 0.1 for x in shadow.operating_slots(d)},
-                             solar_fn=lambda _e, d: {x.isoformat(): 0.2 for x in shadow.operating_slots(d)},
-                             capture_path=cap)
+                             solar_fn=lambda _e, d: {x.isoformat(): 0.2 for x in shadow.operating_slots(d)})
     assert row is not None
-    shadow._append(cap, shadow.CAPTURE_FIELDS, row)
+    # TASK-54: the store keys a capture on (captured_at, operating_day), so a
+    # re-capture of the same day is a second row with a new stamp - which is what
+    # the CSV used to hold too. Writing the identical row again would just upsert.
+    shadow._append(shadow.CAPTURE_CSV, dict(row, captured_at='2026-11-09T00:00:00+00:00'))
     output = shadow.run(now=now, env={'HA_URL': 'http://ha', 'HA_TOKEN': 'dummy'},
-                        capture_path=cap, score_path=score,
                         openmeteo_fn=lambda d: {x.isoformat(): 0.1 for x in shadow.operating_slots(d)},
                         solar_fn=lambda _e, d: {x.isoformat(): 0.2 for x in shadow.operating_slots(d)},
                         history_fn=lambda *_args: [])
     assert 'duplicate capture' in output.lower()
-    assert shadow._read(score) == []
+    assert shadow._read(shadow.SCORE_CSV) == []
 
 
 def test_run_converts_aware_time_to_london_before_selecting_completed_day(tmp_path):
@@ -161,8 +157,6 @@ def test_run_converts_aware_time_to_london_before_selecting_completed_day(tmp_pa
     tmp = str(tmp_path)
     with patch.object(shadow.lpc, 'default_operating_day', wraps=shadow.lpc.default_operating_day) as choose:
         shadow.run(now=now, env={'HA_URL': 'http://ha', 'HA_TOKEN': 'dummy'},
-                   capture_path=str(pathlib.Path(tmp) / 'cap.csv'),
-                   score_path=str(pathlib.Path(tmp) / 'score.csv'),
                    openmeteo_fn=lambda d: {x.isoformat(): 0.1 for x in shadow.operating_slots(d)},
                    solar_fn=lambda _e, d: {x.isoformat(): 0.2 for x in shadow.operating_slots(d)})
         assert choose.call_args.args[0].hour == 2

@@ -110,8 +110,14 @@ def test_morning_dry_run_returns_a_record():
 @pytest.mark.live
 def test_evening_calibration_loop_triggers_on_drift():
     # Inject an artificial virtual state to force >5% drift (virtual 90% against a
-    # much lower physical reading).
-    lpo.save_virtual_state({"virtual_soc_1530": 90.0})
+    # much lower physical reading). TASK-54: the twin's state lives in the store, so
+    # the injection is the row the morning pass publishes - it needs the publish
+    # stamp and pass the store's NOT NULL columns require, not just the SoC.
+    lpo.save_virtual_state({
+        "last_update": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "pass": "PASS_1_MORNING",
+        "virtual_soc_1530": 90.0,
+    })
     rec_p2 = lpo.run_optimization(mode="PASS_2_EVENING", dry_run=True)
     drift = rec_p2.get("soc_drift_percent") or 0.0
     assert rec_p2.get("calibration_event") is True, "Calibration event was NOT triggered"

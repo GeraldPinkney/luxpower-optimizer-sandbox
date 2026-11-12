@@ -34,7 +34,6 @@ TZ = ZoneInfo("Europe/London")
 DB = os.environ.get("P64_DB") or os.path.join(ROOT, "logs", "luxpower.db")
 EXEC_DB = "/opt/data/cron/executions.db"
 OUTPUT_DIR = "/opt/data/cron/output"
-BASELINE = os.path.join(ROOT, "logs", ".p64_frozen_baseline.json")
 STATUS_LOG = os.path.join(ROOT, "logs", "p64_catchup.log")
 
 JOBS = {
@@ -59,21 +58,6 @@ FRESH = {
 # (logged_at) that the frozen CSV never had. For these, a row that is missing is a
 # fault; a value that differs from the pre-switch file is not.
 KEYS_ONLY = {"sync_state", "heartbeat_alert_state", "virtual_battery_state", "trial_log"}
-FROZEN = [
-    "logs/luxpower_optimizer_history.csv",
-    "logs/luxpower_optimizer_trial.csv",
-    "logs/forecast_planes_capture.csv",
-    "logs/forecast_planes_scores.csv",
-    "logs/forecast_alt_scores.csv",
-    "logs/forecast_live_shadow_capture.csv",
-    "logs/forecast_live_shadow_score.csv",
-    "logs/luxpower_shadow_capture.csv",
-    "logs/luxpower_shadow_score.csv",
-    ".luxpower_sync_state.json",
-    ".virtual_battery_state.json",
-    ".luxpower_heartbeat_state.json",
-    ".luxpower_alert_mute.json",
-]
 FAILURE_MARKERS = re.compile(r"Traceback|LIVE SHADOW FAILED|^FAILED|SchemaDrift|unreadable",
                              re.MULTILINE)
 
@@ -164,33 +148,6 @@ def _digest(path):
     return h.hexdigest()
 
 
-def check_frozen(problems, baseline_written):
-    """Hash, not mtime: a touch is harmless, a rewrite is not."""
-    current = {}
-    for rel in FROZEN:
-        path = os.path.join(ROOT, rel)
-        current[rel] = _digest(path) if os.path.exists(path) else None
-    if os.path.exists(BASELINE):
-        data = json.load(open(BASELINE))
-    else:
-        data = {}
-    if data.get("format") != 2:
-        # First run, or a v1 mtime baseline: record content hashes and start there.
-        json.dump({"format": 2, "recorded_at": dt.datetime.now(dt.timezone.utc).isoformat(),
-                   "files": current}, open(BASELINE, "w"), indent=1)
-        baseline_written.append(BASELINE)
-        return
-    base = data.get("files", {})
-    for rel, digest in current.items():
-        recorded = base.get(rel)
-        if recorded is None:
-            continue
-        if digest is None:
-            problems.append(f"{rel}: flat file disappeared")
-        elif digest != recorded:
-            problems.append(f"{rel}: content changed since the switch")
-
-
 def check_parity(problems):
     if not os.path.exists(DB):
         return
@@ -238,12 +195,11 @@ def main(argv=None):
     created = []
     check_jobs(now, problems)
     check_freshness(now, problems)
-    check_frozen(problems, created)
     check_parity(problems)
     check_output_today(now, problems)
 
     line = (f"P-64 close-out {now:%Y-%m-%d %H:%M}: "
-            + ("all checks passed - 3 daily jobs clean, store caught up, flat files frozen"
+            + ("all checks passed - 3 daily jobs clean, store caught up"
                if not problems else f"{len(problems)} problem(s): " + "; ".join(problems)))
     try:
         with open(STATUS_LOG, "a") as fh:

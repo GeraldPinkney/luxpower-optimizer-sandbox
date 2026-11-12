@@ -7,7 +7,6 @@ by hand is monkeypatched, and the runner is gone:
 `pytest tests/test_forecast_daily_review.py`.
 """
 
-import csv
 import datetime
 import importlib.util
 import os
@@ -51,8 +50,7 @@ def test_om_raises_when_empty():
     assert raised, "empty forecast must raise"
 
 
-def test_score_day_loo_fit_and_append(tmp_path, monkeypatch):
-    monkeypatch.setattr(fdr, "ALT_SCORES_CSV", str(tmp_path / "alt.csv"))
+def test_score_day_loo_fit_and_append():
     ghi = {9: 0.1, 10: 0.2}
     # history k: three prior days, k = actual/ghi = 5.0, 7.0 and 20.0 -> median 7.0
     # (a mean would say 10.67, so this pins the median rather than a two-value average)
@@ -62,8 +60,8 @@ def test_score_day_loo_fit_and_append(tmp_path, monkeypatch):
     assert r1["days_in_fit"] == 3
     # forecast = 0.3 * 7.0 = 2.1 vs actual 3.0 -> -30%
     assert r1["error_pct"] == -30.0, r1
-    with open(fdr.ALT_SCORES_CSV, newline="") as f:
-        rows = list(csv.DictReader(f))
+    # TASK-54: the row is appended to the store, not a CSV.
+    rows = fdr._read(fdr.ALT_SCORES_CSV)
     assert len(rows) == 1 and rows[0]["operating_day"] == DAY.isoformat()
     # small actual: not scored
     assert fdr.score_alt_day(DAY, ghi, actual=0.01, history_k=[5.0]) is None
@@ -71,25 +69,18 @@ def test_score_day_loo_fit_and_append(tmp_path, monkeypatch):
     assert fdr.score_alt_day(DAY, ghi, actual=3.0, history_k=[]) is None
 
 
-def test_review_table_and_streak(tmp_path):
-    shadow = str(tmp_path / "shadow.csv")
-    alt = str(tmp_path / "alt.csv")
-    with open(shadow, "w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=["computed_at", "operating_day",
-                                          "solar_error_pct", "notes"])
-        w.writeheader()
-        w.writerow({"computed_at": "t", "operating_day": "2026-10-25",
-                    "solar_error_pct": "57.4", "notes": ""})
-        w.writerow({"computed_at": "t", "operating_day": "2026-10-26",
-                    "solar_error_pct": "-20.0", "notes": "LARGE_MISS"})
-    with open(alt, "w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=fdr.ALT_FIELDS)
-        w.writeheader()
-        w.writerow({"scored_at": "t", "operating_day": "2026-10-26",
-                    "ghi_kwh_m2": "0.4", "k_used": "6.0", "days_in_fit": "3",
-                    "forecast_kwh": "2.4", "actual_kwh": "2.8",
-                    "error_pct": "-14.3"})
-    out = fdr.review(shadow_csv=shadow, alt_csv=alt, window=7)
+def test_review_table_and_streak():
+    # TASK-54: seed the two stores the review reads instead of two CSVs.
+    import luxpower_db as ldb
+    ldb.write("luxpower_shadow_score", {"computed_at": "t1", "operating_day": "2026-10-25",
+                                        "solar_error_pct": 57.4, "notes": ""})
+    ldb.write("luxpower_shadow_score", {"computed_at": "t2", "operating_day": "2026-10-26",
+                                        "solar_error_pct": -20.0, "notes": "LARGE_MISS"})
+    ldb.write("forecast_alt_scores", {"scored_at": "t", "operating_day": "2026-10-26",
+                                      "ghi_kwh_m2": 0.4, "k_used": 6.0, "days_in_fit": 3,
+                                      "forecast_kwh": 2.4, "actual_kwh": 2.8,
+                                      "error_pct": -14.3})
+    out = fdr.review(window=7)
     assert "2026-10-25 | 57.4 | -" in out, out
     assert "2026-10-26 | -20.0 | -14.3" in out, out
     assert "v3 LARGE_MISS streak: 1" in out, out

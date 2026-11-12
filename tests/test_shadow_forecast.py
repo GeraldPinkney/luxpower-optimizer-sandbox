@@ -12,7 +12,6 @@ cases patch with monkeypatch and read stdout through capsys instead of patching
 
 import datetime
 import os
-import pathlib
 import sys
 from types import SimpleNamespace
 
@@ -24,12 +23,19 @@ import forecast_live_shadow as live_shadow  # noqa: E402
 import luxpower_common as lpc  # noqa: E402
 import luxpower_shadow_forecast as sf  # noqa: E402
 
+pytestmark = pytest.mark.usefixtures("isolated_state")
+
 DAY = datetime.date(2026, 10, 20)
 
 
 @pytest.fixture
-def shadow(tmp_path):
-    """Paths, the day, and the two injected readers the scorer takes."""
+def shadow():
+    """Paths, the day, and the two injected readers the scorer takes.
+
+    TASK-54: the capture/score paths are the module's own constants. They no longer
+    name a file - they only resolve a store table - and `isolated_state` points
+    LUXPOWER_DB at a fresh tmp store, so each case still starts empty.
+    """
     start, _ = lpc.window_bounds(DAY, lpc.DAY_START_HOUR, lpc.DAY_START_HOUR + 24)
 
     def flat_power(watts):
@@ -37,8 +43,8 @@ def shadow(tmp_path):
         return [(start + datetime.timedelta(minutes=15 * i), watts) for i in range(97)]
 
     return SimpleNamespace(
-        cap=str(tmp_path / "cap.csv"),
-        score=str(tmp_path / "score.csv"),
+        cap=sf.CAPTURE_CSV,
+        score=sf.SCORE_CSV,
         day=DAY,
         start=start,
         flat_power=flat_power,
@@ -49,8 +55,7 @@ def shadow(tmp_path):
 # --- capture ----------------------------------------------------------------------
 
 def test_capture_stamps_and_sums_the_forecast(shadow):
-    row = sf.capture(shadow.day, env={}, forecast_fn=shadow.forecast,
-                     capture_csv=shadow.cap, version="abc1234")
+    row = sf.capture(shadow.day, env={}, forecast_fn=shadow.forecast, version="abc1234")
     assert row["data_quality"] == "SHADOW_CAPTURE", "capture stamps SHADOW_CAPTURE"
     assert str(row["forecast_parser_version"]) == str(sf.opt.FORECAST_PARSER_VERSION), \
         "capture records the parser version"
@@ -61,17 +66,15 @@ def test_capture_stamps_and_sums_the_forecast(shadow):
 
 
 def test_a_second_capture_of_the_same_day_is_skipped(shadow):
-    sf.capture(shadow.day, env={}, forecast_fn=shadow.forecast,
-               capture_csv=shadow.cap, version="abc1234")
-    assert sf.capture(shadow.day, env={}, forecast_fn=shadow.forecast,
-                      capture_csv=shadow.cap) is None, \
+    sf.capture(shadow.day, env={}, forecast_fn=shadow.forecast, version="abc1234")
+    assert sf.capture(shadow.day, env={}, forecast_fn=shadow.forecast) is None, \
         "a second capture of the same day is skipped"
     assert len(sf.read_csv(shadow.cap)) == 1, "only one capture row exists"
 
 
 def test_a_forecast_with_no_entries_is_flagged_not_scored(shadow):
     row_no = sf.capture(datetime.date(2026, 10, 19), env={},
-                        forecast_fn=lambda e, d: {}, capture_csv=shadow.cap, version="abc")
+                        forecast_fn=lambda e, d: {}, version="abc")
     assert "NO_FORECAST_ENTRIES" in row_no["notes"], \
         f"a forecast with no entries is flagged, not scored {row_no['notes']}"
 
@@ -104,40 +107,33 @@ def test_a_day_with_no_generation_data_scores_nothing(shadow):
 # --- pending selection and the scoring run ----------------------------------------
 
 def test_pending_selection(shadow):
-    sf.capture(shadow.day, env={}, forecast_fn=shadow.forecast,
-               capture_csv=shadow.cap, version="abc1234")
-    sf.capture(datetime.date(2026, 10, 19), env={}, forecast_fn=lambda e, d: {},
-               capture_csv=shadow.cap, version="abc")
+    sf.capture(shadow.day, env={}, forecast_fn=shadow.forecast, version="abc1234")
+    sf.capture(datetime.date(2026, 10, 19), env={}, forecast_fn=lambda e, d: {}, version="abc")
     later = datetime.datetime(2026, 10, 22, 9, 0)
-    pend = sf.pending_captures(now=later, capture_csv=shadow.cap, score_csv=shadow.score)
+    pend = sf.pending_captures(now=later)
     assert [r["operating_day"] for r in pend] == ["2026-10-20"], \
         f"only the day that actually held a forecast is pending {[r.get('operating_day') for r in pend]}"
     early = datetime.datetime(2026, 10, 20, 12, 0)
     assert [r["operating_day"] for r in
-            sf.pending_captures(now=early, capture_csv=shadow.cap, score_csv=shadow.score)] == [], \
+            sf.pending_captures(now=early)] == [], \
         "a capture is not scored before its operating day completes"
     assert all(r["operating_day"] != "2026-10-19" for r in pend), \
         "an unscorable capture (no forecast entries) is never scored later"
 
 
 def test_scoring_is_idempotent(shadow):
-    sf.capture(shadow.day, env={}, forecast_fn=shadow.forecast,
-               capture_csv=shadow.cap, version="abc1234")
+    sf.capture(shadow.day, env={}, forecast_fn=shadow.forecast, version="abc1234")
     later = datetime.datetime(2026, 10, 22, 9, 0)
-    rows = sf.score_pending({}, history_fn=lambda e, ent, s, t: shadow.flat_power(500.0),
-                            capture_csv=shadow.cap, score_csv=shadow.score, now=later)
+    rows = sf.score_pending({}, history_fn=lambda e, ent, s, t: shadow.flat_power(500.0), now=later)
     assert len(rows) == 1, "the pending day is scored"
-    rows2 = sf.score_pending({}, history_fn=lambda e, ent, s, t: shadow.flat_power(500.0),
-                             capture_csv=shadow.cap, score_csv=shadow.score, now=later)
+    rows2 = sf.score_pending({}, history_fn=lambda e, ent, s, t: shadow.flat_power(500.0), now=later)
     assert rows2 == [], "a scored day is not scored twice"
 
 
 def test_the_summary_counts_and_medians_the_scored_days(shadow):
-    sf.capture(shadow.day, env={}, forecast_fn=shadow.forecast,
-               capture_csv=shadow.cap, version="abc1234")
+    sf.capture(shadow.day, env={}, forecast_fn=shadow.forecast, version="abc1234")
     later = datetime.datetime(2026, 10, 22, 9, 0)
-    rows = sf.score_pending({}, history_fn=lambda e, ent, s, t: shadow.flat_power(500.0),
-                            capture_csv=shadow.cap, score_csv=shadow.score, now=later)
+    rows = sf.score_pending({}, history_fn=lambda e, ent, s, t: shadow.flat_power(500.0), now=later)
     n, med, mae = sf.summarise(shadow.score, 10)
     assert n == 1, f"summary counts the scored day n={n}"
     assert med == rows[0]["solar_error_pct"], f"summary reports the median error {med}"
@@ -146,17 +142,6 @@ def test_the_summary_counts_and_medians_the_scored_days(shadow):
 
 
 # --- guards -----------------------------------------------------------------------
-
-def test_appending_into_a_drifted_capture_csv_is_refused(shadow):
-    with open(shadow.cap, "w", newline="") as f:
-        f.write("wrong,header\n1,2\n")
-    raised = False
-    try:
-        sf.capture(shadow.day, env={}, forecast_fn=shadow.forecast, capture_csv=shadow.cap)
-    except lpc.SchemaDriftError:
-        raised = True
-    assert raised, "appending into a drifted capture CSV is refused"
-
 
 def test_the_module_never_touches_the_write_paths():
     with open(os.path.join(SCRIPTS, "luxpower_shadow_forecast.py"), encoding="utf-8") as f:
@@ -168,16 +153,16 @@ def test_the_module_never_touches_the_write_paths():
     assert "update_ha_sensor" not in src and "POST" not in src, "only reads Home Assistant"
 
 
-def test_no_write_changes_nothing(shadow):
-    sf.capture(shadow.day, env={}, forecast_fn=shadow.forecast,
-               capture_csv=shadow.cap, version="abc1234")
-    with open(shadow.score, "w", newline="") as f:
-        f.write("")
-    before = pathlib.Path(shadow.score).read_text()
-    rc = sf.main(["--score-only", "--no-write", "--capture-csv", shadow.cap,
-                  "--score-csv", shadow.score])
+def test_no_write_changes_nothing(shadow, monkeypatch):
+    sf.capture(shadow.day, env={}, forecast_fn=shadow.forecast, version="abc1234")
+    # The scoring pass must actually run for this to prove anything, so give it
+    # credentials and a measured series; --no-write is what must stop the append.
+    monkeypatch.setattr(sf.lpc, "load_ha_env",
+                        lambda *a, **k: {"HA_URL": "http://ha", "HA_TOKEN": "token"})
+    monkeypatch.setattr(sf.lpc, "fetch_history", lambda *a, **k: [])
+    rc = sf.main(["--score-only", "--no-write"])
     assert rc == 0, f"--no-write exits 0 rc={rc}"
-    assert pathlib.Path(shadow.score).read_text() == before, "--no-write appends nothing"
+    assert sf.read_csv(shadow.score) == [], "--no-write appends nothing"
 
 
 # --- scheduler wiring: the default scheduled run includes the live alternative -----

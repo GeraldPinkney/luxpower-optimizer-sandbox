@@ -139,18 +139,16 @@ def _parity_args(con, store_sample):
 
 def test_parity_ignores_mutable_state_that_moved_on(store, store_sample, monkeypatch, capsys):
     con, _ = store
-    monkeypatch.setenv("LUXPOWER_FLAT_WRITE", "0")
     con.execute("update sync_state set last_good_soc = 99.0")
     con.commit()
     rc = parity.main(_parity_args(con, store_sample))
     out = capsys.readouterr().out
     assert rc == 0, out
-    assert "moved on since the flat files froze" in out
+    assert "moved on since the archive froze" in out
 
 
 def test_parity_still_fails_on_a_missing_mutable_row(store, store_sample, monkeypatch, capsys):
     con, _ = store
-    monkeypatch.setenv("LUXPOWER_FLAT_WRITE", "0")
     con.execute("delete from sync_state")
     con.commit()
     rc = parity.main(_parity_args(con, store_sample))
@@ -159,7 +157,6 @@ def test_parity_still_fails_on_a_missing_mutable_row(store, store_sample, monkey
 
 def test_parity_still_fails_on_an_append_only_table(store, store_sample, monkeypatch, capsys):
     con, csv_path = store
-    monkeypatch.setenv("LUXPOWER_FLAT_WRITE", "0")
     day = sorted(_csv_rows(csv_path))[0]
     con.execute("update trial_log set actual_solar_kwh = 99.5 where operating_day = ?", (day,))
     con.commit()

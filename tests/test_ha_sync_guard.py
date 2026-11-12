@@ -18,7 +18,10 @@ import urllib.error
 
 import pytest
 
+import luxpower_db as ldb
 import luxpower_ha_sync as sync
+
+pytestmark = pytest.mark.usefixtures("isolated_state")
 
 # A real payload (portal read 9 Nov 2026 11:33, faulted battery: SoC held, no power flow).
 LIVE = {
@@ -127,23 +130,24 @@ def test_state_machine():
 
 # --- end to end: nothing is written to HA on a rejected read ---------------
 
-def test_rejected_read_writes_nothing(tmp_path, ha_writes):
-    state_path = str(tmp_path / "state.json")
-    results = [sync.sync_luxpower(state_path=state_path, fetch=lambda: PLACEHOLDER, now=None)
+def test_rejected_read_writes_nothing(ha_writes):
+    # TASK-55: the sync state lives in the store, so there is no state file to read
+    # back - the streak is asserted through the same reader the cron job uses.
+    results = [sync.sync_luxpower(fetch=lambda: PLACEHOLDER, now=None)
                for _ in range(3)]
     assert all(r[0] is True for r in results) and ha_writes == [], \
         f"rejected reads report success without writing sensors results={results} written={ha_writes}"
     assert results[2][1] == ("alert", 3), f"the alert fires on the third rejected read {results[2]}"
-    stored = json.loads(open(state_path).read())
+    stored = ldb.sync_state()
     assert stored["consecutive_rejections"] == 3 and stored["last_reason"] == "all_zero", \
-        f"the state file records the streak and the reason {json.dumps(stored)}"
+        f"the store records the streak and the reason {json.dumps(stored)}"
 
-    ok, event, _state = sync.sync_luxpower(state_path=state_path, fetch=lambda: LIVE)
+    ok, event, _state = sync.sync_luxpower(fetch=lambda: LIVE)
     assert ok and len(ha_writes) == 7, f"a real read resumes publishing all seven sensors ok={ok} written={ha_writes}"
     assert event == ("recovered", 3), f"and announces the recovery {event}"
-    stored = json.loads(open(state_path).read())
+    stored = ldb.sync_state()
     assert stored["consecutive_rejections"] == 0 and stored["last_good_soc"] == 68, \
-        f"the state file keeps the last good SoC {json.dumps(stored)}"
+        f"the store keeps the last good SoC {json.dumps(stored)}"
 
 
 # --- P-55: bounded retry for transient portal failures ---------------------
@@ -201,16 +205,15 @@ def test_retry_ladder():
 
 # --- a transient failure that recovers must not cost a stale tick or an alert
 
-def test_retry_recovery(tmp_path, ha_writes):
-    state_path = str(tmp_path / "state.json")
-    ok, event, state = sync.sync_luxpower(state_path=state_path, fetch=Flaky([http_error(502), LIVE]))
+def test_retry_recovery(ha_writes):
+    ok, event, state = sync.sync_luxpower(fetch=Flaky([http_error(502), LIVE]))
     assert ok and len(ha_writes) == 7 and event is None, \
         f"a 502 that clears on retry still publishes all seven sensors ok={ok} written={len(ha_writes)} event={event}"
     assert state["consecutive_rejections"] == 0 and state["last_attempts"] == 2, \
         f"a recovered attempt is not counted as a rejected read {json.dumps(state)}"
 
     ha_writes.clear()
-    results = [sync.sync_luxpower(state_path=state_path, fetch=Flaky([http_error(502)]))
+    results = [sync.sync_luxpower(fetch=Flaky([http_error(502)]))
                for _ in range(3)]
     assert ha_writes == [] and all(r[0] is True for r in results), \
         f"a sustained outage writes nothing for three cycles written={ha_writes}"
@@ -219,7 +222,7 @@ def test_retry_recovery(tmp_path, ha_writes):
     assert "transport:HTTP 502" in sync.format_event(results[2][1], results[2][2]), \
         f"the alert line carries that reason {sync.format_event(results[2][1], results[2][2])}"
 
-    ok, event, state = sync.sync_luxpower(state_path=state_path, fetch=lambda: LIVE)
+    ok, event, state = sync.sync_luxpower(fetch=lambda: LIVE)
     assert ok and event == ("recovered", 3) and state["consecutive_rejections"] == 0, \
         f"the portal coming back clears the streak and announces recovery {event} {state.get('consecutive_rejections')}"
 

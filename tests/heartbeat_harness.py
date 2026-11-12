@@ -123,16 +123,15 @@ class HeartbeatHarness:
         self.jobs = tmp_path / "jobs.json"
         self.history = self.data / "logs" / "luxpower_optimizer_history.csv"
         self.paths = hb.resolve_paths(data_dir=str(self.data), jobs_file=str(self.jobs))
-        self.state_path = self.paths["state"]
-        # The store is a switch consulted inside the readers, not a test input: pin it
-        # to the flat files in this tree so a test never writes the live store or reads
-        # whatever mode the deployment switch file happens to be in.
-        for name, value in (("LUXPOWER_READ", "csv"),
-                            ("LUXPOWER_FLAT_WRITE", "true"),
-                            ("LUXPOWER_DB_MIRROR", "0"),
-                            ("LUXPOWER_DB", str(tmp_path / "harness.db")),
-                            ("LUXPOWER_DB_CONFIG", str(tmp_path / "switch.json"))):
-            monkeypatch.setenv(name, value)
+        # TASK-54: the store is the only writer, so the harness owns one. It is a test
+        # input now, not a switch consulted inside the readers - a case that never
+        # points LUXPOWER_DB at a tmp file would write the deployment store.
+        import luxpower_db as ldb
+        self.db = str(tmp_path / "harness.db")
+        con = ldb.connect(self.db)
+        ldb.ensure_schema(con)
+        con.close()
+        monkeypatch.setenv("LUXPOWER_DB", self.db)
         # main() resolves the SoC probe from the module global; stub it so no case
         # depends on a live Home Assistant.
         monkeypatch.setattr(hb, "soc_state", healthy_soc)
@@ -150,21 +149,27 @@ class HeartbeatHarness:
             json.dump({"jobs": jobs}, f)
 
     # --- state ----------------------------------------------------------------
+    # The heartbeat state lives in the store since TASK-54; there is no state file to
+    # read, write or remove, so these go through the same functions the module uses.
     def reset_state(self):
-        if self.state_path and os.path.exists(self.state_path):
-            os.remove(self.state_path)
-        return self.state_path
+        import luxpower_db as ldb
+        con = ldb.connect(self.db)
+        try:
+            con.execute("delete from heartbeat_alert_state")
+            con.commit()
+        finally:
+            con.close()
+        return {}
 
     def read_state(self):
-        with open(self.state_path, encoding="utf-8") as f:
-            return json.load(f)
+        import luxpower_db as ldb
+        return ldb.heartbeat_state() or {}
 
     def write_state(self, state):
-        with open(self.state_path, "w", encoding="utf-8") as f:
-            json.dump(state, f)
+        hb.save_state(state)
 
     def save_state(self, state):
-        hb.save_state(self.state_path, state)
+        hb.save_state(state)
 
     # --- running --------------------------------------------------------------
     def run(self, now, soc=healthy_soc, fault=fault_closed):

@@ -392,36 +392,29 @@ def _read(path):
     table = _table(path)
     if table:
         import luxpower_db as ldb
-        if ldb.read_mode() == 'sqlite':
-            rows = ldb.phase2_rows_safe(table)
-            if rows is not None:
-                return rows
+        rows = ldb.phase2_rows_safe(table)
+        if rows is not None:
+            return rows
     if not os.path.exists(path):
         return []
     with open(path, newline='') as source:
         return list(csv.DictReader(source))
 
 
-def _append(path, fields, row, dry_run=False):
+def _append(path, row, dry_run=False):
+    """Store one capture/score row.
+
+    TASK-54: the CSV is no longer written, so `fields` is gone with it and `path` is
+    only used to resolve the table. A path that maps to no table is a programming
+    error now - it used to fall through to a CSV write that nothing reads.
+    """
     if dry_run:
         return
     table = _table(path)
-    if table:
-        import luxpower_db as ldb
-        if not ldb.flat_write():
-            ldb.write(table, row)
-            return
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    lpc.guard_csv_header(path, fields, label=os.path.basename(path))
-    fresh = not os.path.exists(path) or os.path.getsize(path) == 0
-    with open(path, 'a', newline='') as output:
-        writer = csv.DictWriter(output, fieldnames=fields, extrasaction='ignore')
-        if fresh:
-            writer.writeheader()
-        writer.writerow(row)
-    if table:
-        import luxpower_db as ldb
-        ldb.write(table, row)
+    if table is None:
+        raise ValueError(f"no store table for {path!r}; the CSV fallback is gone (TASK-54)")
+    import luxpower_db as ldb
+    ldb.write(table, row)
 
 
 def _code_version():
@@ -434,8 +427,8 @@ def _code_version():
 
 
 def capture_day(day, env, captures=None, scores=None, openmeteo_fn=None, solar_fn=None,
-                capture_path=CAPTURE_CSV, dry_run=False):
-    captures = _read(capture_path) if captures is None else captures
+                dry_run=False):
+    captures = _read(CAPTURE_CSV) if captures is None else captures
     if any(row.get('operating_day') == day.isoformat() for row in captures):
         return None
     scores = _read(SCORE_CSV) if scores is None else scores
@@ -485,14 +478,13 @@ def capture_day(day, env, captures=None, scores=None, openmeteo_fn=None, solar_f
         'forecast_solar_curve_json': json.dumps(solar, sort_keys=True),
         'notes': ';'.join(notes),
     }
-    _append(capture_path, CAPTURE_FIELDS, row, dry_run)
+    _append(CAPTURE_CSV, row, dry_run)
     return row
 
 
-def score_day(day, env, captures=None, scores=None, history_fn=None,
-              score_path=SCORE_CSV, dry_run=False):
+def score_day(day, env, captures=None, scores=None, history_fn=None, dry_run=False):
     captures = _read(CAPTURE_CSV) if captures is None else captures
-    scores = _read(score_path) if scores is None else scores
+    scores = _read(SCORE_CSV) if scores is None else scores
     if any(row.get('operating_day') == day.isoformat() for row in scores):
         return None
     cap = next((r for r in captures if r.get('operating_day') == day.isoformat()), None)
@@ -556,7 +548,7 @@ def score_day(day, env, captures=None, scores=None, history_fn=None,
         'openmeteo_hourly_mae_w': om_metrics['hourly_mae_w'] if om_metrics else '',
         'notes': ';'.join(notes),
     }
-    _append(score_path, SCORE_FIELDS, row, dry_run)
+    _append(SCORE_CSV, row, dry_run)
     return row
 
 
@@ -564,8 +556,8 @@ def score_day(day, env, captures=None, scores=None, history_fn=None,
 SOLAR_POWER_ENTITY = 'sensor.luxpower_solar_power'
 
 
-def run(now=None, env=None, capture_path=CAPTURE_CSV, score_path=SCORE_CSV,
-        openmeteo_fn=None, solar_fn=None, history_fn=None, dry_run=False):
+def run(now=None, env=None, openmeteo_fn=None, solar_fn=None, history_fn=None,
+        dry_run=False):
     now = now or dt.datetime.now(LOCAL_TZ)
     if now.tzinfo is None:
         raise ValueError('now must carry an explicit timezone')
@@ -576,8 +568,8 @@ def run(now=None, env=None, capture_path=CAPTURE_CSV, score_path=SCORE_CSV,
     last_complete = lpc.default_operating_day(now)
     scored = []
     warnings = []
-    captures = _read(capture_path)
-    score_rows = _read(score_path)
+    captures = _read(CAPTURE_CSV)
+    score_rows = _read(SCORE_CSV)
     capture_counts = Counter(row.get('operating_day') for row in captures)
     warned_duplicates = set()
     for row in captures:
@@ -598,8 +590,7 @@ def run(now=None, env=None, capture_path=CAPTURE_CSV, score_path=SCORE_CSV,
             continue
         if day <= last_complete and not any(r.get('operating_day') == day.isoformat() for r in score_rows):
             try:
-                result = score_day(day, env, captures, score_rows, history_fn,
-                                   score_path, dry_run)
+                result = score_day(day, env, captures, score_rows, history_fn, dry_run)
             except (KeyError, TypeError, ValueError) as exc:
                 warnings.append(f"Invalid capture for {day}; score skipped ({type(exc).__name__})")
                 continue
@@ -609,7 +600,7 @@ def run(now=None, env=None, capture_path=CAPTURE_CSV, score_path=SCORE_CSV,
     today = now.astimezone(LOCAL_TZ).date()
     target_day = today + dt.timedelta(days=1)
     captured = capture_day(target_day, env, captures, score_rows, openmeteo_fn,
-                           solar_fn, capture_path, dry_run)
+                           solar_fn, dry_run)
     lines = warnings[:]
     if scored:
         for row in scored:

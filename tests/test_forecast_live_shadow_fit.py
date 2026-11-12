@@ -13,6 +13,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 import forecast_live_shadow as shadow  # noqa: E402
 
+pytestmark = pytest.mark.usefixtures("isolated_state")
+
 
 @pytest.fixture(autouse=True)
 def group(monkeypatch):
@@ -73,8 +75,7 @@ def test_partial_ghi_curve_cannot_train_the_candidate(tmp_path):
               (start + datetime.timedelta(hours=7), 1000.0),
               (start + datetime.timedelta(hours=8), 0.0)]
     tmp = str(tmp_path)
-    result = shadow.score_day(day, {}, captures=[capture], scores=[], history_fn=lambda *_: events,
-                              score_path=str(pathlib.Path(tmp) / 'score.csv'))
+    result = shadow.score_day(day, {}, captures=[capture], scores=[], history_fn=lambda *_: events)
     assert result is not None
     assert result['openmeteo_valid'] == 'false'
     assert 'GHI_HOURLY_GAP' in result['notes']
@@ -91,8 +92,7 @@ def test_candidate_uses_verified_live_ac_cap_from_forecast_group(tmp_path):
         row = shadow.capture_day(day, {'HA_URL': 'http://ha', 'HA_TOKEN': 'token'},
                                  captures=[], scores=scores,
                                  openmeteo_fn=lambda d: {x.isoformat(): 1.0 for x in shadow.operating_slots(d)},
-                                 solar_fn=lambda _e, d: {x.isoformat(): 0.5 for x in shadow.operating_slots(d)},
-                                 capture_path=str(pathlib.Path(tmp) / 'cap.csv'))
+                                 solar_fn=lambda _e, d: {x.isoformat(): 0.5 for x in shadow.operating_slots(d)})
         candidate = __import__('json').loads(row['openmeteo_pv_curve_json'])
         assert row['fit_days'] == 5
         assert set(candidate.values()) == {1.5}

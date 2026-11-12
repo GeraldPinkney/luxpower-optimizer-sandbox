@@ -8,7 +8,6 @@ time-weighted energy integration, tariff tiers and the operating-day window.
 Duplicated copies of these drifted apart once already.
 """
 
-import csv
 import datetime
 import json
 import math
@@ -368,10 +367,6 @@ def update_ha_sensor(ha_config, entity_id, state_val, attributes=None):
 # header has, every value past the insertion point reads back under the wrong
 # name, and the tail is dropped. That happened to both files.
 
-class SchemaDriftError(RuntimeError):
-    """A CSV file was created under a different column set than the code expects."""
-
-
 # Column sets the optimizer history CSV has been written under, in the order they
 # were introduced. Row width identifies which one a given row was written with,
 # which is the only evidence available - the file has one header, written by the
@@ -435,46 +430,10 @@ def atomic_write_json(path, obj):
     return path
 
 
-def guard_csv_header(path, fields, label="CSV"):
-    """Raise SchemaDriftError unless `path` is new/empty or already matches `fields`.
-
-    Called before every append. Silently writing a misaligned row into an
-    append-only trial record is worse than failing the run: the values stay
-    plausible and the damage is only visible much later, if at all.
-    """
-    if not os.path.exists(path) or os.path.getsize(path) == 0:
-        return
-    with open(path, newline="") as f:
-        existing = next(csv.reader(f), [])
-    if existing != list(fields):
-        raise SchemaDriftError(
-            f"{label} {path} header has {len(existing)} columns but the code writes "
-            f"{len(fields)}. Missing: {[c for c in fields if c not in existing]}; "
-            f"unexpected: {[c for c in existing if c not in fields]}. "
-            "Refusing to append a misaligned row - migrate the file first "
-            "(tools/repair_optimizer_history_schema.py for the history CSV)."
-        )
-
-
-# --- SQLite mirror (P-64 stage 1) -------------------------------------------
-# Dual-write hooks. The flat files stay authoritative while these run: every
-# helper is fail-soft and a no-op unless LUXPOWER_DB_MIRROR=1, so a disabled or
-# broken database cannot fail a pass or lose a CSV row. The implementation and
-# the schema live in luxpower_db / docs/db/schema_v2.sql.
-
-def db_mirror_enabled():
-    return _ldb.enabled()
-
-
-def db_read_mode():
-    """'csv' or 'sqlite' - which store the readers treat as authoritative."""
-    return _ldb.read_mode()
-
-
-def db_flat_write():
-    """True while the CSV/JSON writes stay in place alongside the mirror."""
-    return _ldb.flat_write()
-
+# --- SQLite store (P-64) ----------------------------------------------------
+# The store is the only writer since TASK-54: these helpers write and raise on
+# failure, because there is no flat-file copy left to fall back to. The
+# implementation and the schema live in luxpower_db / docs/db/schema_v2.sql.
 
 def db_history_rows():
     return _ldb.history_rows()

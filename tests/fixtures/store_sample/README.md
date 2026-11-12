@@ -1,6 +1,6 @@
 # store_sample — controlled, representative data for the store suites
 
-The P-64 store tests (`test_db_mirror`, `test_db_read_switch`,
+The P-64 store tests (`test_db_mirror`,
 `test_migrate_csv_to_sqlite`, `test_phase2_forecast_store`) used to seed themselves from
 the live tree (`LUXPOWER_LIVE`, default `/opt/data/scripts`). That made the case count a
 function of production data, made a clean checkout skip everything, and left the A/B
