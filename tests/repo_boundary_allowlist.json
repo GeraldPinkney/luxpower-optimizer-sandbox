@@ -373,5 +373,10 @@
     "role": "test",
     "owner": "optimizer",
     "reason": "TASK-45 coverage for the dashboard renderer, twin series and Nextcloud publish"
+  },
+  "tests/test_readme_jobs.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "TASK-58: the README job table must match the jobs that run a script in this repo"
   }
 }
