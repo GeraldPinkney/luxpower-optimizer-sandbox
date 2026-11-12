@@ -17,6 +17,7 @@ Run: python3 tests/test_repo_boundary.py
 import ast
 import json
 import os
+import pathlib
 import subprocess
 import sys
 
@@ -52,7 +53,7 @@ def load_allowlist(path=ALLOWLIST):
 def local_imports(path, root=ROOT):
     """Module names imported by `path` that exist as files in this repo."""
     try:
-        tree = ast.parse(open(path, encoding="utf-8").read())
+        tree = ast.parse(pathlib.Path(path).read_text(encoding="utf-8"))
     except (OSError, SyntaxError):
         return set()
     names = set()

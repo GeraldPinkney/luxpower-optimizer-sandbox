@@ -133,6 +133,11 @@ def test_a_v2_database_is_upgraded_in_place_without_losing_rows(tmp_path):
     assert version_before == 2 and ldb.schema_version(con4) == 3, \
         f"a v2 database is upgraded to v3 by ensure_schema {(version_before, ldb.schema_version(con4))}"
     con4.close()
-    with sqlite3.connect(path) as check:
+    # `with sqlite3.connect(...)` commits; it does not close. The connection is closed
+    # explicitly so the run leaves no unclosed handle behind.
+    check = sqlite3.connect(path)
+    try:
         assert check.execute("select count(*) from bank_epoch").fetchone()[0] >= 1, \
             "the v2 rows survive the upgrade"
+    finally:
+        check.close()

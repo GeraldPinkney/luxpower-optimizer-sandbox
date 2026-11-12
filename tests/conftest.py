@@ -110,3 +110,38 @@ def isolated_state(tmp_path, monkeypatch):
             monkeypatch.setattr(module, attribute, str(value))
             assert str(tmp_path) in getattr(module, attribute), \
                 f"{module_name}.{attribute} still points outside tmp_path"
+
+
+# --- the ResourceWarning gate (TASK-56) --------------------------------------------
+
+_LEAKS = []
+
+
+def pytest_warning_recorded(warning_message, when, nodeid, location):
+    """Collect every ResourceWarning so the session can fail on it.
+
+    `-W error::ResourceWarning` cannot do this: an unclosed file is reported from
+    `__del__`, so CPython prints it through the unraisable hook and the warning never
+    reaches a filter - the flag exits 0 with leaks in place. A leak therefore has to be
+    turned into a failure here, where the warnings plugin has already caught it.
+    """
+    if warning_message.category is ResourceWarning:
+        where = f"{os.path.basename(warning_message.filename)}:{warning_message.lineno}"
+        _LEAKS.append((where, str(warning_message.message)))
+
+
+def pytest_sessionfinish(session, exitstatus):
+    if not _LEAKS:
+        return
+    counts = {}
+    for where, _ in _LEAKS:
+        counts[where] = counts.get(where, 0) + 1
+    for where in ("luxpower_db.py:844", "luxpower_db.py:441"):
+        for w, m in _LEAKS:
+            if w == where:
+                print(f"  [{where}] {m[:150]}")
+                break
+    print(f"\n\nTASK-56 GATE: {len(_LEAKS)} ResourceWarning(s) over {len(counts)} site(s):")
+    for where, n in sorted(counts.items(), key=lambda kv: -kv[1]):
+        print(f"  {where:34s} {n:4d}")
+    session.exitstatus = 1

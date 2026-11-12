@@ -95,7 +95,8 @@ def sample_parity(monkeypatch, tmp_path, store_sample):
     ldb.import_all(con, store_sample, os.path.join(store_sample, "logs"), "unassigned")
     con.commit()
     m = load(monkeypatch, root=store_sample, db=db)
-    return m, con
+    yield m, con
+    con.close()
 
 
 def test_a_rewritten_history_row_is_caught(sample_parity):

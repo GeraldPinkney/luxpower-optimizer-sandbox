@@ -27,6 +27,7 @@ No inverter or battery writes. No network. Stdlib only.
 import argparse
 import csv
 import os
+import pathlib
 import re
 import sys
 import textwrap
@@ -289,7 +290,7 @@ def parse_legacy_board(path=PLANS_MD):
     Cards span multiple physical lines within a fixed-width column, so a card
     starts where a cell goes empty -> non-empty and continues while non-empty.
     """
-    lines = open(path, encoding="utf-8").read().split("\n")
+    lines = pathlib.Path(path).read_text(encoding="utf-8").split("\n")
     try:
         start = next(i for i, l in enumerate(lines) if l.startswith("## Kanban Board"))
     except StopIteration:

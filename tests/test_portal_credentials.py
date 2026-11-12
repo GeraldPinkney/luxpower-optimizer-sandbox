@@ -11,6 +11,7 @@ is absent.
 """
 import io
 import os
+import pathlib
 import re
 from contextlib import redirect_stderr, redirect_stdout
 
@@ -78,7 +79,7 @@ def test_world_readable_file_is_called_out(tmp_path):
     with redirect_stderr(buf):
         lpc.load_portal_env(loose)
     assert "600" in buf.getvalue(), f"a world-readable file is called out {buf.getvalue()}"
-    source = open(os.path.join(SCRIPTS, "luxpower_common.py")).read()
+    source = pathlib.Path(SCRIPTS, "luxpower_common.py").read_text()
     assert SECRET not in buf.getvalue() and SECRET not in source, \
         "no message ever contains the value"
 
@@ -86,14 +87,14 @@ def test_world_readable_file_is_called_out(tmp_path):
 @pytest.mark.parametrize("rel", ["luxpower_ha_sync.py", "luxpower_watch.py",
                                  "tools/probe_write_path.py", "tools/test_write_propagation.py"])
 def test_no_credential_literal_remains(rel):
-    src = open(os.path.join(SCRIPTS, rel), encoding="utf-8").read()
+    src = pathlib.Path(SCRIPTS, rel).read_text(encoding="utf-8")
     literal = LITERAL_RE.search(src)
     assert literal is None, f"{rel}: no credential literal remains {literal.group(0) if literal else ''}"
 
 
 @pytest.mark.parametrize("rel", ["tools/probe_write_path.py", "tools/test_write_propagation.py"])
 def test_tools_no_longer_scrape_the_secret(rel):
-    src = open(os.path.join(SCRIPTS, rel), encoding="utf-8").read()
+    src = pathlib.Path(SCRIPTS, rel).read_text(encoding="utf-8")
     assert "literal(" not in src and "LUX_WATCH" not in src, \
         f"{rel}: no longer scrapes the secret out of another file"
 

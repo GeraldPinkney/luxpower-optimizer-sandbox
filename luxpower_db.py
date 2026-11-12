@@ -26,6 +26,7 @@ import json
 import os
 import sqlite3
 import sys
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -73,9 +74,9 @@ def ensure_schema(con: sqlite3.Connection) -> None:
     Both scripts are idempotent (IF NOT EXISTS), so re-running also upgrades a v2
     database to v3 without touching a row.
     """
-    con.executescript(open(SCHEMA_PATH, encoding="utf-8").read())
+    con.executescript(Path(SCHEMA_PATH).read_text(encoding="utf-8"))
     if os.path.exists(PHASE2_SCHEMA_PATH):
-        con.executescript(open(PHASE2_SCHEMA_PATH, encoding="utf-8").read())
+        con.executescript(Path(PHASE2_SCHEMA_PATH).read_text(encoding="utf-8"))
 
 
 def parse_ts(raw):
@@ -613,7 +614,7 @@ def import_virtual_state(con, path, epoch, problems):
     if not os.path.exists(path):
         return 0, []
     try:
-        state = json.load(open(path))
+        state = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         problems.append(f"virtual state: {exc}")
         return 0, []
@@ -653,7 +654,7 @@ def import_sync_state(con, path, problems):
     if not os.path.exists(path):
         return 0, []
     try:
-        state = json.load(open(path))
+        state = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         problems.append(f"sync state: {exc}")
         return 0, []
@@ -666,7 +667,7 @@ def import_heartbeat(con, state_path, mute_path, problems):
     read, keys = 0, []
     if os.path.exists(state_path):
         try:
-            payload = json.load(open(state_path))
+            payload = json.loads(Path(state_path).read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             problems.append(f"heartbeat state: {exc}")
             payload = {}
@@ -678,7 +679,7 @@ def import_heartbeat(con, state_path, mute_path, problems):
             keys.extend(list(payload.keys()))
     if os.path.exists(mute_path):
         try:
-            payload = json.load(open(mute_path))
+            payload = json.loads(Path(mute_path).read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             problems.append(f"alert mute: {exc}")
             payload = {}
@@ -818,20 +819,22 @@ def parity(con, live_dir, logs_dir, epoch="unassigned"):
     (source_rows, missing_in_db, field_diffs, db_only_rows, samples).
     """
     mem = sqlite3.connect(":memory:")
-    mem.execute("pragma foreign_keys = ON")
-    ensure_schema(mem)
-    _, problems = import_all(mem, live_dir, logs_dir, epoch)
-    result = {}
-    for table, (key, cols) in PARITY.items():
-        want = _dump(mem, table, cols, key)
-        have = _dump(con, table, cols, key)
-        missing = [k for k in want if k not in have]
-        diffs = [k for k in want if k in have and want[k] != have[k]]
-        extra = [k for k in have if k not in want]
-        samples = [(k, {c: (want[k][c], have[k].get(c)) for c in cols
-                        if want[k][c] != have[k].get(c)}) for k in diffs[:3]]
-        result[table] = (len(want), len(missing), len(diffs), len(extra), samples)
-    mem.close()
+    try:
+        mem.execute("pragma foreign_keys = ON")
+        ensure_schema(mem)
+        _, problems = import_all(mem, live_dir, logs_dir, epoch)
+        result = {}
+        for table, (key, cols) in PARITY.items():
+            want = _dump(mem, table, cols, key)
+            have = _dump(con, table, cols, key)
+            missing = [k for k in want if k not in have]
+            diffs = [k for k in want if k in have and want[k] != have[k]]
+            extra = [k for k in have if k not in want]
+            samples = [(k, {c: (want[k][c], have[k].get(c)) for c in cols
+                            if want[k][c] != have[k].get(c)}) for k in diffs[:3]]
+            result[table] = (len(want), len(missing), len(diffs), len(extra), samples)
+    finally:
+        mem.close()
     return result, problems
 
 
