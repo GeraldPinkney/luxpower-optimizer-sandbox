@@ -128,8 +128,19 @@ three ways by concern: core alert lifecycle and `main()` persistence,
 `test_trial_heartbeat_fault` for the derived known-fault window. These run as
 ordinary pytest cases; the shared scenario harness is `tests/heartbeat_harness.py`,
 because each case owns its tmp tree instead of inheriting the state the previous
-case wrote. The rest still run standalone (`/opt/hermes/.venv/bin/python3
-tests/test_x.py`) until they convert (TASK-41..TASK-44);
+case wrote.
+
+Optimizer core (TASK-41): `test_luxpower_optimizer` (the twelve numbered blocks, with
+cases 3 and 4 marked `live` because they exercise the real pipeline - `-m "not live"`
+runs the rest offline), `test_luxpower_optimizer_trial_log`, `test_history_csv_schema`,
+`test_stage1_gate_parser`, and `test_planner_golden`, whose seven scenarios are now
+seven cases against an untouched fixture (`python3 tests/test_planner_golden.py
+--update` still re-captures it, manually). Converting the optimizer suite also
+stopped it writing real backups into `/opt/data/scripts/backups` - `BACKUP_DIR` is
+sandboxed to `tmp_path` now, which is where the 250-odd accumulated files came from.
+
+The rest still run standalone (`/opt/hermes/.venv/bin/python3
+tests/test_x.py`) until they convert (TASK-42..TASK-44);
 `tests/test_legacy_shim.py` drives them as subprocesses, and
 `tests/conftest.py`'s `LEGACY_SUITES` is the single list that also keeps pytest from
 importing them. An autouse fixture redirects every state path a test could touch into

@@ -9,19 +9,26 @@ tests/fixtures/planner_golden.json is captured from the pre-refactor revision, s
 any behaviour change (including rounding, thresholds, key names, key ordering,
 or a field silently appearing/disappearing) fails the comparison.
 
-    python3 tests/test_planner_golden.py            # verify against the fixture
-    python3 tests/test_planner_golden.py --update   # re-capture the fixture
+    /opt/data/venvs/luxpower-tests/bin/python -m pytest tests/test_planner_golden.py
+    python3 tests/test_planner_golden.py --update   # re-capture the fixture (manual)
 
 Normalised fields: timestamp/generated_at/operating_day vary per run, so their
 values are replaced by a placeholder. Everything else is compared exactly.
 
-Run under the cron interpreter: /opt/hermes/.venv/bin/python3
+Converted to pytest (TASK-41). The comparison and the fixture are untouched: the
+stubbing harness and the normaliser are the same code, and the seven scenarios are
+now seven cases so a failure names the day. One real defect fixed on the way: the
+old harness stubbed the planner with plain module assignments (`lpo.x = lambda`),
+which outlive the run - under a single pytest process that would have left the
+planner stubbed for every later test in the session. Those are monkeypatch now.
 """
 import contextlib
 import io
 import json
 import os
 import sys
+
+import pytest
 
 # Import the code under test from THIS checkout, not from /opt/data/scripts: in a
 # git worktree the live tree holds a different revision, and importing it would
@@ -71,6 +78,8 @@ SCENARIOS = [
      {"virtual_soc_1530": 44.0}, SOLAR, LOAD, (1.0, 0, "insufficient_days")),
 ]
 
+SCENARIO_BY_NAME = {s[0]: s for s in SCENARIOS}
+
 
 def normalise(obj):
     if isinstance(obj, dict):
@@ -82,26 +91,33 @@ def normalise(obj):
     return obj
 
 
-def run_scenario(name, mode, dry_run, physical_soc, virtual_state, solar, load, calibration):
+def run_scenario(name, monkeypatch):
     """Run the planner with every side effect stubbed; return the full observable output."""
+    _, mode, dry_run, physical_soc, virtual_state, solar, load, calibration = SCENARIO_BY_NAME[name]
     captured = {"saved_state": None, "csv_rows": [], "plans": [], "ha_publishes": []}
 
-    lpo.create_timestamped_backup = lambda *a, **k: None
-    lpo.load_ha_env = lambda *a, **k: dict(HA_ENV)
-    lpo.fetch_physical_soc = lambda *a, **k: physical_soc
-    lpo.load_virtual_state = lambda *a, **k: json.loads(json.dumps(virtual_state))
-    lpo.get_live_tariffs = lambda *a, **k: dict(TARIFFS)
-    lpo.get_historical_load_profile = lambda *a, **k: dict(load)
-    lpo.get_hourly_solar_forecast = lambda *a, **k: (dict(solar), json.loads(json.dumps(DETAIL)))
-    lpo.solar_calibration_factor = lambda *a, **k: calibration
-    lpo.save_virtual_state = lambda state: captured.__setitem__("saved_state", state)
-    lpo.log_execution_csv = lambda row: captured["csv_rows"].append(row)
-    lpo.write_plan_artifact = lambda plan: captured["plans"].append(plan)
-    lpo.update_ha_sensor = lambda env, ent, val, attrs=None: captured["ha_publishes"].append(
-        {"entity": ent, "state": val, "attrs": attrs})
+    monkeypatch.setattr(lpo, "create_timestamped_backup", lambda *a, **k: None)
+    monkeypatch.setattr(lpo, "load_ha_env", lambda *a, **k: dict(HA_ENV))
+    monkeypatch.setattr(lpo, "fetch_physical_soc", lambda *a, **k: physical_soc)
+    monkeypatch.setattr(lpo, "load_virtual_state",
+                        lambda *a, **k: json.loads(json.dumps(virtual_state)))
+    monkeypatch.setattr(lpo, "get_live_tariffs", lambda *a, **k: dict(TARIFFS))
+    monkeypatch.setattr(lpo, "get_historical_load_profile", lambda *a, **k: dict(load))
+    monkeypatch.setattr(lpo, "get_hourly_solar_forecast",
+                        lambda *a, **k: (dict(solar), json.loads(json.dumps(DETAIL))))
+    monkeypatch.setattr(lpo, "solar_calibration_factor", lambda *a, **k: calibration)
+    monkeypatch.setattr(lpo, "save_virtual_state",
+                        lambda state: captured.__setitem__("saved_state", state))
+    monkeypatch.setattr(lpo, "log_execution_csv",
+                        lambda row: captured["csv_rows"].append(row))
+    monkeypatch.setattr(lpo, "write_plan_artifact",
+                        lambda plan: captured["plans"].append(plan))
+    monkeypatch.setattr(lpo, "update_ha_sensor",
+                        lambda env, ent, val, attrs=None: captured["ha_publishes"].append(
+                            {"entity": ent, "state": val, "attrs": attrs}))
 
-    buf_out, buf_err = io.StringIO(), io.StringIO()
-    with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
+    buf_err = io.StringIO()
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(buf_err):
         record = lpo.run_optimization(mode=mode, dry_run=dry_run)
 
     return normalise({
@@ -115,55 +131,82 @@ def run_scenario(name, mode, dry_run, physical_soc, virtual_state, solar, load, 
     })
 
 
-def main():
-    update = "--update" in sys.argv
-    results = {name: run_scenario(name, mode, dry, soc, vs, solar, load, cal)
-               for name, mode, dry, soc, vs, solar, load, cal in SCENARIOS}
-
-    if update:
-        os.makedirs(os.path.dirname(FIXTURE), exist_ok=True)
-        with open(FIXTURE, "w") as f:
-            json.dump(results, f, indent=2, sort_keys=True)
-        print(f"GOLDEN UPDATED: {len(results)} scenarios -> {FIXTURE}")
-        return 0
-
+def load_golden():
     if not os.path.exists(FIXTURE):
-        print(f"FAIL: no fixture at {FIXTURE} - run with --update first")
-        return 1
-    golden = json.load(open(FIXTURE))
+        pytest.fail(f"no fixture at {FIXTURE} - run with --update first")
+    with open(FIXTURE, encoding="utf-8") as f:
+        return json.load(f)
 
-    failures, checked = [], 0
-    for name in golden:
-        if name not in results:
-            failures.append(f"{name}: missing from this run")
-            continue
-        checked += 1
-        if results[name] == golden[name]:
-            print(f"  ok   {name}")
-            continue
-        g0, r0 = golden[name], results[name]
-        if not isinstance(g0, dict) or not isinstance(r0, dict):
-            failures.append(f"{name}: scenario shape changed")
-            print(f"  FAIL {name}: scenario is no longer an object")
-            continue
-        diff = [k for k in set(g0) | set(r0) if g0.get(k) != r0.get(k)]
-        failures.append(f"{name}: differs in {sorted(diff)}")
-        print(f"  FAIL {name}")
-        for k in sorted(diff):
-            g, r = g0.get(k), r0.get(k)
-            if k == "record" and isinstance(g, dict) and isinstance(r, dict):
-                for rk in sorted(set(g) | set(r)):
-                    if g.get(rk) != r.get(rk):
-                        print(f"         record.{rk}: golden={g.get(rk)!r} now={r.get(rk)!r}")
-            else:
-                print(f"         {k}: golden={str(g)[:120]!r}\n              now={str(r)[:120]!r}")
 
-    print(f"\n{'FAILED' if failures else 'GOLDEN MATCH'}: {checked - len(failures)}/{checked} scenarios "
-          f"behaviour-identical to the pre-refactor baseline")
-    for f in failures:
-        print(f"  - {f}")
-    return 1 if failures else 0
+def describe_differences(expected, result):
+    """The old runner's per-key report, as one assertion message."""
+    if not isinstance(expected, dict) or not isinstance(result, dict):
+        return "scenario is no longer an object"
+    lines = []
+    for key in sorted(set(expected) | set(result)):
+        gold, now = expected.get(key), result.get(key)
+        if gold == now:
+            continue
+        if key == "record" and isinstance(gold, dict) and isinstance(now, dict):
+            for record_key in sorted(set(gold) | set(now)):
+                if gold.get(record_key) != now.get(record_key):
+                    lines.append(f"record.{record_key}: golden={gold.get(record_key)!r} "
+                                 f"now={now.get(record_key)!r}")
+        else:
+            lines.append(f"{key}: golden={str(gold)[:120]!r} now={str(now)[:120]!r}")
+    return "\n".join(lines) or "outputs differ"
+
+
+class _SetattrOnly:
+    """setattr-only stand-in so --update can reuse run_scenario outside pytest."""
+
+    @staticmethod
+    def setattr(target, name, value):
+        setattr(target, name, value)
+
+
+def update_fixture():
+    """Re-capture the fixture. Manual only: never reachable from a test run."""
+    results = {s[0]: run_scenario(s[0], _SetattrOnly()) for s in SCENARIOS}
+    os.makedirs(os.path.dirname(FIXTURE), exist_ok=True)
+    with open(FIXTURE, "w", encoding="utf-8") as f:
+        json.dump(results, f, indent=2, sort_keys=True)
+    print(f"GOLDEN UPDATED: {len(results)} scenarios -> {FIXTURE}")
+    return 0
+
+
+_NAMES = (sorted(set(SCENARIO_BY_NAME) | set(load_golden()))
+          if os.path.exists(FIXTURE) else ["<missing fixture>"])
+
+
+@pytest.mark.parametrize("name", _NAMES)
+def test_scenario_is_behaviour_identical(name, monkeypatch):
+    if name == "<missing fixture>":
+        pytest.fail(f"no fixture at {FIXTURE} - run with --update first")
+    if name not in SCENARIO_BY_NAME:
+        pytest.fail(f"{name}: missing from this run")
+    golden = load_golden()
+    if name not in golden:
+        pytest.fail(f"{name}: no golden entry - run with --update to capture it")
+    result = run_scenario(name, monkeypatch)
+    assert result == golden[name], \
+        f"{name}: differs in output\n{describe_differences(golden[name], result)}"
+
+
+def test_the_fixture_covers_every_scenario():
+    # A scenario added to the table but never captured is a hole in the gate: the
+    # parametrisation above would fail on it, and this says which side is missing.
+    golden = load_golden()
+    assert set(golden) <= set(SCENARIO_BY_NAME), \
+        "golden scenarios missing from this run: " + ", ".join(sorted(set(golden) - set(SCENARIO_BY_NAME)))
+    assert set(SCENARIO_BY_NAME) <= set(golden), \
+        "scenarios with no golden entry: " + ", ".join(sorted(set(SCENARIO_BY_NAME) - set(golden)))
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    if "--update" in sys.argv:
+        sys.exit(update_fixture())
+    print(__doc__)
+    print("Run the comparison with pytest: "
+          "/opt/data/venvs/luxpower-tests/bin/python -m pytest tests/test_planner_golden.py")
+    sys.exit(0)

@@ -30,18 +30,13 @@ LEGACY_SUITES = [
     "tests/test_forecast_group_filter.py",
     "tests/test_forecast_live_shadow.py",
     "tests/test_forecast_plane_probe.py",
-    "tests/test_history_csv_schema.py",
     "tests/test_kanban.py",
-    "tests/test_luxpower_optimizer.py",
     "tests/test_luxpower_optimizer_forecast.py",
-    "tests/test_luxpower_optimizer_trial_log.py",
     "tests/test_migrate_csv_to_sqlite.py",
     "tests/test_p64_catchup.py",
     "tests/test_phase2_forecast_store.py",
-    "tests/test_planner_golden.py",
     "tests/test_repo_boundary.py",
     "tests/test_shadow_forecast.py",
-    "tests/test_stage1_gate_parser.py",
 ]
 
 collect_ignore = [os.path.basename(p) for p in LEGACY_SUITES]
@@ -52,6 +47,12 @@ CONVERTED = {
     "tests/test_ha_sync_guard.py",
     "tests/test_portal_credentials.py",
     "tests/test_ha_primitives.py",
+    # TASK-41: optimizer core - converted one file at a time as each lands.
+    "tests/test_history_csv_schema.py",
+    "tests/test_luxpower_optimizer.py",
+    "tests/test_luxpower_optimizer_trial_log.py",
+    "tests/test_planner_golden.py",
+    "tests/test_stage1_gate_parser.py",
     # TASK-40: watchdog + heartbeat. The heartbeat legacy file is now three files by
     # concern (core, pass lifecycle, known-fault window).
     "tests/test_luxpower_watch.py",

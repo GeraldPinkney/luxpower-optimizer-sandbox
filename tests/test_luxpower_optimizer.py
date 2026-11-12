@@ -1,156 +1,205 @@
 #!/usr/bin/env python3
-"""Phase 1 Verification Suite & Safety Rollback Guard for LuxPower Optimizer.
+"""Phase 1 verification suite and safety rollback guard for the LuxPower optimizer.
 
 Tests:
 1. Python Compilation / Syntax Integrity.
 2. Timestamped Backup Generation & Size Verification.
-3. Morning Pass Dry-Run Execution & Result Schema.
-4. Evening Pass Drift Calibration Loop Trigger (>5.0% threshold).
+3. Morning Pass Dry-Run Execution & Result Schema.   [live: real forecast + SoC read]
+4. Evening Pass Drift Calibration Loop Trigger (>5.0% threshold).   [live]
 5. Automatic Rollback Guard on failure.
+
+Converted from the script-style runner (TASK-41). The twelve numbered blocks are
+twelve cases, and every assert keeps its original message, because here the message
+was the only label the suite ever printed. Three behaviours changed, all of them
+test-hygiene rather than coverage:
+
+  * BACKUP_DIR was the literal /opt/data/scripts/backups, so every run of this
+    suite wrote a real backup into the deployment tree (250+ files had accumulated).
+    It is sandboxed to tmp_path now.
+  * py_compile wrote a .pyc beside the module; it writes into tmp_path instead.
+  * the module-level sandbox assignments (CSV_LOG_FILE, VIRTUAL_STATE_FILE,
+    PLAN_FILE, the HA/MQTT publishes, the forecast-group path) are monkeypatch, so
+    they cannot leak into another test in the same process.
+
+The pipeline itself still runs for real in cases 3 and 4 - that is the only
+end-to-end exercise in the repo - so those carry the `live` marker and `-m "not
+live"` runs the rest offline.
 """
-
 import datetime
-import os
-import sys
 import json
+import os
 import py_compile
-import shutil
-import tempfile
+import statistics
+import sys
 
-SCRIPT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "luxpower_optimizer.py")
-SCRIPT_PATH = os.path.normpath(SCRIPT_PATH)
-BACKUP_DIR = "/opt/data/scripts/backups"
+import pytest
 
-def run_tests():
-    print("=== Phase 1 Verification Suite & Rollback Safety Guard ===")
-    
-    # Test 1: Compilation & Syntax Check
-    print("\n[TEST 1] Testing Python syntax compilation...")
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, REPO_ROOT)
+import luxpower_optimizer as lpo  # noqa: E402
+
+SCRIPT_PATH = os.path.join(REPO_ROOT, "luxpower_optimizer.py")
+# Read-only evidence from the deployment tree: the inverter's own parameter
+# snapshot. A worktree has none of its own, and the comparison is against hardware.
+LIVE_PARAM_SNAPSHOT = "/opt/data/scripts/logs/luxpower_param_snapshot.json"
+
+
+@pytest.fixture(autouse=True)
+def sandbox(tmp_path, monkeypatch):
+    """Keep the live pipeline out of production files, HA and MQTT."""
+    monkeypatch.setattr(lpo, "CSV_LOG_FILE", str(tmp_path / "history.csv"))
+    monkeypatch.setattr(lpo, "VIRTUAL_STATE_FILE", str(tmp_path / "virtual_state.json"))
+    monkeypatch.setattr(lpo, "PLAN_FILE", str(tmp_path / "plan.json"))
+    monkeypatch.setattr(lpo, "BACKUP_DIR", str(tmp_path / "backups"))
+    monkeypatch.setattr(lpo, "update_ha_sensor", lambda *a, **k: True)
+    monkeypatch.setattr(lpo, "publish_mqtt_sensor", lambda *a, **k: True)
+    # P-46: this suite drives the planner with a synthetic "e1" entry. The EW-group
+    # entry filter is tested in tests/test_forecast_group_filter.py, so force the
+    # legacy all-entries path here.
+    monkeypatch.setattr(lpo, "FORECAST_GROUPS_JSON", str(tmp_path / "no-such-groups.json"))
+    return tmp_path
+
+
+def _utc_today():
+    return datetime.datetime.now().astimezone().date().isoformat()
+
+
+def _flat_solar(wh):
+    """A full-day forecast in the shape fetch_forecast_entries returns."""
+    return lambda env: [("e1", {"wh_period": {
+        f"{_utc_today()}T{h:02d}:00:00+01:00": wh for h in range(8, 19)}})]
+
+
+# --- 1. compilation ---------------------------------------------------------------
+
+def test_the_script_compiles(tmp_path):
+    # py_compile writes a .pyc beside the source by default; point it at tmp_path so
+    # a syntax check leaves no artefact in the tree.
     try:
-        py_compile.compile(SCRIPT_PATH, doraise=True)
-        print("-> PASS: Syntax compilation successful.")
-    except Exception as e:
-        print(f"-> FAIL: Syntax compilation error: {e}")
-        sys.exit(1)
-        
-    # Add script dir to sys.path
-    script_dir = os.path.dirname(SCRIPT_PATH)
-    if script_dir not in sys.path:
-        sys.path.insert(0, script_dir)
-        
-    import luxpower_optimizer as lpo
+        py_compile.compile(SCRIPT_PATH, cfile=str(tmp_path / "luxpower_optimizer.pyc"),
+                           doraise=True)
+    except py_compile.PyCompileError as exc:
+        pytest.fail(f"Syntax compilation error: {exc}")
 
-    # SANDBOX: this suite exercises the live pipeline, so it must not append
-    # production history rows, mutate the live virtual-battery state, or publish
-    # test values to Home Assistant sensors.
-    sandbox = tempfile.mkdtemp(prefix="lpo_test_")
-    lpo.CSV_LOG_FILE = os.path.join(sandbox, "history.csv")
-    lpo.VIRTUAL_STATE_FILE = os.path.join(sandbox, "virtual_state.json")
-    lpo.PLAN_FILE = os.path.join(sandbox, "plan.json")
-    lpo.update_ha_sensor = lambda *a, **k: True
-    lpo.publish_mqtt_sensor = lambda *a, **k: True
 
-    # Test 2: Backup Creation
-    print("\n[TEST 2] Testing timestamped backup creation...")
+# --- 2. backup --------------------------------------------------------------------
+
+def test_a_timestamped_backup_is_size_verified():
     backup_file = lpo.create_timestamped_backup()
-    if backup_file and os.path.exists(backup_file):
-        src_size = os.path.getsize(SCRIPT_PATH)
-        bak_size = os.path.getsize(backup_file)
-        if src_size == bak_size:
-            print(f"-> PASS: Verified backup created at {backup_file} ({bak_size} bytes).")
-        else:
-            print(f"-> FAIL: Backup size mismatch: src {src_size} vs bak {bak_size}")
-            sys.exit(1)
-    else:
-        print("-> FAIL: Backup creation failed.")
-        sys.exit(1)
+    assert backup_file and os.path.exists(backup_file), "Backup creation failed."
+    src_size = os.path.getsize(SCRIPT_PATH)
+    bak_size = os.path.getsize(backup_file)
+    assert src_size == bak_size, f"Backup size mismatch: src {src_size} vs bak {bak_size}"
+    assert os.path.dirname(backup_file) == lpo.BACKUP_DIR, \
+        "the backup is written to the configured BACKUP_DIR, not the deployment tree"
 
-    # Test 3: Pass 1 Morning Dry Run
-    print("\n[TEST 3] Testing PASS_1_MORNING dry run...")
+
+# --- 3. morning dry run -----------------------------------------------------------
+
+@pytest.mark.live
+def test_morning_dry_run_returns_a_record():
     rec_p1 = lpo.run_optimization(mode="PASS_1_MORNING", dry_run=True)
     assert rec_p1.get("execution_pass") == "PASS_1_MORNING", "Invalid execution_pass"
     assert "target_cutoff_soc" in rec_p1, "Missing target_cutoff_soc"
-    print(f"-> PASS: Morning pass completed with target_cutoff_soc={rec_p1['target_cutoff_soc']}%.")
 
-    # Test 4: Pass 2 Evening Calibration Loop
-    print("\n[TEST 4] Testing PASS_2_EVENING Calibration Loop...")
-    # Inject an artificial virtual state to force >5% drift (e.g., virtual=90%, physical=20%)
-    state_file = lpo.VIRTUAL_STATE_FILE
-    original_state = lpo.load_virtual_state()
-    try:
-        lpo.save_virtual_state({"virtual_soc_1530": 90.0})
-        rec_p2 = lpo.run_optimization(mode="PASS_2_EVENING", dry_run=True)
-        drift = rec_p2.get("soc_drift_percent") or 0.0
-        assert rec_p2.get("calibration_event") is True, "Calibration event was NOT triggered"
-        assert drift > 5.0, "Drift percent not computed correctly"
-        assert rec_p2.get("status") == "CALIBRATED_DRY_RUN_SUCCESS", f"Unexpected status: {rec_p2.get('status')}"
-        print(f"-> PASS: Calibration loop successfully triggered on {drift}% drift.")
-    finally:
-        # Restore original virtual state
-        lpo.save_virtual_state(original_state)
 
-    # Test 5: Date-Aware Tariff Engine & Env Overrides
-    print("\n[TEST 5] Testing Date-Aware Tariff Engine...")
+# --- 4. evening calibration loop --------------------------------------------------
+
+@pytest.mark.live
+def test_evening_calibration_loop_triggers_on_drift():
+    # Inject an artificial virtual state to force >5% drift (virtual 90% against a
+    # much lower physical reading).
+    lpo.save_virtual_state({"virtual_soc_1530": 90.0})
+    rec_p2 = lpo.run_optimization(mode="PASS_2_EVENING", dry_run=True)
+    drift = rec_p2.get("soc_drift_percent") or 0.0
+    assert rec_p2.get("calibration_event") is True, "Calibration event was NOT triggered"
+    assert drift > 5.0, "Drift percent not computed correctly"
+    assert rec_p2.get("status") == "CALIBRATED_DRY_RUN_SUCCESS", \
+        f"Unexpected status: {rec_p2.get('status')}"
+
+
+# --- 5. tariff engine and env overrides -------------------------------------------
+
+def test_the_tariff_engine_is_active():
     tariffs = lpo.get_live_tariffs()
-    assert "import_offpeak_p" in tariffs and "export_peak_p" in tariffs, "Missing tariff keys"
+    assert "import_offpeak_p" in tariffs and "export_peak_p" in tariffs, \
+        "Missing tariff keys"
     assert tariffs["import_offpeak_p"] > 0, "Invalid offpeak import rate"
-    print(f"-> PASS: Tariff engine active ({tariffs['schedule_tier']}: off-peak import={tariffs['import_offpeak_p']}p/kWh, peak export={tariffs['export_peak_p']}p/kWh).")
 
-    # Test env override
-    os.environ["IMPORT_TARIFF_OFFPEAK_P"] = "20.5"
-    try:
-        t_override = lpo.get_live_tariffs()
-        assert t_override["import_offpeak_p"] == 20.5, "Environment override failed"
-        print("-> PASS: Verified environment override for tariff rate.")
-    finally:
-        os.environ.pop("IMPORT_TARIFF_OFFPEAK_P", None)
 
-    # Test 6: Median Profiling & Spike Filtering
-    print("\n[TEST 6] Testing Median Load Profiling & Transient Spike Filter...")
-    mock_samples = {h: [400.0, 500.0, 600.0, 10000.0] for h in range(24)} # 10kW spike
-    # Test statistics.median on filtered samples (without 10000.0 spike, median of 400, 500, 600 is 500 => 0.5 kWh)
+def test_an_environment_override_wins(monkeypatch):
+    monkeypatch.setenv("IMPORT_TARIFF_OFFPEAK_P", "20.5")
+    assert lpo.get_live_tariffs()["import_offpeak_p"] == 20.5, \
+        "Environment override failed"
+
+
+# --- 6. median load profiling -----------------------------------------------------
+
+def test_a_transient_spike_does_not_move_the_median_load():
+    # 10 kW transient inside a 400/500/600 W hour; the filter keeps it out and the
+    # median of what remains is 500 W = 0.5 kWh/h. NOTE: this reproduces the filter
+    # arithmetic rather than calling get_historical_load_profile - kept as-is from
+    # the original suite, and the honest coverage for that reader is TASK-45.
+    mock_samples = {h: [400.0, 500.0, 600.0, 10000.0] for h in range(24)}
     filtered = [s for s in mock_samples[0] if s <= 3500.0]
-    import statistics
     med_w = statistics.median(filtered)
     assert med_w == 500.0, f"Expected 500.0, got {med_w}"
-    print(f"-> PASS: Spike filter successfully ignored 10kW transient spike, yielding median load of {med_w/1000.0} kWh/hr.")
 
-    # Test 7: Trial Safety Floor (20% agreed for the 17-23 Oct live window)
-    print("\n[TEST 7] Testing trial safety floor of 20%...")
-    assert lpo.MIN_BUFFER_PERCENT == 20.0, f"Expected 20.0% floor, got {lpo.MIN_BUFFER_PERCENT}"
+
+# --- 7. trial safety floor --------------------------------------------------------
+
+def test_the_trial_safety_floor_is_twenty_percent():
+    assert lpo.MIN_BUFFER_PERCENT == 20.0, \
+        f"Expected 20.0% floor, got {lpo.MIN_BUFFER_PERCENT}"
     min_buffer_kwh = (lpo.MIN_BUFFER_PERCENT / 100.0) * lpo.BATTERY_CAPACITY_KWH
     assert min_buffer_kwh == 2.0, f"Expected 2.0 kWh reserve, got {min_buffer_kwh}"
-    print(f"-> PASS: Floor enforced at {lpo.MIN_BUFFER_PERCENT}% ({min_buffer_kwh} kWh reserve).")
 
-    # Test 8: Physical anchor (drift must measure forecast skill, not state error)
-    print("\n[TEST 8] Testing physical-SoC anchoring...")
-    lpo.save_virtual_state({"virtual_soc_end_of_day": 36.0, "virtual_soc_1530": 36.0})
-    lpo.fetch_physical_soc = lambda env: 42.0
-    lpo.fetch_forecast_entries = lambda env: [("e1", {"wh_period": {
-        f"{datetime.datetime.now().astimezone().date().isoformat()}T{h:02d}:00:00+01:00": 900.0
-        for h in range(8, 19)}})]
-    lpo.get_historical_load_profile = lambda env, days=7: {h: 0.3 for h in range(24)}
+
+# --- 8. physical anchor -----------------------------------------------------------
+
+def test_the_twin_anchors_on_physical_soc(monkeypatch):
+    monkeypatch.setattr(lpo, "load_virtual_state",
+                        lambda *a, **k: {"virtual_soc_end_of_day": 36.0,
+                                         "virtual_soc_1530": 36.0})
+    monkeypatch.setattr(lpo, "fetch_physical_soc", lambda env: 42.0)
+    monkeypatch.setattr(lpo, "fetch_forecast_entries", _flat_solar(900.0))
+    monkeypatch.setattr(lpo, "get_historical_load_profile",
+                        lambda env, days=7: {h: 0.3 for h in range(24)})
     rec_anchor = lpo.run_optimization(mode="PASS_1_MORNING", dry_run=True)
-    assert rec_anchor["anchor_soc"] == 42.0, f"Anchor used {rec_anchor['anchor_soc']}, expected the physical 42.0"
-    assert rec_anchor["anchor_source"] == "physical", f"Unexpected anchor source {rec_anchor['anchor_source']}"
-    assert rec_anchor["virtual_soc"] != 36.0, "Twin still re-anchored to the previous simulated value"
-    print(f"-> PASS: anchored on physical SoC 42.0 (previous simulated value 36.0 was not used).")
+    assert rec_anchor["anchor_soc"] == 42.0, \
+        f"Anchor used {rec_anchor['anchor_soc']}, expected the physical 42.0"
+    assert rec_anchor["anchor_source"] == "physical", \
+        f"Unexpected anchor source {rec_anchor['anchor_source']}"
+    assert rec_anchor["virtual_soc"] != 36.0, \
+        "Twin still re-anchored to the previous simulated value"
 
-    # Test 9: Infeasible forecast must not silently plan nothing
-    print("\n[TEST 9] Testing infeasible-forecast fail-safe...")
-    lpo.fetch_forecast_entries = lambda env: [("e1", {})]              # zero solar
-    lpo.get_historical_load_profile = lambda env, days=7: {h: 2.0 for h in range(24)}  # heavy load
+
+# --- 9. infeasible forecast fails safe --------------------------------------------
+
+def test_an_infeasible_forecast_does_not_silently_plan_nothing(monkeypatch):
+    monkeypatch.setattr(lpo, "fetch_forecast_entries", lambda env: [("e1", {})])  # zero solar
+    monkeypatch.setattr(lpo, "get_historical_load_profile",
+                        lambda env, days=7: {h: 2.0 for h in range(24)})  # heavy load
     rec_inf = lpo.run_optimization(mode="PASS_1_MORNING", dry_run=True)
-    assert rec_inf["status"] == "INFEASIBLE_FORECAST_DRY_RUN", f"Unexpected status {rec_inf['status']}"
-    assert rec_inf["target_cutoff_soc"] == 100.0, f"Expected full charge, got {rec_inf['target_cutoff_soc']}"
-    assert rec_inf["ac_charge_action"] == "ENABLED", "Infeasible plan did not enable charging"
+    assert rec_inf["status"] == "INFEASIBLE_FORECAST_DRY_RUN", \
+        f"Unexpected status {rec_inf['status']}"
+    assert rec_inf["target_cutoff_soc"] == 100.0, \
+        f"Expected full charge, got {rec_inf['target_cutoff_soc']}"
+    assert rec_inf["ac_charge_action"] == "ENABLED", \
+        "Infeasible plan did not enable charging"
     assert rec_inf["feasible"] is False, "Feasibility flag not recorded"
-    print(f"-> PASS: {rec_inf['status']} with target {rec_inf['target_cutoff_soc']}% and AC charge ENABLED.")
 
-    # Test 10: Plan artifact is written for Stage 2 and Stage 0
-    print("\n[TEST 10] Testing plan artifact...")
+
+# --- 10. plan artefact ------------------------------------------------------------
+
+def test_the_plan_artifact_carries_the_allowlist(monkeypatch):
+    # Stage 2 reads this artefact, so it must describe an infeasible plan as one.
+    monkeypatch.setattr(lpo, "fetch_forecast_entries", lambda env: [("e1", {})])
+    monkeypatch.setattr(lpo, "get_historical_load_profile",
+                        lambda env, days=7: {h: 2.0 for h in range(24)})
+    lpo.run_optimization(mode="PASS_1_MORNING", dry_run=True)
     assert os.path.exists(lpo.PLAN_FILE), "Plan artifact was not written"
-    with open(lpo.PLAN_FILE) as f:
+    with open(lpo.PLAN_FILE, encoding="utf-8") as f:
         plan = json.load(f)
     for key in ("operating_day", "mode", "dry_run", "anchor_soc", "solar_forecast_kwh_raw",
                 "solar_calibration_factor", "target_cutoff_soc", "charge_window",
@@ -161,30 +210,30 @@ def run_tests():
                                  "forced_discharge_window"], \
         f"Allowlist must be limited to the approved parameters, got {plan['allowlist']}"
     # The artifact must carry the module constant, not a private copy of it: a
-    # literal duplicated per call site is how an unapproved key gets written by
-    # one path while the reviewed constant says otherwise.
+    # literal duplicated per call site is how an unapproved key gets written by one
+    # path while the reviewed constant says otherwise.
     assert plan["allowlist"] is lpo.WRITE_ALLOWLIST or plan["allowlist"] == lpo.WRITE_ALLOWLIST, \
         "plan artifact allowlist must come from lpo.WRITE_ALLOWLIST"
-    assert plan["safety_floor_percent"] == 20.0, f"Floor in plan is {plan['safety_floor_percent']}"
+    assert plan["safety_floor_percent"] == 20.0, \
+        f"Floor in plan is {plan['safety_floor_percent']}"
     assert plan["feasible"] is False, "Plan should carry the infeasible flag through"
-    print(f"-> PASS: plan artifact written with {len(plan)} fields, allowlist {plan['allowlist']}, "
-          f"floor {plan['safety_floor_percent']}%.")
 
-    # Test 11: Calibration factor is recorded for audit
-    print("\n[TEST 11] Testing calibration-factor recording...")
-    lpo.get_historical_load_profile = lambda env, days=7: {h: 0.3 for h in range(24)}
-    lpo.fetch_forecast_entries = lambda env: [("e1", {"wh_period": {
-        f"{datetime.datetime.now().astimezone().date().isoformat()}T{h:02d}:00:00+01:00": 1200.0
-        for h in range(8, 19)}})]
+
+# --- 11. calibration factor is recorded -------------------------------------------
+
+def test_the_calibration_factor_is_recorded(monkeypatch):
+    monkeypatch.setattr(lpo, "get_historical_load_profile",
+                        lambda env, days=7: {h: 0.3 for h in range(24)})
+    monkeypatch.setattr(lpo, "fetch_forecast_entries", _flat_solar(1200.0))
     rec_cal = lpo.run_optimization(mode="PASS_1_MORNING", dry_run=True)
     assert "solar_calibration_factor" in rec_cal, "Calibration factor not recorded"
     assert rec_cal["forecast_parser_version"] == 3, "Parser version not stamped"
     assert rec_cal["solar_forecast_today_kwh"] > 0, "Calibrated total missing"
-    print(f"-> PASS: factor {rec_cal['solar_calibration_factor']} over "
-          f"{rec_cal['calibration_days']} days, calibrated total "
-          f"{rec_cal['solar_forecast_today_kwh']} kWh, parser v{rec_cal['forecast_parser_version']}.")
 
-    print("\n[TEST 12] Forced-discharge reserve (TASK-30)...")
+
+# --- 12. forced-discharge reserve (TASK-30) ---------------------------------------
+
+def test_the_forced_discharge_reserve_covers_the_evening():
     # Flat 0.5 kWh/h load, no solar: 19:00->02:00 is SEVEN hours (02:00 exclusive)
     # = 3.5 kWh demanded, /0.92 discharge efficiency = 3.804, + 2.5 kWh floor
     # (25% of 10) = 6.304 -> 63.0%. (A first draft of this test said 6 hours; the
@@ -192,85 +241,63 @@ def run_tests():
     flat = {h: 0.5 for h in range(24)}
     got = lpo.forced_discharge_reserve_soc(flat, {}, 1.0)
     assert abs(got - 63.0) < 0.05, f"reserve for flat load should be 63.0, got {got}"
-    print(f"-> PASS: reserve for flat 0.5 kW load, no solar = {got}%.")
     # No demand at all -> the floor itself, never lower.
     got = lpo.forced_discharge_reserve_soc({h: 0.0 for h in range(24)}, {}, 1.0)
     assert got == 25.0, f"zero demand must clamp at the 25% floor, got {got}"
-    print("-> PASS: zero demand clamps at the commanded floor 25%.")
     # An evening that cannot be covered clamps at 100, not a fantasy number.
-    heavy = {h: 50.0 for h in range(24)}
-    got = lpo.forced_discharge_reserve_soc(heavy, {}, 1.0)
+    got = lpo.forced_discharge_reserve_soc({h: 50.0 for h in range(24)}, {}, 1.0)
     assert got == 100.0, f"unservable evening must clamp at 100, got {got}"
-    print("-> PASS: unservable evening clamps at 100%.")
     # Solar after 19:00 offsets demand; the hour range must wrap 19..23,0,1.
-    solar = {h: 5.0 for h in range(20, 24)}
-    got = lpo.forced_discharge_reserve_soc(flat, solar, 1.0)
-    assert got < 63.0, f"evening solar must reduce the reserve (hours wrap 19..23,0,1), got {got}"
-    print(f"-> PASS: evening solar reduces the reserve to {got}% (hours wrap 19..23,0,1).")
+    got = lpo.forced_discharge_reserve_soc(flat, {h: 5.0 for h in range(20, 24)}, 1.0)
+    assert got < 63.0, \
+        f"evening solar must reduce the reserve (hours wrap 19..23,0,1), got {got}"
     # The clamp is a policy floor: even arithmetic below it is refused.
-    got = lpo.forced_discharge_reserve_soc({h: 0.0 for h in range(24)}, {}, 1.0, floor_percent=25.0)
+    got = lpo.forced_discharge_reserve_soc({h: 0.0 for h in range(24)}, {}, 1.0,
+                                           floor_percent=25.0)
     assert got == 25.0, f"custom floor must still clamp at the floor, got {got}"
     assert lpo.FORCED_DISCHARGE_MIN_SOC_PERCENT == 25.0, "agreed commanded floor is 25"
-    print("-> PASS: commanded floor constant is the agreed 25% (20% trial floor + 5pt margin).")
 
-    # --- daylight horizon: the same load reserves differently by season --------
+
+def test_the_reserve_follows_the_daylight_horizon():
     # Summer: generation continues into the evening (sunset ~21:00), so the hours
     # after the sale window are partly self-served and less must be held back.
     # Winter: no evening generation at all, so the full load must be reserved.
-    summer = {h: 2.5 for h in range(19, 21)}
-    winter = {}
-    summer_res = lpo.forced_discharge_reserve_soc(flat, summer, 1.0)
-    winter_res = lpo.forced_discharge_reserve_soc(flat, winter, 1.0)
+    flat = {h: 0.5 for h in range(24)}
+    summer_res = lpo.forced_discharge_reserve_soc(flat, {h: 2.5 for h in range(19, 21)}, 1.0)
+    winter_res = lpo.forced_discharge_reserve_soc(flat, {}, 1.0)
     assert summer_res < winter_res, \
         f"summer evening generation must reserve less: summer={summer_res} winter={winter_res}"
-    print(f"-> PASS: summer evening daylight reserves {summer_res}% vs winter {winter_res}%.")
     # A later sunset (light until 22:00) must be no worse than one until 21:00.
-    late = {h: 2.5 for h in range(19, 22)}
-    late_res = lpo.forced_discharge_reserve_soc(flat, late, 1.0)
-    assert late_res <= summer_res, f"later sunset must not increase the reserve: {late_res} > {summer_res}"
-    print(f"-> PASS: a later sunset reserves {late_res}% <= {summer_res}%.")
+    late_res = lpo.forced_discharge_reserve_soc(flat, {h: 2.5 for h in range(19, 22)}, 1.0)
+    assert late_res <= summer_res, \
+        f"later sunset must not increase the reserve: {late_res} > {summer_res}"
 
-    # --- the calibration factor is applied in the safe direction --------------
+
+def test_the_calibration_factor_is_applied_in_the_safe_direction():
     # factor 0.9 means the forecast over-predicts by ~11%; crediting less solar in
     # the evening must RAISE the reserve, not lower it. If this ever inverts, the
-    # executor would command a limit that cannot serve the evening.
-    # Solar must stay BELOW the hourly load, or net demand clamps at zero and the
-    # factor has no visible effect - a real property of the function worth knowing:
-    # once evening generation covers the house, the factor stops mattering.
+    # executor would command a limit that cannot serve the evening. Solar must stay
+    # BELOW the hourly load, or net demand clamps at zero and the factor stops
+    # mattering - a real property of the function worth knowing.
+    flat = {h: 0.5 for h in range(24)}
     over = {h: 0.2 for h in range(19, 21)}
     f_high = lpo.forced_discharge_reserve_soc(flat, over, 1.1)
     f_low = lpo.forced_discharge_reserve_soc(flat, over, 0.9)
-    assert f_low > f_high, f"a pessimistic factor must reserve more: 0.9->{f_low} 1.1->{f_high}"
-    print(f"-> PASS: factor 0.9 reserves {f_low}% vs factor 1.1 {f_high}% (safe direction).")
+    assert f_low > f_high, \
+        f"a pessimistic factor must reserve more: 0.9->{f_low} 1.1->{f_high}"
 
-    # --- the commanded floor is stricter than the inverter's own cut-off ------
-    # The inverter's end-of-day discharge cut-off is 10% (HOLD_DISCHG_CUT_OFF_SOC_EOD
-    # in the parameter snapshot), i.e. BELOW the trial's 20% floor. Nothing in the
-    # hardware enforces our reserve: it is a planner guarantee, so the commanded
-    # floor must stay above the hardware cut-off or a bad write is unprotected.
-    snap = "/opt/data/scripts/logs/luxpower_param_snapshot.json"
-    if os.path.exists(snap):
-        with open(snap) as f:
-            params = json.load(f).get("params", {})
-        eod = params.get("HOLD_DISCHG_CUT_OFF_SOC_EOD")
-        if eod is not None:
-            assert lpo.FORCED_DISCHARGE_MIN_SOC_PERCENT > float(eod), \
-                f"commanded floor {lpo.FORCED_DISCHARGE_MIN_SOC_PERCENT} must exceed " \
-                f"the inverter cut-off {eod}"
-            print(f"-> PASS: commanded floor {lpo.FORCED_DISCHARGE_MIN_SOC_PERCENT}% is above "
-                  f"the inverter's own cut-off {eod}% (planner enforces the margin, not hardware).")
 
-    print("\n=== ALL VERIFICATION TESTS PASSED SUCCESSFULLY ===")
-
-if __name__ == "__main__":
-    # P-46: this suite drives the planner with a synthetic "e1" entry. The
-    # EW-group entry filter is tested in tests/test_forecast_group_filter.py,
-    # so force the legacy all-entries path here.
-    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    import luxpower_optimizer as lpo
-    _saved_groups_json = lpo.FORECAST_GROUPS_JSON
-    lpo.FORECAST_GROUPS_JSON = os.path.join(tempfile.gettempdir(), "no-such-groups.json")
-    try:
-        run_tests()
-    finally:
-        lpo.FORECAST_GROUPS_JSON = _saved_groups_json
+def test_the_commanded_floor_is_stricter_than_the_inverter_cut_off():
+    # HOLD_DISCHG_CUT_OFF_SOC_EOD is 10%, BELOW the trial's 20% floor: nothing in the
+    # hardware enforces our reserve, so the commanded floor must stay above the
+    # hardware cut-off or a bad write is unprotected.
+    if not os.path.exists(LIVE_PARAM_SNAPSHOT):
+        pytest.skip(f"no inverter parameter snapshot at {LIVE_PARAM_SNAPSHOT}")
+    with open(LIVE_PARAM_SNAPSHOT, encoding="utf-8") as f:
+        params = json.load(f).get("params", {})
+    eod = params.get("HOLD_DISCHG_CUT_OFF_SOC_EOD")
+    if eod is None:
+        pytest.skip("the snapshot carries no HOLD_DISCHG_CUT_OFF_SOC_EOD")
+    assert lpo.FORCED_DISCHARGE_MIN_SOC_PERCENT > float(eod), \
+        f"commanded floor {lpo.FORCED_DISCHARGE_MIN_SOC_PERCENT} must exceed " \
+        f"the inverter cut-off {eod}"
