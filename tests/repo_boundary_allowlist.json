@@ -153,6 +153,21 @@
     "owner": "optimizer",
     "reason": "P-46 EW-group forecast filter"
   },
+  "tests/test_forecast_live_shadow_capture.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "P-60 live Open-Meteo forecast shadow model and alignment tests"
+  },
+  "tests/test_forecast_live_shadow_fit.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "P-60 live Open-Meteo forecast shadow model and alignment tests"
+  },
+  "tests/test_forecast_live_shadow_score.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "P-60 live Open-Meteo forecast shadow model and alignment tests"
+  },
   "tests/test_atomic_write_json.py": {
     "role": "test",
     "owner": "optimizer",
@@ -162,11 +177,6 @@
     "role": "cli_tool",
     "owner": "optimizer",
     "reason": "daily forecast performance review + Open-Meteo alternative side-by-side (P-41)"
-  },
-  "tests/test_forecast_live_shadow.py": {
-    "role": "test",
-    "owner": "optimizer",
-    "reason": "P-60 live Open-Meteo forecast shadow model and alignment tests"
   },
   "tests/test_forecast_daily_review.py": {
     "role": "test",

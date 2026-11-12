@@ -1,32 +1,32 @@
 #!/usr/bin/env python3
 """Tests for the P-46 EW-group forecast filter (parser version 3).
 
-Run: python3 tests/test_forecast_group_filter.py
 No network: the HA entry fetch is injected.
+
+Converted to pytest (TASK-43). The assertions are unchanged, and the module constants the
+old runner swapped by hand (FORECAST_GROUPS_JSON, fetch_forecast_entries) are
+monkeypatched, so a case cannot leave the planner pointed at a temp config.
+
+One check was not doing what its label said, and the conversion fixes it rather than
+carrying it over: "the live group config resolves" ran *after* the runner had pointed
+FORECAST_GROUPS_JSON at its own temp groups.json, so it re-read the fixture and asserted
+the fixture's own values. It would have passed with the deployed config missing or wrong.
+It is now a `liveseed` case that reads the deployment file by path and skips when there is
+no deployment tree.
 """
 
 import datetime
 import json
 import os
-import shutil
 import sys
-import tempfile
+
+import pytest
 
 SCRIPTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, SCRIPTS)
 import luxpower_optimizer as opt  # noqa: E402
 
-PASSED, FAILED = 0, 0
-
-
-def check(label, cond, extra=""):
-    global PASSED, FAILED
-    if cond:
-        PASSED += 1
-        print(f"-> PASS: {label}")
-    else:
-        FAILED += 1
-        print(f"-> FAIL: {label} {extra}")
+DAY = datetime.date(2026, 10, 20)
 
 
 def fake_fetch(responses):
@@ -42,114 +42,95 @@ def hourly_resp(kwh_by_hour):
             "watts": {}}
 
 
-def main():
-    tmpdir = tempfile.mkdtemp(prefix="fgf-")
-    real_json = opt.FORECAST_GROUPS_JSON
-    try:
-        day = datetime.date(2026, 10, 20)
-        groups = os.path.join(tmpdir, "groups.json")
-        with open(groups, "w") as f:
-            json.dump({"EW": {"entries": ["EW_EAST", "EW_WEST"],
-                              "scales": [1.0, 1.25],
-                              "forecast_scale": 1.25, "cap_w": 3600},
-                       "south": {"entries": ["SOUTH"], "scales": [1.0],
-                                 "cap_w": 3600}}, f)
-        opt.FORECAST_GROUPS_JSON, real_json = groups, opt.FORECAST_GROUPS_JSON
-
-        # 1.2 kWh per hour per EW plane, 12 kWh/h on the legacy south model.
-        resp = {h: 1.2 for h in range(10, 16)}
-        entries = {
-            "EW_EAST": hourly_resp(resp),
-            "EW_WEST": hourly_resp(resp),
-            "SOUTH": hourly_resp({h: 12.0 for h in range(10, 16)}),
-        }
-
-        # --- filter + scale + cap --------------------------------------------
-        opt.fetch_forecast_entries, orig = fake_fetch(entries), opt.fetch_forecast_entries
-        try:
-            hourly, detail = opt.get_hourly_solar_forecast(
-                {}, day=day, return_detail=True)
-        finally:
-            opt.fetch_forecast_entries = orig
-
-        check("legacy south entry is excluded",
-              not detail["entries"]["SOUTH"]["used"])
-        check("both EW entries are used",
-              detail["entries"]["EW_EAST"]["used"] and detail["entries"]["EW_WEST"]["used"])
-        check("detail names the group", detail["group"] == "EW", detail.get("group"))
-        check("detail records the scale", detail.get("scale") == 1.25, detail.get("scale"))
-        # (1.2 + 1.2) kWh/h x 1.25 = 3.0 kWh/h, under the 3.6 kWh cap
-        check("forecast is the EW sum scaled by 1.25",
-              all(abs(hourly[h] - 3.0) < 1e-9 for h in range(10, 16)), str(hourly))
-        check("no other hours present", sorted(hourly) == list(range(10, 16)))
-        check("parser version bumped to 3", opt.FORECAST_PARSER_VERSION == 3)
-
-        # --- cap: push an hour over the 3.6 kWh ceiling -----------------------
-        big = {"EW_EAST": hourly_resp({12: 9.0}),
-               "EW_WEST": hourly_resp({12: 9.0})}
-        opt.fetch_forecast_entries, orig = fake_fetch(big), opt.fetch_forecast_entries
-        try:
-            hourly_cap = opt.get_hourly_solar_forecast({}, day=day)
-        finally:
-            opt.fetch_forecast_entries = orig
-        # 18 kWh x1.25 = 22.5 -> capped at 3.6 kWh (3600 W AC ceiling)
-        check("an hour over the AC ceiling is capped at 3.6 kWh",
-              hourly_cap.get(12) == 3.6, str(hour_cap_err(hourly_cap)))
-
-        # --- fallbacks ---------------------------------------------------------
-        opt.fetch_forecast_entries, orig = fake_fetch(entries), opt.fetch_forecast_entries
-        try:
-            missing = os.path.join(tmpdir, "nope.json")
-            g = opt.load_forecast_group(path=missing)
-            check("a missing group config falls back to legacy (None)", g is None)
-            opt.FORECAST_GROUPS_JSON, saved = missing, opt.FORECAST_GROUPS_JSON
-            try:
-                h2, d2 = opt.get_hourly_solar_forecast({}, day=day, return_detail=True)
-            finally:
-                opt.FORECAST_GROUPS_JSON = saved
-            check("legacy fallback uses every entry (no phantom exclusion)",
-                  d2.get("group") == "legacy_all" and d2["entries"]["SOUTH"]["used"],
-                  str(d2.get("group")))
-            # legacy: (1.2+1.2+12) per hour x 6 h = 86.4 kWh
-            check("legacy fallback sums all entries unscaled",
-                  abs(sum(h2.values()) - 86.4) < 1e-6, str(sum(h2.values())))
-        finally:
-            opt.fetch_forecast_entries = orig
-
-        bad = os.path.join(tmpdir, "bad.json")
-        with open(bad, "w") as f:
-            f.write("not json{")
-        check("an unreadable group config falls back to legacy (None)",
-              opt.load_forecast_group(path=bad) is None)
-        empty = os.path.join(tmpdir, "empty.json")
-        with open(empty, "w") as f:
-            json.dump({"south": {"entries": ["SOUTH"]}}, f)
-        check("a config without the EW group falls back to legacy (None)",
-              opt.load_forecast_group(path=empty) is None)
-
-        # --- the real group config parses and carries a forecast_scale ---------
-        real = opt.load_forecast_group()
-        check("the live group config resolves", real is not None, "None")
-        if real:
-            check("live group is EW with 2 entries and scale 1.25",
-                  real[0] == "EW" and len(real[1]["entries"]) == 2
-                  and real[1]["forecast_scale"] == 1.25
-                  and real[1]["cap_w"] == 3600, str(real[1]))
-    finally:
-        opt.FORECAST_GROUPS_JSON = real_json
-        shutil.rmtree(tmpdir, ignore_errors=True)
-
-    print()
-    if FAILED:
-        print(f"=== {FAILED} FAILED, {PASSED} passed ===")
-        return 1
-    print(f"=== ALL {PASSED} FORECAST-GROUP-FILTER TESTS PASSED ===")
-    return 0
+@pytest.fixture
+def groups(tmp_path, monkeypatch):
+    """A group config with an EW pair and a legacy south entry, wired into the planner."""
+    path = tmp_path / "groups.json"
+    path.write_text(json.dumps({
+        "EW": {"entries": ["EW_EAST", "EW_WEST"], "scales": [1.0, 1.25],
+               "forecast_scale": 1.25, "cap_w": 3600},
+        "south": {"entries": ["SOUTH"], "scales": [1.0], "cap_w": 3600}}), encoding="utf-8")
+    monkeypatch.setattr(opt, "FORECAST_GROUPS_JSON", str(path))
+    return str(path)
 
 
-def hour_cap_err(hourly):
-    return hourly.get(12)
+@pytest.fixture
+def entries():
+    """1.2 kWh per hour per EW plane, 12 kWh/h on the legacy south model."""
+    resp = {h: 1.2 for h in range(10, 16)}
+    return {"EW_EAST": hourly_resp(resp), "EW_WEST": hourly_resp(resp),
+            "SOUTH": hourly_resp({h: 12.0 for h in range(10, 16)})}
 
 
-if __name__ == "__main__":
-    sys.exit(main())
+@pytest.fixture
+def fetch(monkeypatch):
+    def install(responses):
+        monkeypatch.setattr(opt, "fetch_forecast_entries", fake_fetch(responses))
+    return install
+
+
+# --- filter + scale + cap ---------------------------------------------------------
+
+def test_the_group_filter_excludes_legacy_and_scales(groups, entries, fetch):
+    fetch(entries)
+    hourly, detail = opt.get_hourly_solar_forecast({}, day=DAY, return_detail=True)
+    assert not detail["entries"]["SOUTH"]["used"], "legacy south entry is excluded"
+    assert detail["entries"]["EW_EAST"]["used"] and detail["entries"]["EW_WEST"]["used"], \
+        "both EW entries are used"
+    assert detail["group"] == "EW", f"detail names the group {detail.get('group')}"
+    assert detail.get("scale") == 1.25, f"detail records the scale {detail.get('scale')}"
+    # (1.2 + 1.2) kWh/h x 1.25 = 3.0 kWh/h, under the 3.6 kWh cap
+    assert all(abs(hourly[h] - 3.0) < 1e-9 for h in range(10, 16)), \
+        f"forecast is the EW sum scaled by 1.25 {hourly}"
+    assert sorted(hourly) == list(range(10, 16)), "no other hours present"
+    assert opt.FORECAST_PARSER_VERSION == 3, "parser version bumped to 3"
+
+
+def test_an_hour_over_the_ac_ceiling_is_capped(groups, fetch):
+    fetch({"EW_EAST": hourly_resp({12: 9.0}), "EW_WEST": hourly_resp({12: 9.0})})
+    hourly_cap = opt.get_hourly_solar_forecast({}, day=DAY)
+    # 18 kWh x1.25 = 22.5 -> capped at 3.6 kWh (3600 W AC ceiling)
+    assert hourly_cap.get(12) == 3.6, \
+        f"an hour over the AC ceiling is capped at 3.6 kWh {hourly_cap.get(12)}"
+
+
+# --- fallbacks --------------------------------------------------------------------
+
+def test_a_missing_config_falls_back_to_legacy(groups, entries, fetch, tmp_path, monkeypatch):
+    fetch(entries)
+    missing = str(tmp_path / "nope.json")
+    assert opt.load_forecast_group(path=missing) is None, \
+        "a missing group config falls back to legacy (None)"
+    monkeypatch.setattr(opt, "FORECAST_GROUPS_JSON", missing)
+    h2, d2 = opt.get_hourly_solar_forecast({}, day=DAY, return_detail=True)
+    assert d2.get("group") == "legacy_all" and d2["entries"]["SOUTH"]["used"], \
+        f"legacy fallback uses every entry (no phantom exclusion) {d2.get('group')}"
+    # legacy: (1.2+1.2+12) per hour x 6 h = 86.4 kWh
+    assert abs(sum(h2.values()) - 86.4) < 1e-6, \
+        f"legacy fallback sums all entries unscaled {sum(h2.values())}"
+
+
+def test_unreadable_and_incomplete_configs_fall_back(tmp_path):
+    bad = tmp_path / "bad.json"
+    bad.write_text("not json{", encoding="utf-8")
+    assert opt.load_forecast_group(path=str(bad)) is None, \
+        "an unreadable group config falls back to legacy (None)"
+    empty = tmp_path / "empty.json"
+    empty.write_text(json.dumps({"south": {"entries": ["SOUTH"]}}), encoding="utf-8")
+    assert opt.load_forecast_group(path=str(empty)) is None, \
+        "a config without the EW group falls back to legacy (None)"
+
+
+# --- the deployed config, deliberately --------------------------------------------
+
+@pytest.mark.liveseed
+def test_the_deployed_group_config_resolves():
+    live = os.environ.get("LUXPOWER_LIVE", "/opt/data/scripts")
+    path = os.path.join(live, "logs", "forecast_plane_groups.json")
+    if not os.path.exists(path):
+        pytest.skip(f"no deployed group config at {path}")
+    real = opt.load_forecast_group(path=path)
+    assert real is not None, "the live group config resolves"
+    assert (real[0] == "EW" and len(real[1]["entries"]) == 2
+            and real[1]["forecast_scale"] == 1.25 and real[1]["cap_w"] == 3600), \
+        f"live group is EW with 2 entries and scale 1.25 {real[1]}"

@@ -24,15 +24,9 @@ TESTS = os.path.join(ROOT, "tests")
 LEGACY_SUITES = [
     "tests/test_atomic_write_json.py",
     "tests/test_board_render.py",
-    "tests/test_forecast_daily_review.py",
-    "tests/test_forecast_group_filter.py",
-    "tests/test_forecast_live_shadow.py",
-    "tests/test_forecast_plane_probe.py",
     "tests/test_kanban.py",
-    "tests/test_luxpower_optimizer_forecast.py",
     "tests/test_p64_catchup.py",
     "tests/test_repo_boundary.py",
-    "tests/test_shadow_forecast.py",
 ]
 
 collect_ignore = [os.path.basename(p) for p in LEGACY_SUITES]
@@ -44,6 +38,14 @@ CONVERTED = {
     "tests/test_portal_credentials.py",
     "tests/test_ha_primitives.py",
     "tests/test_db_mirror.py",
+    "tests/test_forecast_daily_review.py",
+    "tests/test_forecast_group_filter.py",
+    "tests/test_forecast_live_shadow_capture.py",
+    "tests/test_forecast_live_shadow_fit.py",
+    "tests/test_forecast_live_shadow_score.py",
+    "tests/test_shadow_forecast.py",
+    "tests/test_luxpower_optimizer_forecast.py",
+    "tests/test_forecast_plane_probe.py",
     "tests/test_db_read_switch.py",
     "tests/test_migrate_csv_to_sqlite.py",
     "tests/test_phase2_forecast_store.py",

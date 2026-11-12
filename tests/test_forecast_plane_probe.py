@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Tests for the per-plane forecast probe (P-43).
 
-Run: python3 tests/test_forecast_plane_probe.py
+Converted to pytest (TASK-43). The assertions are unchanged - this suite was already
+written as test functions, it just had its own runner and made its own temp dirs. Each
+case now takes `tmp_path`, and the runner is gone: `pytest tests/test_forecast_plane_probe.py`.
 """
 
 import datetime
@@ -9,7 +11,6 @@ import importlib.util
 import json
 import os
 import sys
-import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -49,9 +50,8 @@ def test_label_names_the_plane_settings():
     assert "unknown plane" in probe.label_for("abc123", {"error": "boom"})
 
 
-def test_capture_dedupes_per_entry_and_skips_empty_days():
-    tmp = tempfile.mkdtemp()
-    cap = os.path.join(tmp, "cap.csv")
+def test_capture_dedupes_per_entry_and_skips_empty_days(tmp_path):
+    cap = str(tmp_path / "cap.csv")
     entries = [("E1", resp(DAY, {10: 1000})), ("E2", resp(DAY, {})), ("E3", resp(DAY, {11: 500}))]
     planes = {"E1": {"azimuth": 180, "declination": 25, "modules_power": 4000,
                      "damping_morning": 0.0, "damping_evening": 0.0, "inverter_size": None}}
@@ -62,18 +62,16 @@ def test_capture_dedupes_per_entry_and_skips_empty_days():
     assert again == [], "second capture must not duplicate rows"
 
 
-def test_capture_stores_forecast_total_in_kwh():
-    tmp = tempfile.mkdtemp()
-    cap = os.path.join(tmp, "cap.csv")
+def test_capture_stores_forecast_total_in_kwh(tmp_path):
+    cap = str(tmp_path / "cap.csv")
     rows = probe.capture(DAY, env={}, fetch_fn=lambda e: [("E1", resp(DAY, {10: 1500, 11: 500}))],
                          capture_csv=cap, planes_fn=lambda e: {"E1": {}})
     assert rows[0]["forecast_kwh"] == 2.0, rows[0]
     assert json.loads(rows[0]["hourly_wh_json"])["10"] == 1500.0
 
 
-def test_score_splits_morning_and_evening_and_is_idempotent():
-    tmp = tempfile.mkdtemp()
-    cap, sc = os.path.join(tmp, "cap.csv"), os.path.join(tmp, "score.csv")
+def test_score_splits_morning_and_evening_and_is_idempotent(tmp_path):
+    cap, sc = str(tmp_path / "cap.csv"), str(tmp_path / "score.csv")
     # forecast: 1 kWh at hour 9 (morning), 2 kWh at hour 17 (evening)
     probe.capture(DAY, env={}, fetch_fn=lambda e: [("E1", resp(DAY, {9: 1000, 17: 2000}))],
                   capture_csv=cap, planes_fn=lambda e: {"E1": {"azimuth": 180, "declination": 25,
@@ -101,10 +99,9 @@ def test_score_splits_morning_and_evening_and_is_idempotent():
     assert again == [], "scoring twice must not duplicate rows"
 
 
-def test_group_scores_planes_as_one_forecast():
+def test_group_scores_planes_as_one_forecast(tmp_path):
     """An east-west array is two planes but one forecast: the group must sum them."""
-    tmp = tempfile.mkdtemp()
-    cap, sc = os.path.join(tmp, "cap.csv"), os.path.join(tmp, "score.csv")
+    cap, sc = str(tmp_path / "cap.csv"), str(tmp_path / "score.csv")
     entries = [("EAST", resp(DAY, {8: 1000, 9: 500})), ("WEST", resp(DAY, {17: 2000}))]
     planes = {"EAST": {"azimuth": 90, "declination": 25, "modules_power": 2000,
                        "damping_morning": 0.0, "damping_evening": 0.0, "inverter_size": None},
@@ -128,10 +125,9 @@ def test_group_scores_planes_as_one_forecast():
     assert len([r for r in rows if r["entry_id"] in ("EAST", "WEST")]) == 2, rows
 
 
-def test_group_scale_and_cap_fit_capacity_from_actuals():
+def test_group_scale_and_cap_fit_capacity_from_actuals(tmp_path):
     """Doubling a plane's kWp doubles its curve; the AC cap flattens the peak."""
-    tmp = tempfile.mkdtemp()
-    cap, sc = os.path.join(tmp, "cap.csv"), os.path.join(tmp, "score.csv")
+    cap, sc = str(tmp_path / "cap.csv"), str(tmp_path / "score.csv")
     # 2 kWh in one hour = 2000 W average, i.e. an unclipped hour at the cap.
     probe.capture(DAY, env={}, fetch_fn=lambda e: [("WEST", resp(DAY, {12: 2000}))],
                   capture_csv=cap, planes_fn=lambda e: {"WEST": {"azimuth": 270, "declination": 25,
@@ -186,9 +182,8 @@ def test_hourly_kwh_splits_across_hour_boundary():
     assert round(by_hour.get(12, 0.0), 4) == 0.0, by_hour
 
 
-def test_report_summarises_bias_by_plane():
-    tmp = tempfile.mkdtemp()
-    sc = os.path.join(tmp, "score.csv")
+def test_report_summarises_bias_by_plane(tmp_path):
+    sc = str(tmp_path / "score.csv")
     with open(sc, "w") as f:
         f.write("scored_at,operating_day,entry_id,label,forecast_kwh,actual_kwh,error_pct,bias_ratio,"
                 "morning_forecast_kwh,morning_actual_kwh,evening_forecast_kwh,evening_actual_kwh,mae_w,hours_scored\n")
@@ -197,21 +192,3 @@ def test_report_summarises_bias_by_plane():
     out = probe.report(sc)
     assert "az180" in out and "mean_bias_ratio=1.75" in out, out
 
-
-def main():
-    tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
-    failed = 0
-    for t in tests:
-        try:
-            t()
-        except AssertionError as e:
-            failed += 1
-            print(f"FAIL {t.__name__}: {e}")
-        else:
-            print(f"ok   {t.__name__}")
-    print(f"{len(tests) - failed}/{len(tests)} passed")
-    return 1 if failed else 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

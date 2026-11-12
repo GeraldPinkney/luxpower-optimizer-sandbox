@@ -149,8 +149,25 @@ keeps a live view: `test_the_live_tree_still_imports_cleanly` is marked `livesee
 `LUXPOWER_LIVE` read-only, skips when there is no deployment tree, and is deselected by
 `-m "not live and not liveseed"`.
 
+The forecast family (TASK-43): `test_forecast_plane_probe` and
+`test_forecast_daily_review` were already written as test functions and only needed
+`tmp_path` and their runners removed. `test_shadow_forecast`,
+`test_forecast_group_filter` and `test_luxpower_optimizer_forecast` were `check()`
+runners and are now ordinary cases. `test_forecast_live_shadow` was one 483-line
+unittest module covering three concerns, and is split accordingly:
+`test_forecast_live_shadow_capture` (the operating window, the incumbent curve, the
+Open-Meteo request, the measured actuals), `..._fit` (which days may train the candidate
+and the curve it produces) and `..._score` (pairing both forecasts to one measured curve,
+the comparison summary, the idempotent run). Two things in that family were not doing
+what they claimed: `test_luxpower_optimizer_forecast` put `/opt/data/scripts` on
+`sys.path`, so in a worktree it verified the deployment module rather than the checkout,
+and the group-filter check labelled "the live group config resolves" re-read the runner's
+own temp config, so it would have passed with the deployed config missing. The first now
+imports from the checkout; the second is a `liveseed` case that reads the deployment file
+by path and skips without one.
+
 The rest still run standalone (`/opt/hermes/.venv/bin/python3
-tests/test_x.py`) until they convert (TASK-43..TASK-44);
+tests/test_x.py`) until they convert (TASK-44..TASK-49);
 `tests/test_legacy_shim.py` drives them as subprocesses, and
 `tests/conftest.py`'s `LEGACY_SUITES` is the single list that also keeps pytest from
 importing them. An autouse fixture redirects every state path a test could touch into
