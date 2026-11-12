@@ -18,6 +18,7 @@ import urllib.request
 
 HA_ENV_FILE = "/opt/data/.homeassistant.env"
 HTML_OUTPUT_FILE = "/opt/data/scripts/logs/luxpower_dashboard.html"
+DAV_ENV_FILE = "/opt/data/.nextcloud_dav.env"
 
 def load_ha_env():
     """HA_URL/HA_TOKEN from the env file, defaulting the URL as before."""
@@ -109,25 +110,21 @@ def fetch_data():
 
     actual_soc = {h: round(sum(actual_soc_hourly[h])/len(actual_soc_hourly[h]), 1) if actual_soc_hourly[h] else None for h in range(24)}
 
-    # Virtual SoC Digital Twin State
+    # Virtual SoC Digital Twin State: the store's latest row mapped onto the day.
+    # A missing, empty or unreadable store leaves the twin line off the chart
+    # rather than failing the dashboard, and never leaves a half-built series.
     virtual_soc = {}
-    v_data = None
     try:
         import luxpower_db as _ldb
-        v_data = _ldb.virtual_state() or None
+        v_data = _ldb.virtual_state() or {}
+        if v_data:
+            v_target = v_data.get("target_cutoff_soc", 50.0)
+            v_1530 = v_data.get("virtual_soc_1530", 50.0)
+            v_end = v_data.get("virtual_soc_end_of_day", 15.0)
+            virtual_soc = {h: (v_target if h < 5 else v_1530 if h < 16 else v_end)
+                           for h in range(24)}
     except Exception:
-        v_data = None
-    if v_data:
-        try:
-            if True:
-                v_target = v_data.get("target_cutoff_soc", 50.0)
-                v_1530 = v_data.get("virtual_soc_1530", 50.0)
-                v_end = v_data.get("virtual_soc_end_of_day", 15.0)
-                for h in range(24):
-                    if h < 5: virtual_soc[h] = v_target
-                    elif h < 16: virtual_soc[h] = v_1530
-                    else: virtual_soc[h] = v_end
-        except Exception: pass
+        virtual_soc = {}
 
     return {
         "solar_forecast": solar_forecast,
@@ -184,6 +181,16 @@ def print_cli_ascii_charts(data):
         mark = " ◄ CURRENT" if h == curr_h else ""
         print(f"{h:02d}:00 | {p_str} {p_bar:<20} | {v_str} {v_bar:<20}{mark}")
 
+def generated_at_label(now=None):
+    """Local timestamp with the zone's real abbreviation (BST/GMT), never a literal.
+
+    The dashboard used to stamp a hardcoded "BST" onto local time, which is wrong
+    for roughly five months of the year.
+    """
+    now = now or datetime.datetime.now().astimezone()
+    return now.strftime("%Y-%m-%d %H:%M:%S %Z")
+
+
 def generate_html_dashboard(data):
     """Render the standalone HTML dashboard (template with embedded CSS/JS).
     """
@@ -197,7 +204,10 @@ def generate_html_dashboard(data):
     tot_f_usage = sum(lf.get(h, 0.0) for h in range(24))
     tot_a_usage = sum(la.get(h, 0.0) for h in range(24))
     curr_soc = [v for v in soc.values() if v is not None]
-    latest_soc = curr_soc[-1] if curr_soc else 50.0
+    # No SoC data is not 50%: a fabricated midpoint is indistinguishable from a
+    # measurement on the published dashboard (same class as P-63), so say N/A.
+    latest_soc = curr_soc[-1] if curr_soc else None
+    latest_soc_text = f"{latest_soc:.1f}%" if latest_soc is not None else "N/A"
 
     html_content = f"""<!DOCTYPE html>
 <html lang="en">
@@ -287,7 +297,7 @@ def generate_html_dashboard(data):
 <body>
     <div class="header">
         <h1>LuxPower & Solar Energy Optimization Dashboard</h1>
-        <p style="color: #94a3b8;">Forecast vs. Actual Performance Comparison | Generated: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S BST')}</p>
+        <p style="color: #94a3b8;">Forecast vs. Actual Performance Comparison | Generated: {generated_at_label()}</p>
     </div>
 
     <div class="grid">
@@ -309,7 +319,7 @@ def generate_html_dashboard(data):
         </div>
         <div class="card">
             <div class="card-title">Battery SoC Current</div>
-            <div class="card-value" style="color: #10b981;">{latest_soc:.1f}%</div>
+            <div class="card-value" style="color: #10b981;">{latest_soc_text}</div>
         </div>
     </div>
 
@@ -392,34 +402,45 @@ def generate_html_dashboard(data):
     with open(HTML_OUTPUT_FILE, "w") as f:
         f.write(html_content)
     print(f"\n✅ Standalone Dark-Themed HTML Dashboard generated: {HTML_OUTPUT_FILE}")
+    return html_content
 
-    # WebDAV Auto-Upload to Nextcloud Documents/hermes_dir/
+
+def publish_dashboard(html_content):
+    """PUT the rendered dashboard to Nextcloud Documents/hermes_dir/.
+
+    Split out of generate_html_dashboard so the render can be tested without a
+    network: the upload used to run unconditionally whenever the DAV env file
+    existed, which made "write to a temp dir" impossible to test honestly.
+    Returns True when the PUT succeeded.
+    """
     dav_env = {}
-    dav_env_path = "/opt/data/.nextcloud_dav.env"
-    if os.path.exists(dav_env_path):
-        with open(dav_env_path) as f:
+    if os.path.exists(DAV_ENV_FILE):
+        with open(DAV_ENV_FILE) as f:
             for line in f:
                 if "=" in line and not line.startswith("#"):
                     k, v = line.split("=", 1)
                     dav_env[k.strip()] = v.strip().strip("\"'\t ")
 
     user, pw, base = dav_env.get("NEXTCLOUD_USER"), dav_env.get("NEXTCLOUD_APP_PASSWORD"), dav_env.get("NEXTCLOUD_WEBDAV_URL")
-    if user and pw and base:
-        remote_url = base.rstrip("/") + "/Documents/hermes_dir/luxpower_dashboard.html"
-        try:
-            password_mgr = urllib.request.HTTPPasswordMgrWithDefaultRealm()
-            password_mgr.add_password(None, remote_url, user, pw)
-            handler = urllib.request.HTTPBasicAuthHandler(password_mgr)
-            opener = urllib.request.build_opener(handler)
-            req = urllib.request.Request(remote_url, data=html_content.encode("utf-8"), headers={"Content-Type": "text/html; charset=utf-8"}, method="PUT")
-            with opener.open(req, timeout=15) as res:
-                if res.status in (200, 201, 204):
-                    print(f"✅ Nextcloud WebDAV Sync Successful: Documents/hermes_dir/luxpower_dashboard.html")
-        except Exception as e:
-            print(f"Warning: Nextcloud WebDAV auto-upload failed ({e})", file=sys.stderr)
+    if not (user and pw and base):
+        return False
+    remote_url = base.rstrip("/") + "/Documents/hermes_dir/luxpower_dashboard.html"
+    try:
+        password_mgr = urllib.request.HTTPPasswordMgrWithDefaultRealm()
+        password_mgr.add_password(None, remote_url, user, pw)
+        handler = urllib.request.HTTPBasicAuthHandler(password_mgr)
+        opener = urllib.request.build_opener(handler)
+        req = urllib.request.Request(remote_url, data=html_content.encode("utf-8"), headers={"Content-Type": "text/html; charset=utf-8"}, method="PUT")
+        with opener.open(req, timeout=15) as res:
+            if res.status in (200, 201, 204):
+                print(f"✅ Nextcloud WebDAV Sync Successful: Documents/hermes_dir/luxpower_dashboard.html")
+                return True
+    except Exception as e:
+        print(f"Warning: Nextcloud WebDAV auto-upload failed ({e})", file=sys.stderr)
+    return False
 
 if __name__ == "__main__":
     print("Fetching live Home Assistant forecast & historical actuals...")
     data = fetch_data()
     print_cli_ascii_charts(data)
-    generate_html_dashboard(data)
+    publish_dashboard(generate_html_dashboard(data))

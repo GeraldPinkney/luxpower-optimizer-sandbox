@@ -368,5 +368,10 @@
     "role": "cli_tool",
     "owner": "optimizer",
     "reason": "P-64 parity check between logs/luxpower.db and the flat files; human-run gate before any reader switch"
+  },
+  "tests/test_generate_solar_charts.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "TASK-45 coverage for the dashboard renderer, twin series and Nextcloud publish"
   }
 }
