@@ -139,8 +139,18 @@ seven cases against an untouched fixture (`python3 tests/test_planner_golden.py
 stopped it writing real backups into `/opt/data/scripts/backups` - `BACKUP_DIR` is
 sandboxed to `tmp_path` now, which is where the 250-odd accumulated files came from.
 
+The store family (TASK-42): `test_db_mirror`, `test_db_read_switch`,
+`test_migrate_csv_to_sqlite` and `test_phase2_forecast_store`. These used to seed
+themselves from the live tree, so on a clean checkout they skipped and their case count
+depended on production data. They now run against `tests/fixtures/store_sample` - a
+frozen, reviewed slice of real artifacts plus four deliberately constructed rows (see
+that directory's README for provenance and for which rows are load-bearing). One case
+keeps a live view: `test_the_live_tree_still_imports_cleanly` is marked `liveseed`, reads
+`LUXPOWER_LIVE` read-only, skips when there is no deployment tree, and is deselected by
+`-m "not live and not liveseed"`.
+
 The rest still run standalone (`/opt/hermes/.venv/bin/python3
-tests/test_x.py`) until they convert (TASK-42..TASK-44);
+tests/test_x.py`) until they convert (TASK-43..TASK-44);
 `tests/test_legacy_shim.py` drives them as subprocesses, and
 `tests/conftest.py`'s `LEGACY_SUITES` is the single list that also keeps pytest from
 importing them. An autouse fixture redirects every state path a test could touch into

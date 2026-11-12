@@ -24,6 +24,7 @@ import websockets
 import luxpower_common as lpc
 
 HA_ENV_FILE = "/opt/data/.homeassistant.env"
+TRIAL_CSV = "/opt/data/scripts/logs/luxpower_optimizer_trial.csv"
 CSV_LOG_FILE = "/opt/data/scripts/logs/luxpower_optimizer_history.csv"
 PLAN_FILE = "/opt/data/scripts/logs/luxpower_optimizer_plan.json"
 
@@ -459,7 +460,7 @@ def solar_calibration_factor(min_days=SOLAR_FACTOR_MIN_DAYS, max_days=SOLAR_FACT
     usable days exist, and clamps to `clamp` so one anomalous day cannot drive
     the planner to something unsafe.
     """
-    path = trial_csv or "/opt/data/scripts/logs/luxpower_optimizer_trial.csv"
+    path = trial_csv or TRIAL_CSV
     ratios = []
     try:
         if trial_csv is None and lpc.db_read_mode() == "sqlite":

@@ -5,31 +5,20 @@ The mirror must be invisible when disabled, fail-soft when broken, and exact whe
 enabled. Those three properties are what make it safe to ship ahead of the reader
 switch.
 
-Run: /opt/hermes/.venv/bin/python3 tests/test_db_mirror.py
+Converted from the script-style runner (TASK-42). The assertions are unchanged; what
+changed is ownership of state. The old runner built one temp dir and one DB, then walked
+through 23 checks in order, leaving `LUXPOWER_DB` and `LUXPOWER_DB_MIRROR` set for
+whatever ran afterwards. Each case now builds its own DB and pins its own environment, so
+a case can run alone and cannot inherit the previous case's rows or switches.
 """
 import os
 import sqlite3
-import sys
-import tempfile
 
-SCRIPTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, SCRIPTS)
-import luxpower_common as lpc  # noqa: E402
-import luxpower_optimizer as opt  # noqa: E402
-import luxpower_db as ldb  # noqa: E402
+import pytest
 
-PASSED, FAILED = 0, 0
-
-
-def check(label, cond, extra=""):
-    global PASSED, FAILED
-    if cond:
-        PASSED += 1
-        print(f"-> PASS: {label}")
-    else:
-        FAILED += 1
-        print(f"-> FAIL: {label} {extra}")
-
+import luxpower_common as lpc
+import luxpower_db as ldb
+import luxpower_optimizer as opt  # noqa: F401  (the flat-write contract case drives it)
 
 RECORD = {
     "timestamp": "2026-11-11T10:05:00+00:00", "execution_pass": "PASS_1_MORNING",
@@ -42,109 +31,131 @@ RECORD = {
 }
 
 
-def fresh_db(tmp):
-    path = os.path.join(tmp, "luxpower.db")
-    con = ldb.connect(path)
+@pytest.fixture
+def mirror(tmp_path, monkeypatch):
+    """A migrated DB with the mirror enabled and the environment pinned to it."""
+    path = tmp_path / "luxpower.db"
+    con = ldb.connect(str(path))
     ldb.ensure_schema(con)
+    monkeypatch.setenv("LUXPOWER_DB", str(path))
+    monkeypatch.setenv("LUXPOWER_DB_MIRROR", "1")
+    monkeypatch.delenv("LUXPOWER_BANK_EPOCH", raising=False)
+    yield con
     con.close()
-    return path
 
 
-def main():
-    tmp = tempfile.mkdtemp()
-    os.environ.pop("LUXPOWER_DB_MIRROR", None)
-    os.environ.pop("LUXPOWER_DB", None)
-    os.environ.pop("LUXPOWER_BANK_EPOCH", None)
+# --- 1. disabled is a true no-op -------------------------------------------------
 
-    # 1. disabled is a true no-op
-    path = os.path.join(tmp, "should_not_appear.db")
-    os.environ["LUXPOWER_DB"] = path
-    check("disabled by default", lpc.db_mirror_enabled() is False)
-    check("disabled mirror writes nothing", lpc.db_mirror_history(RECORD) is False)
-    check("disabled mirror creates no database file", not os.path.exists(path))
+def test_the_mirror_is_disabled_by_default(tmp_path, monkeypatch):
+    path = tmp_path / "should_not_appear.db"
+    monkeypatch.setenv("LUXPOWER_DB", str(path))
+    monkeypatch.delenv("LUXPOWER_DB_MIRROR", raising=False)
+    assert lpc.db_mirror_enabled() is False, "disabled by default"
+    assert lpc.db_mirror_history(RECORD) is False, "disabled mirror writes nothing"
+    assert not os.path.exists(path), "disabled mirror creates no database file"
 
-    # 2. enabled writes the row, and re-running is idempotent per run
-    db = fresh_db(tmp)
-    os.environ["LUXPOWER_DB"] = db
-    os.environ["LUXPOWER_DB_MIRROR"] = "1"
-    check("enabled mirror reports success", lpc.db_mirror_history(RECORD) is True)
-    con = ldb.connect(db)
-    row = con.execute("select operating_day, physical_soc, arbitrage_viable, target_cutoff_soc"
-                      " from optimizer_history").fetchone()
-    check("row landed with a derived operating_day", row[0] == "2026-11-11", row)
-    check("CSV booleans become 0/1", row[2] == 1, row)
-    check("numbers are stored as numbers", row[1] == 62.0 and row[3] == 37.0, row)
+
+# --- 2. enabled writes the row ---------------------------------------------------
+
+def test_an_enabled_mirror_writes_the_row(mirror):
+    assert lpc.db_mirror_history(RECORD) is True, "enabled mirror reports success"
+    row = mirror.execute("select operating_day, physical_soc, arbitrage_viable, target_cutoff_soc"
+                         " from optimizer_history").fetchone()
+    assert row[0] == "2026-11-11", f"row landed with a derived operating_day {row}"
+    assert row[2] == 1, f"CSV booleans become 0/1 {row}"
+    assert row[1] == 62.0 and row[3] == 37.0, f"numbers are stored as numbers {row}"
+
+
+def test_replaying_the_same_run_does_not_duplicate(mirror):
     lpc.db_mirror_history(RECORD)
-    check("replaying the same run does not duplicate",
-          con.execute("select count(*) from optimizer_history").fetchone()[0] == 1)
-    run2 = dict(RECORD, timestamp="2026-11-11T14:30:00+00:00")
-    lpc.db_mirror_history(run2)
-    check("a second run of the same pass is kept",
-          con.execute("select count(*) from optimizer_history").fetchone()[0] == 2)
-    check("v_optimizer_latest returns one row per pass",
-          con.execute("select count(*) from v_optimizer_latest").fetchone()[0] == 1)
+    lpc.db_mirror_history(RECORD)
+    assert mirror.execute("select count(*) from optimizer_history").fetchone()[0] == 1, \
+        "replaying the same run does not duplicate"
 
-    # 3. the other mirrors
-    check("virtual state mirrored", lpc.db_mirror_virtual_state(
+
+def test_a_second_run_of_the_same_pass_is_kept(mirror):
+    lpc.db_mirror_history(RECORD)
+    lpc.db_mirror_history(dict(RECORD, timestamp="2026-11-11T14:30:00+00:00"))
+    assert mirror.execute("select count(*) from optimizer_history").fetchone()[0] == 2, \
+        "a second run of the same pass is kept"
+    assert mirror.execute("select count(*) from v_optimizer_latest").fetchone()[0] == 1, \
+        "v_optimizer_latest returns one row per pass"
+
+
+# --- 3. the other mirrors --------------------------------------------------------
+
+def test_the_twin_and_trial_mirrors_link_to_the_run(mirror):
+    lpc.db_mirror_history(RECORD)
+    assert lpc.db_mirror_virtual_state(
         {"last_update": RECORD["timestamp"], "pass": "PASS_1_MORNING",
-         "target_cutoff_soc": 37.0, "virtual_soc_1530": 62.4}) is True)
-    check("virtual state links to the run",
-          con.execute("select run_id from virtual_battery_state").fetchone()[0] is not None)
+         "target_cutoff_soc": 37.0, "virtual_soc_1530": 62.4}) is True, \
+        "virtual state mirrored"
+    assert mirror.execute("select run_id from virtual_battery_state").fetchone()[0] is not None, \
+        "virtual state links to the run"
     trial = {"operating_day": "2026-11-11", "logged_at": "2026-11-12T08:00:00+00:00",
              "expected_solar_kwh": "4.2", "actual_solar_kwh": "3.9", "floor_breach": "False",
              "forecast_ok": "True"}
-    check("trial row mirrored", lpc.db_mirror_trial(trial) is True)
-    check("trial booleans become 0/1",
-          con.execute("select floor_breach, forecast_ok from trial_log").fetchone() == (0, 1))
-    check("sync state mirrored", lpc.db_mirror_sync_state(
-        {"consecutive_rejections": 0, "last_good_at": "2026-11-11T15:44:13+00:00",
-         "last_good_soc": 9, "alert_sent": False}) is True)
-    check("sync state is a single row keyed by source",
-          con.execute("select count(*) from sync_state where source='luxpower_portal'").fetchone()[0] == 1)
-    check("heartbeat fault mirrored", lpc.db_mirror_heartbeat(
-        {"known_fault": {"code": "W000", "open": True, "start": "2026-11-01 13:18:23",
-                         "observed_at": "2026-11-11T14:54:11"}}) == 1)
-    check("mute list form mirrored", lpc.db_mirror_mute(
-        [{"key": "W000|Communication failure with battery", "muted_at": "2026-11-11T12:46:00+00:00"}]) is True)
-    check("audit shape without parameter is stored", lpc.db_mirror_audit(
-        {"action": "test_forced_discharge_write_collateral", "at": "2026-10-21T13:51:21+01:00",
-         "inverter_sn": "2232005016", "changed": {"HOLD_TIME": ["a", "b"]}}) is True)
-    check("audit keeps shape-specific keys",
-          con.execute("select extra_json from write_audit").fetchone()[0].find("changed") >= 0)
+    assert lpc.db_mirror_trial(trial) is True, "trial row mirrored"
+    assert mirror.execute("select floor_breach, forecast_ok from trial_log").fetchone() == (0, 1), \
+        "trial booleans become 0/1"
 
-    # 4. fail-soft: an unmigrated DB must not raise or block the caller
-    v1 = os.path.join(tmp, "v1.db")
-    other = sqlite3.connect(v1)
+
+def test_the_sync_state_mirror_is_one_row_per_source(mirror):
+    assert lpc.db_mirror_sync_state(
+        {"consecutive_rejections": 0, "last_good_at": "2026-11-11T15:44:13+00:00",
+         "last_good_soc": 9, "alert_sent": False}) is True, "sync state mirrored"
+    assert mirror.execute("select count(*) from sync_state where source='luxpower_portal'"
+                          ).fetchone()[0] == 1, "sync state is a single row keyed by source"
+
+
+def test_the_heartbeat_and_mute_mirrors(mirror):
+    assert lpc.db_mirror_heartbeat(
+        {"known_fault": {"code": "W000", "open": True, "start": "2026-11-01 13:18:23",
+                         "observed_at": "2026-11-11T14:54:11"}}) == 1, "heartbeat fault mirrored"
+    assert lpc.db_mirror_mute(
+        [{"key": "W000|Communication failure with battery",
+          "muted_at": "2026-11-11T12:46:00+00:00"}]) is True, "mute list form mirrored"
+
+
+def test_the_audit_mirror_keeps_the_shape_of_each_line(mirror):
+    assert lpc.db_mirror_audit(
+        {"action": "test_forced_discharge_write_collateral", "at": "2026-10-21T13:51:21+01:00",
+         "inverter_sn": "2232005016", "changed": {"HOLD_TIME": ["a", "b"]}}) is True, \
+        "audit shape without parameter is stored"
+    assert mirror.execute("select extra_json from write_audit").fetchone()[0].find("changed") >= 0, \
+        "audit keeps shape-specific keys"
+
+
+# --- 4/5. fail-soft --------------------------------------------------------------
+
+def test_a_wrong_schema_version_is_skipped_not_raised(tmp_path, monkeypatch):
+    v1 = tmp_path / "v1.db"
+    other = sqlite3.connect(str(v1))
     other.execute("create table optimizer_history (x integer)")
     other.commit()
     other.close()
-    os.environ["LUXPOWER_DB"] = v1
-    check("wrong schema version is skipped, not raised", lpc.db_mirror_history(RECORD) is False)
+    monkeypatch.setenv("LUXPOWER_DB", str(v1))
+    monkeypatch.setenv("LUXPOWER_DB_MIRROR", "1")
+    assert lpc.db_mirror_history(RECORD) is False, "wrong schema version is skipped, not raised"
 
-    # 5. fail-soft: an unwritable path
-    os.environ["LUXPOWER_DB"] = os.path.join(tmp, "no", "such", "dir", "x.db")
-    check("unopenable database is skipped, not raised", lpc.db_mirror_history(RECORD) is False)
-    os.environ.pop("LUXPOWER_DB_MIRROR", None)
-    con.close()
 
-    # --- stage 4 contract: once the flat writes are off the DB is the only copy ---
-    os.environ["LUXPOWER_DB"] = os.path.join(tmp, "missing-dir", "luxpower.db")
-    os.environ["LUXPOWER_FLAT_WRITE"] = "0"
+def test_an_unopenable_database_is_skipped_not_raised(tmp_path, monkeypatch):
+    monkeypatch.setenv("LUXPOWER_DB", str(tmp_path / "no" / "such" / "dir" / "x.db"))
+    monkeypatch.setenv("LUXPOWER_DB_MIRROR", "1")
+    assert lpc.db_mirror_history(RECORD) is False, "unopenable database is skipped, not raised"
+
+
+# --- stage 4 contract: once the flat writes are off the DB is the only copy -------
+
+def test_a_broken_db_with_flat_writes_off_raises(tmp_path, monkeypatch):
+    # Losing the twin silently is the one thing the executor must never do: with no
+    # flat file to fall back on, a dead DB has to be an exception.
+    monkeypatch.setenv("LUXPOWER_DB", str(tmp_path / "missing-dir" / "luxpower.db"))
+    monkeypatch.setenv("LUXPOWER_FLAT_WRITE", "0")
+    raised = False
     try:
-        opt.save_virtual_state({"last_update": "2026-11-11T12:00:00+00:00", "pass": "PASS_1_MORNING"})
-        check("a broken DB with flat writes off raises instead of losing the twin", False)
+        opt.save_virtual_state({"last_update": "2026-11-11T12:00:00+00:00",
+                                "pass": "PASS_1_MORNING"})
     except Exception:
-        check("a broken DB with flat writes off raises instead of losing the twin", True)
-    os.environ.pop("LUXPOWER_FLAT_WRITE", None)
-    os.environ.pop("LUXPOWER_DB", None)
-
-    print()
-    if FAILED:
-        print(f"=== {FAILED} FAILED, {PASSED} passed ===")
-        return 1
-    print(f"=== ALL {PASSED} MIRROR TESTS PASSED ===")
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
+        raised = True
+    assert raised, "a broken DB with flat writes off raises instead of losing the twin"

@@ -24,17 +24,13 @@ TESTS = os.path.join(ROOT, "tests")
 LEGACY_SUITES = [
     "tests/test_atomic_write_json.py",
     "tests/test_board_render.py",
-    "tests/test_db_mirror.py",
-    "tests/test_db_read_switch.py",
     "tests/test_forecast_daily_review.py",
     "tests/test_forecast_group_filter.py",
     "tests/test_forecast_live_shadow.py",
     "tests/test_forecast_plane_probe.py",
     "tests/test_kanban.py",
     "tests/test_luxpower_optimizer_forecast.py",
-    "tests/test_migrate_csv_to_sqlite.py",
     "tests/test_p64_catchup.py",
-    "tests/test_phase2_forecast_store.py",
     "tests/test_repo_boundary.py",
     "tests/test_shadow_forecast.py",
 ]
@@ -47,6 +43,10 @@ CONVERTED = {
     "tests/test_ha_sync_guard.py",
     "tests/test_portal_credentials.py",
     "tests/test_ha_primitives.py",
+    "tests/test_db_mirror.py",
+    "tests/test_db_read_switch.py",
+    "tests/test_migrate_csv_to_sqlite.py",
+    "tests/test_phase2_forecast_store.py",
     # TASK-41: optimizer core - converted one file at a time as each lands.
     "tests/test_history_csv_schema.py",
     "tests/test_luxpower_optimizer.py",
@@ -88,6 +88,40 @@ def isolated_state_paths(tmp_path, monkeypatch):
             monkeypatch.setattr(module, attribute, str(value))
             assert str(tmp_path) in getattr(module, attribute), \
                 f"{module_name}.{attribute} still points outside tmp_path"
+
+
+@pytest.fixture(scope="session")
+def store_sample():
+    """The controlled fixture dataset for the store suites (TASK-42).
+
+    See tests/fixtures/store_sample/README.md for provenance and for which rows are
+    load-bearing. The suites used to seed themselves from the live tree, which made the
+    case count production-dependent and the A/B comparison race the cron.
+    """
+    return os.path.join(TESTS, "fixtures", "store_sample")
+
+
+@pytest.fixture
+def sample_db(tmp_path, monkeypatch):
+    """A fresh v-current DB with no rows, and LUXPOWER_DB pointed at it."""
+    import luxpower_db as ldb
+    path = str(tmp_path / "luxpower.db")
+    con = ldb.connect(path)
+    ldb.ensure_schema(con)
+    monkeypatch.setenv("LUXPOWER_DB", path)
+    yield con
+    con.close()
+
+
+@pytest.fixture
+def seeded_sample_db(sample_db, store_sample):
+    """The same, with every sample source imported: 6 phase-1 sources + 7 phase-2 tables."""
+    import luxpower_db as ldb
+    report, problems = ldb.import_all(sample_db, store_sample,
+                                      os.path.join(store_sample, "logs"), "unassigned")
+    sample_db.commit()
+    assert not problems, f"the sample fixture does not import cleanly: {problems}"
+    return sample_db, report
 
 
 @pytest.fixture(scope="session")

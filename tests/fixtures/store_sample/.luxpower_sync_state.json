@@ -1,0 +1,9 @@
+{
+ "alert_sent": false,
+ "consecutive_rejections": 0,
+ "last_attempts": 1,
+ "last_good_at": "2026-11-11T17:44:13+00:00",
+ "last_good_soc": 9.0,
+ "last_reason": "",
+ "last_rejected_at": "2026-11-11T17:41:05+00:00"
+}

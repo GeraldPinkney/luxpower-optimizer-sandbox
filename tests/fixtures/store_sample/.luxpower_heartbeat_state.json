@@ -1,0 +1,9 @@
+{
+ "known_fault": {
+  "code": "W000",
+  "message": "W000: Communication failure with battery",
+  "observed_at": "2026-11-11T15:55:11",
+  "open": true,
+  "start": "2026-11-11 13:19:14"
+ }
+}
