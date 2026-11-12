@@ -2,18 +2,12 @@
 
 A day whose SoC never moved is not evidence of forecast skill: soc_liveness()
 classifies it, data_quality_for() maps that to a countable/FAULTED day, and
-stage1_gate() refuses to count a quarantined day. The schema repair tool is pinned
-here too, because it is what puts the two new columns into a legacy CSV.
+stage1_gate() refuses to count a quarantined day.
 
 Converted from the script-style runner (TASK-40). The check labels are kept
 verbatim as assertion messages so a failure still reads the same.
 """
-import csv
 import datetime
-import importlib.util
-import os
-
-import pytest
 
 import luxpower_optimizer_trial_log as tl
 
@@ -100,54 +94,3 @@ def test_fields_carries_the_new_columns():
     assert "data_quality" in tl.FIELDS, "FIELDS carries data_quality"
     assert "soc_liveness" in tl.FIELDS, "FIELDS carries soc_liveness"
     assert len(tl.FIELDS) == 26, "FIELDS is 26 wide"
-
-
-# --- migration tool ---------------------------------------------------------------
-
-@pytest.fixture(scope="module")
-def repair_tool():
-    tool_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                             "tools", "repair_trial_csv_schema.py")
-    spec = importlib.util.spec_from_file_location("repair_trial", tool_path)
-    tool = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(tool)
-    return tool
-
-
-@pytest.fixture
-def legacy_csv(tmp_path, repair_tool):
-    """A 24-wide trial CSV, the width the frozen file has today."""
-    path = tmp_path / "trial.csv"
-    old = repair_tool.SCHEMAS[24]
-    with open(path, "w", newline="", encoding="utf-8") as f:
-        writer = csv.writer(f)
-        writer.writerow(old)
-        row = {c: "" for c in old}
-        row.update({"operating_day": "2026-10-17", "soc_err_pts": "4.0",
-                    "forecast_parser_version": "2", "notes": "legacy"})
-        writer.writerow([row[c] for c in old])
-    return path
-
-
-def test_the_migration_plans_a_24_wide_file(legacy_csv, repair_tool):
-    rows_out, _, unres = repair_tool.plan(str(legacy_csv))
-    assert not unres and len(rows_out) == 1, "the migration reads 24-wide rows"
-    assert all(len(r) == 26 for r in rows_out), "migrated rows are 26 wide"
-    assert rows_out[0][repair_tool.CURRENT.index("notes")] == "legacy", \
-        "the legacy notes value survives"
-    assert rows_out[0][repair_tool.CURRENT.index("data_quality")] == "", \
-        "new columns are left empty, not invented"
-
-
-def test_applying_the_migration_rewrites_the_header(legacy_csv, repair_tool):
-    rc = repair_tool.main(["--file", str(legacy_csv), "--apply"])
-    assert rc == 0, "apply exits 0"
-    with open(legacy_csv, newline="", encoding="utf-8") as f:
-        reader = csv.DictReader(f)
-        stored = list(reader)
-    assert reader.fieldnames == repair_tool.CURRENT, \
-        "after migration the header is current"
-    assert stored[0]["soc_err_pts"] == "4.0" and stored[0]["data_quality"] == "", \
-        "the migrated row is readable by column name"
-    assert any(f.startswith("trial.csv.bak.trial-schema.")
-               for f in os.listdir(legacy_csv.parent)), "a backup was written"

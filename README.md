@@ -165,7 +165,7 @@ reminders) carry no script and are not listed here.
 | `generate_solar_charts.py` | dashboard render and Nextcloud publish |
 | `ha.py` | small HA helper used by the chart tool |
 | `*_watchdog.py`, `container_update_check.py`, `github_device_auth_poll.py`, `sync_nextcloud_log.py` | five-line cron shims; the implementations live in `/opt/data/ops/` |
-| `tools/` | human-run gates and probes (parity, catch-up check, forecast probes) |
+| `tools/` | human-run gates and probes (catch-up check, write-path probes, forecast probes) |
 | `tests/` | pytest suites, one per module, plus the golden planner fixture |
 | `docs/` | design notes, reviews and the DB schema |
 | `logs/` | runtime store and logs (gitignored) |
@@ -243,8 +243,8 @@ seven cases against an untouched fixture (`python3 tests/test_planner_golden.py
 stopped it writing real backups into `/opt/data/scripts/backups` - `BACKUP_DIR` is
 sandboxed to `tmp_path` now, which is where the 250-odd accumulated files came from.
 
-The store family (TASK-42): `test_db_mirror`, `test_migrate_csv_to_sqlite`
-and `test_phase2_forecast_store`. These used to seed
+The store family (TASK-42): `test_db_mirror` and `test_phase2_forecast_store`
+(the migration suite went with its tool in TASK-60). These used to seed
 themselves from the live tree, so on a clean checkout they skipped and their case count
 depended on production data. They now run against `tests/fixtures/store_sample` - a
 frozen, reviewed slice of real artifacts plus four deliberately constructed rows (see
