@@ -32,17 +32,6 @@ def seed_history(rows):
         ldb.write("history", row)
 
 
-def persist(heartbeat, state):
-    """Replace the stored heartbeat state, as the state file used to be replaced.
-
-    `save_state` upserts key by key and never deletes, so a key the run dropped (a
-    recovered condition, a closed miss) would survive in the store and be replayed by
-    the next run. The state file was a whole-file replace; this keeps that semantic.
-    """
-    heartbeat.reset_state()
-    hb.save_state(state)
-
-
 # --- data dir is not the code dir ------------------------------------------------
 
 def test_default_paths_are_the_live_tree(monkeypatch):
@@ -90,7 +79,7 @@ def test_a_paused_optimizer_job_alerts_once(heartbeat):
     lines, _, state = heartbeat.run(NOON)
     assert any("jobs_paused" in l for l in lines), "a paused optimizer job alerts"
     assert any("Pass 1 Morning" in l for l in lines), "the alert names the paused job"
-    persist(heartbeat, state)
+    hb.save_state(state)
     lines2, _, _ = heartbeat.run(NOON)
     assert lines2 == [], "the same paused job does not alert twice"
 
@@ -101,11 +90,11 @@ def test_recovery_is_announced_and_a_recurrence_alerts(heartbeat):
     seed_history(both())
     heartbeat.write_jobs(PAUSED_JOBS)
     _, _, alerted = heartbeat.run(NOON)
-    persist(heartbeat, alerted)
+    hb.save_state(alerted)
     heartbeat.write_jobs(HEALTHY_JOBS)
     lines3, _, recovered = heartbeat.run(NOON)
     assert any("recovered - jobs_paused" in l for l in lines3), "recovery is announced"
-    persist(heartbeat, recovered)
+    hb.save_state(recovered)
     heartbeat.write_jobs(PAUSED_JOBS)
     lines4, _, _ = heartbeat.run(NOON)
     assert any("jobs_paused" in l for l in lines4), "a recurrence alerts again"
@@ -172,7 +161,7 @@ def test_no_state_leaves_the_live_state_file_byte_identical(heartbeat):
     # "the stored state is unchanged" - the same claim, against the only store there is.
     # The state is seeded first: comparing two empty dicts would pass without the run
     # ever being shown to avoid a write.
-    persist(heartbeat, {"pass_missing": f"{DAY}T18:05:13+00:00"})
+    hb.save_state({"pass_missing": f"{DAY}T18:05:13+00:00"})
     before = heartbeat.read_state()
     heartbeat.run_main(["--no-state", "--now", at(DAY, 17, 30).isoformat(),
                         "--data-dir", hb.CANONICAL_DATA_DIR,

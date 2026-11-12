@@ -254,6 +254,29 @@ def upsert_heartbeat(con, state):
     return rows
 
 
+def replace_heartbeat(con, state):
+    """Make the heartbeat state exactly `state`, dropping the keys that recovered.
+
+    TASK-55: the JSON file was rewritten whole, so a key `check()` deleted (`del state[key]`
+    on recovery) disappeared. `upsert_heartbeat` can only add, so the recovered key survived
+    and the next run announced the same recovery again, for ever - the watchdog stopped being
+    able to re-alert after a recovery. Mute rows share this table but are not state: they are
+    left alone here, exactly as `replace_mutes` leaves state alone.
+    """
+    keep = set(state or {})
+    dropped = 0
+    for row in _rows(con, "select condition_key, meta_json from heartbeat_alert_state"):
+        meta = json.loads(row["meta_json"] or "null")
+        if isinstance(meta, dict) and meta.get("muted"):
+            continue
+        if row["condition_key"] not in keep:
+            con.execute("delete from heartbeat_alert_state where condition_key = ?",
+                        (row["condition_key"],))
+            dropped += 1
+    con.commit()
+    return upsert_heartbeat(con, state), dropped
+
+
 def upsert_mute(con, mute):
     """Accepts the file's [{"key":..,"muted_at":..}] list and a plain {key: ts} dict."""
     rows = 0
@@ -292,8 +315,8 @@ def replace_mutes(con, mutes):
     dropped = 0
     rows = _rows(con, "select condition_key, meta_json from heartbeat_alert_state")
     for row in rows:
-        meta = json.loads(row["meta_json"] or "{}")
-        if meta.get("muted") and row["condition_key"] not in keep:
+        meta = json.loads(row["meta_json"] or "null")
+        if isinstance(meta, dict) and meta.get("muted") and row["condition_key"] not in keep:
             con.execute("delete from heartbeat_alert_state where condition_key = ?",
                         (row["condition_key"],))
             dropped += 1
@@ -417,8 +440,9 @@ def upsert_phase2_row(con, table, record):
     placeholders = ",".join("?" * len(cols))
     update = ",".join(f"{c}=excluded.{c}" for c in cols if c not in key)
     sql = f"insert into {table} ({','.join(cols)}) values ({placeholders}) on conflict({','.join(key)})"
-    if update:
-        sql += f" do update set {update}"
+    # A record that carries nothing but its key has no column to update; without a clause
+    # the statement is "on conflict(...)" and SQLite rejects it as incomplete input.
+    sql += f" do update set {update}" if update else " do nothing"
     con.execute(sql, [_phase2_value(record[c], c, spec) for c in cols])
     return 1
 
@@ -500,7 +524,7 @@ _MIRRORS = {
     "virtual_state": upsert_virtual_state,
     "trial": upsert_trial,
     "sync_state": upsert_sync_state,
-    "heartbeat": upsert_heartbeat,
+    "heartbeat": replace_heartbeat,
     "mute": replace_mutes,
     "audit": insert_audit,
 }
@@ -900,8 +924,11 @@ def mutes(path=None):
         rows = _rows(con, "select condition_key, alerted_at, meta_json from heartbeat_alert_state")
         out = []
         for row in rows:
-            meta = json.loads(row["meta_json"] or "{}")
-            if meta.get("muted"):
+            meta = json.loads(row["meta_json"] or "null")
+            # A heartbeat-state row stores a scalar (an alert timestamp), not an object.
+            # Calling .get on it raised AttributeError and broke every mutes() read as
+            # soon as the heartbeat had written any state.
+            if isinstance(meta, dict) and meta.get("muted"):
                 out.append({"key": row["condition_key"], "muted_at": row["alerted_at"]})
         return out
     return _query(run, path)

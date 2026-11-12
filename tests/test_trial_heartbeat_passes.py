@@ -32,17 +32,6 @@ def seed_history(rows):
         ldb.write("history", row)
 
 
-def persist(h, state):
-    """Replace the stored heartbeat state, as the state file used to be replaced.
-
-    `save_state` upserts key by key and never deletes, so a key the run dropped (a
-    recovered condition, a closed miss) would survive in the store and be replayed by
-    the next run. The state file was a whole-file replace; this keeps that semantic.
-    """
-    h.reset_state()
-    hb.save_state(state)
-
-
 def miss_msgs(conds):
     return [m for k, msgs in conds if k == "pass_missing" for m in msgs]
 
@@ -55,21 +44,21 @@ def through_evening_miss(h):
     h.write_jobs(HEALTHY_JOBS)
     seed_history(morning())
     _, _, state = h.run(at(DAY, 17, 30))
-    persist(h, state)
+    h.save_state(state)
 
 
 def through_midnight(h):
     """8b: the 00:05 run, still on `day`'s operating day."""
     through_evening_miss(h)
     _, _, state = h.run(at(DAY1, 0, 5))
-    persist(h, state)
+    h.save_state(state)
 
 
 def through_rollover(h):
     """8c: the 02:05 run, after the operating day rolled over to DAY1."""
     through_midnight(h)
     _, _, state = h.run(at(DAY1, 2, 5))
-    persist(h, state)
+    h.save_state(state)
 
 
 def through_waking_morning(h):
@@ -77,7 +66,7 @@ def through_waking_morning(h):
     through_rollover(h)
     seed_history(morning() + morning(DAY1))
     _, _, state = h.run(at(DAY1, 4, 5))
-    persist(h, state)
+    h.save_state(state)
 
 
 def through_quiet_second_day(h):
@@ -85,7 +74,7 @@ def through_quiet_second_day(h):
     through_waking_morning(h)
     seed_history(morning() + both(DAY1))
     _, _, state = h.run(at(DAY2, 2, 5))
-    persist(h, state)
+    h.save_state(state)
 
 
 # --- A. the live 10 Nov sequence -------------------------------------------------
@@ -98,7 +87,7 @@ def test_an_evening_miss_alerts_on_the_operating_day(heartbeat):
         "8a an evening miss alerts on the operating day"
     assert any("PASS_2_EVENING" in m and str(DAY) in m for m in miss_msgs(conds)), \
         "8a the alert names the missing pass and day"
-    persist(heartbeat, state)
+    hb.save_state(state)
 
 
 def test_midnight_does_not_announce_a_recovery(heartbeat):
@@ -159,7 +148,7 @@ def test_an_aged_out_miss_is_reported_once_as_unresolved(heartbeat):
         "8f the report says the current check is clear but the row is unverified"
     assert not any(k.startswith("pass_missing") for k in state), \
         "8f closing the alert drops every pass_missing state key"
-    persist(heartbeat, state)
+    hb.save_state(state)
     lines_again, _, _ = heartbeat.run(at(DAY2, 4, 5))
     assert lines_again == [], "8f the unresolved report is not repeated"
 
@@ -171,13 +160,13 @@ def test_a_miss_alerts_even_when_later_rows_exist(heartbeat):
     _, conds, state = heartbeat.run(at(DAY, 17, 30))
     assert any(k == "pass_missing" for k, _ in conds), \
         "8g a miss alerts even when later rows exist"
-    persist(heartbeat, state)
+    hb.save_state(state)
 
 
 def test_a_row_that_really_appears_is_announced_as_recovered(heartbeat):
     seed_history(morning() + both(DAY1) + morning(DAY2))
     _, _, state = heartbeat.run(at(DAY, 17, 30))
-    persist(heartbeat, state)
+    hb.save_state(state)
     seed_history([morning()[0], evening()] + both(DAY1) + morning(DAY2))
     lines, _, recovered = heartbeat.run(at(DAY1, 4, 5))
     assert any("recovered - pass_missing" in l for l in lines), \
@@ -191,7 +180,7 @@ def test_a_row_that_really_appears_is_announced_as_recovered(heartbeat):
 def test_a_healthy_following_day_does_not_clear_a_historical_miss(heartbeat):
     seed_history(morning())
     _, _, state = heartbeat.run(at(DAY, 17, 30))
-    persist(heartbeat, state)
+    hb.save_state(state)
     # the following day logs both its passes; `day`'s evening row is still absent
     seed_history(morning() + both(DAY1))
     lines, conds, state2 = heartbeat.run(at(DAY1, 17, 30))
@@ -212,7 +201,7 @@ def test_a_continuous_outage_is_one_message(heartbeat):
     msgs = []
     for when in (at(DAY, 17, 30), at(DAY1, 18, 0), at(DAY2, 18, 0)):
         lines, _, state = heartbeat.run(when)
-        persist(heartbeat, state)
+        hb.save_state(state)
         msgs.extend(lines)
     assert sum(1 for m in msgs if m.startswith("TRIAL HEARTBEAT")) == 1, \
         "8j a continuous outage is one message, not one per day"
@@ -231,7 +220,7 @@ def test_a_legacy_string_timestamp_alert_is_upgraded_not_replayed(heartbeat):
         "8l a legacy string-timestamp alert is not replayed"
     assert str(DAY) in (state.get("pass_missing_rows") or {}), \
         "8l the legacy alert is upgraded to a dated miss"
-    persist(heartbeat, state)
+    hb.save_state(state)
     lines2, _, _ = heartbeat.run(at(DAY1, 18, 0))
     assert not any("recovered - pass_missing" in l for l in lines2), \
         "8l the upgraded miss is still never called recovered"
@@ -259,7 +248,7 @@ def test_an_unreadable_legacy_alert_is_reported_unresolved(heartbeat):
 def test_an_unreadable_history_file_is_not_a_recovery(heartbeat):
     seed_history(morning())
     _, _, state = heartbeat.run(at(DAY, 17, 30))
-    persist(heartbeat, state)
+    hb.save_state(state)
     # TASK-55: there is no history file to remove. The equivalent is a store whose
     # history view is gone: the read fails, and a failed read is not evidence.
     con = ldb.connect(heartbeat.db)

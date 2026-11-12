@@ -178,3 +178,62 @@ def test_a_dead_store_raises_instead_of_losing_the_state(tmp_path, monkeypatch):
     except Exception:
         raised = True
     assert raised, "a dead store raises instead of losing the twin"
+
+
+# --- whole-set writes: a state row and a mute row share one table ------------------
+
+def test_a_recovered_condition_is_dropped_from_the_state(mirror):
+    """check() does `del state[key]` on recovery, so save_state must persist the absence.
+
+    While the store only had an upsert, the recovered key survived and every later run
+    announced the same recovery again - the watchdog could not re-alert after recovery.
+    """
+    lpc.db_mirror_heartbeat({"pass_missing": "2026-11-12T18:05:13+00:00",
+                             "jobs_paused": "2026-11-12T12:00:00+00:00"})
+    assert sorted(ldb.heartbeat_state()) == ["jobs_paused", "pass_missing"], \
+        "both conditions are stored"
+    lpc.db_mirror_heartbeat({"jobs_paused": "2026-11-12T12:00:00+00:00"})
+    assert sorted(ldb.heartbeat_state()) == ["jobs_paused"], \
+        "a recovered condition is dropped, not left behind"
+
+
+def test_a_state_replace_leaves_the_mutes_alone(mirror):
+    ldb.write("mute", [{"key": "W004|Mains failure", "muted_at": "2026-11-10T12:00:00+00:00"}])
+    lpc.db_mirror_heartbeat({"pass_missing": "2026-11-12T18:05:13+00:00"})
+    assert ldb.mutes() == [{"key": "W004|Mains failure",
+                            "muted_at": "2026-11-10T12:00:00+00:00"}], \
+        "replacing the heartbeat state does not drop a mute"
+    assert sorted(ldb.heartbeat_state()) == ["pass_missing"], \
+        "the state is not polluted by the mute"
+
+
+def test_a_mute_replace_leaves_the_state_alone(mirror):
+    lpc.db_mirror_heartbeat({"pass_missing": "2026-11-12T18:05:13+00:00"})
+    ldb.write("mute", [])
+    assert ldb.mutes() == [], "the empty mute list drops the mute"
+    assert sorted(ldb.heartbeat_state()) == ["pass_missing"], \
+        "dropping a mute does not drop the state"
+
+
+def test_mutes_reads_past_a_scalar_state_row(mirror):
+    """A heartbeat-state row stores a scalar timestamp, not an object."""
+    lpc.db_mirror_heartbeat({"soc_stale": "2026-11-11T19:59:11"})
+    try:
+        got = ldb.mutes()
+    except AttributeError as exc:            # the defect this case pins
+        pytest.fail(f"mutes() raised on a scalar state row: {exc}")
+    assert got == [], "a scalar state row is not a mute"
+
+
+def test_a_record_with_only_its_key_columns_is_accepted(mirror):
+    """No non-key column means no column to update; the statement must still parse."""
+    try:
+        ldb.upsert_phase2_row(mirror, "luxpower_shadow_score",
+                              {"computed_at": "2026-11-01T00:00:00+00:00",
+                               "operating_day": "2026-11-01"})
+    except Exception as exc:                 # the defect this case pins
+        pytest.fail(f"a key-only record failed to write: {exc}")
+    mirror.commit()          # the readers open their own connection
+    rows = ldb.phase2_rows("luxpower_shadow_score")
+    assert [r["operating_day"] for r in rows] == ["2026-11-01"], \
+        "a key-only record still lands its key"

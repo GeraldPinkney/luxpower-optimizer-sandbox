@@ -123,9 +123,9 @@ def load_state():
 def save_state(state):
     """Persist the heartbeat state to the store.
 
-    TASK-54: the JSON file is no longer written - the store is the only writer, and
-    `db_mirror_heartbeat` raises if the write does not land. `load_state` still takes
-    a path because the read side keeps the csv/sqlite switch until TASK-55.
+    The store is the only writer, and the write is a whole-set replace: `check()` drops a
+    key with `del state[key]` when a condition recovers, so the absence has to land too.
+    `db_mirror_heartbeat` raises if the write does not land.
     """
     lpc.db_mirror_heartbeat(state)
 
