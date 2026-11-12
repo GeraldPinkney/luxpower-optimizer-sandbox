@@ -1,35 +1,23 @@
-#!/usr/bin/env python3
 """Tests for the portal read and mute contract of luxpower_watch.
 
 The watchdog is the single portal read (its portal_active_events() is what the
 trial heartbeat derives the known-fault window from), so its "active" definition
 and its stdout contract are pinned here.
 
-Run: python3 tests/test_luxpower_watch.py
+Converted from the script-style runner (TASK-40). The check labels are kept
+verbatim as assertion messages so a failure still reads the same. Two hermeticity
+changes: the mute file is a tmp_path path instead of a module constant pointing at
+the deployment tree, and the portal login is stubbed - test_portal_credentials owns
+the credential path, and exercising stdout must not need a real login.
 """
-
-import contextlib
-import io
 import json
-import os
-import sys
-import tempfile
 
-SCRIPTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, SCRIPTS)
-import luxpower_watch as w  # noqa: E402
+import pytest
 
-PASSED, FAILED = 0, 0
+import luxpower_watch as w
 
-
-def check(label, cond, extra=""):
-    global PASSED, FAILED
-    if cond:
-        PASSED += 1
-        print(f"-> PASS: {label}")
-    else:
-        FAILED += 1
-        print(f"-> FAIL: {label} {extra}")
+W000_KEY = "W000|Communication failure with battery"
+W005_KEY = "W005|Grid lost"
 
 
 def raw_events():
@@ -46,100 +34,126 @@ def raw_events():
     ]
 
 
-def run_main(events=None, raises=False):
-    """Run main() with a stubbed portal read; returns (stdout, rc)."""
-    original = w.portal_active_events
+@pytest.fixture
+def mutes(tmp_path, monkeypatch):
+    """The mute file the watchdog reads, inside tmp_path."""
+    path = tmp_path / ".luxpower_alert_mute.json"
+    monkeypatch.setattr(w, "MUTE_FILE", str(path))
 
-    def fake(*_a, **_kw):
-        if raises:
-            raise RuntimeError("portal unreachable")
-        return w.active_events(events if events is not None else raw_events())
+    class Mutes:
+        file = path
 
-    w.portal_active_events = fake
-    buf = io.StringIO()
-    try:
-        with contextlib.redirect_stdout(buf):
-            rc = w.main()
-    finally:
-        w.portal_active_events = original
-    return buf.getvalue(), rc
+        @staticmethod
+        def write(keys, muted_at="2026-11-10T12:00:00+00:00"):
+            path.write_text(json.dumps({"muted": [{"key": k, "muted_at": muted_at}
+                                                  for k in keys]}), encoding="utf-8")
+            return path
 
+        @staticmethod
+        def read():
+            return [m["key"] for m in json.loads(path.read_text(encoding="utf-8"))["muted"]]
 
-def main():
-    tmpdir = tempfile.mkdtemp(prefix="watch-smoke-")
-    mute_path = os.path.join(tmpdir, ".luxpower_alert_mute.json")
-    original_mute = w.MUTE_FILE
-    w.MUTE_FILE = mute_path
-    try:
-        def write_mutes(keys):
-            with open(mute_path, "w") as f:
-                json.dump({"muted": [{"key": k, "muted_at": "2026-11-10T12:00:00+00:00"}
-                                     for k in keys]}, f)
-
-        def read_mutes():
-            with open(mute_path) as f:
-                return [m["key"] for m in json.load(f)["muted"]]
-
-        # --- what counts as active ---------------------------------------------
-        active = w.active_events(raw_events())
-        keys = [e["key"] for e in active]
-        check("an OPEN event is active", "W000|Communication failure with battery" in keys, str(keys))
-        check("a CLOSE event is not active", "W004|Mains failure" not in keys, str(keys))
-        check("an empty renormalTime is active even without status",
-              "W005|Grid lost" in keys, str(keys))
-        check("the event key is code|text", keys == ["W000|Communication failure with battery",
-                                                    "W005|Grid lost"], str(keys))
-
-        # --- the shared read ----------------------------------------------------
-        got = w.portal_active_events(fetch=lambda: raw_events())
-        check("portal_active_events uses the injected fetch", [e["key"] for e in got] == keys,
-              str(got))
-
-        # --- stdout contract ----------------------------------------------------
-        write_mutes([])
-        out, rc = run_main()
-        check("an unmuted active event is reported", "W000" in out and "⚠️" in out, out)
-        check("the run exits 0", rc == 0, f"rc={rc}")
-        check("the alert names the device and the start",
-              "2232005016" in out and "2026-11-01 13:18:23" in out, out)
-
-        write_mutes(["W000|Communication failure with battery"])
-        out, rc = run_main()
-        check("a muted event is dropped from the report", "W000" not in out, out)
-        check("muting one event does not silence another", "W005" in out, out)
-
-        write_mutes(["W000|Communication failure with battery", "W005|Grid lost"])
-        out, rc = run_main()
-        check("two muted events are both silent", out == "", out)
-        check("the mute file is not rewritten while events stay active",
-              read_mutes() == ["W000|Communication failure with battery", "W005|Grid lost"],
-              str(read_mutes()))
-
-        write_mutes(["W004|Mains failure"])
-        out, rc = run_main()
-        check("a mute whose event has cleared is announced once",
-              out.count("event recovered") == 1, out)
-        check("the recovery line carries the mute timestamp", "2026-11-10T12:00:00" in out, out)
-        check("the cleared mute is dropped from the file", read_mutes() == [], str(read_mutes()))
-        out2, _ = run_main()
-        check("the recovery notice does not repeat", "event recovered" not in out2, out2)
-        check("the still-active events are reported in that same run", "W000" in out, out)
-
-        out, rc = run_main(raises=True)
-        check("a failed read prints CHECK_FAILED", out.startswith("CHECK_FAILED"), out)
-        check("a failed read exits 1", rc == 1, f"rc={rc}")
-    finally:
-        w.MUTE_FILE = original_mute
-        import shutil
-        shutil.rmtree(tmpdir, ignore_errors=True)
-
-    print()
-    if FAILED:
-        print(f"=== {FAILED} FAILED, {PASSED} passed ===")
-        return 1
-    print(f"=== ALL {PASSED} WATCH TESTS PASSED ===")
-    return 0
+    Mutes.write([])
+    return Mutes
 
 
-if __name__ == "__main__":
-    sys.exit(main())
+@pytest.fixture
+def run_main(monkeypatch):
+    """Run main() with a stubbed portal read; returns the exit code."""
+    def _run(events=None, raises=False):
+        def fake(*_a, **_kw):
+            if raises:
+                raise RuntimeError("portal unreachable")
+            return w.active_events(events if events is not None else raw_events())
+
+        monkeypatch.setattr(w, "portal_active_events", fake)
+        monkeypatch.setattr(w, "portal_credentials", lambda: ("user", "pass"))
+        return w.main()
+
+    return _run
+
+
+def captured(run_main, capsys, **kwargs):
+    """(stdout, rc) for one stubbed run - replaces redirect_stdout in the original."""
+    rc = run_main(**kwargs)
+    return capsys.readouterr().out, rc
+
+
+# --- what counts as active -------------------------------------------------------
+
+def test_an_open_event_is_active():
+    keys = [e["key"] for e in w.active_events(raw_events())]
+    assert W000_KEY in keys, "an OPEN event is active"
+
+
+def test_a_close_event_is_not_active():
+    keys = [e["key"] for e in w.active_events(raw_events())]
+    assert "W004|Mains failure" not in keys, "a CLOSE event is not active"
+
+
+def test_an_empty_renormal_time_is_active_even_without_status():
+    keys = [e["key"] for e in w.active_events(raw_events())]
+    assert W005_KEY in keys, "an empty renormalTime is active even without status"
+
+
+def test_the_event_key_is_code_text():
+    keys = [e["key"] for e in w.active_events(raw_events())]
+    assert keys == [W000_KEY, W005_KEY], "the event key is code|text"
+
+
+# --- the shared read -------------------------------------------------------------
+
+def test_portal_active_events_uses_the_injected_fetch():
+    got = w.portal_active_events(fetch=lambda: raw_events())
+    assert [e["key"] for e in got] == [W000_KEY, W005_KEY], \
+        "portal_active_events uses the injected fetch"
+
+
+# --- stdout contract -------------------------------------------------------------
+
+def test_an_unmuted_active_event_is_reported(mutes, run_main, capsys):
+    out, rc = captured(run_main, capsys)
+    assert "W000" in out and "⚠️" in out, "an unmuted active event is reported"
+    assert rc == 0, "the run exits 0"
+    assert "2232005016" in out and "2026-11-01 13:18:23" in out, \
+        "the alert names the device and the start"
+
+
+def test_a_muted_event_is_dropped_from_the_report(mutes, run_main, capsys):
+    mutes.write([W000_KEY])
+    out, _ = captured(run_main, capsys)
+    assert "W000" not in out, "a muted event is dropped from the report"
+    assert "W005" in out, "muting one event does not silence another"
+
+
+def test_two_muted_events_are_both_silent(mutes, run_main, capsys):
+    mutes.write([W000_KEY, W005_KEY])
+    out, _ = captured(run_main, capsys)
+    assert out == "", "two muted events are both silent"
+    assert mutes.read() == [W000_KEY, W005_KEY], \
+        "the mute file is not rewritten while events stay active"
+
+
+def test_a_mute_whose_event_cleared_is_announced_once(mutes, run_main, capsys):
+    mutes.write(["W004|Mains failure"])
+    out, _ = captured(run_main, capsys)
+    assert out.count("event recovered") == 1, \
+        "a mute whose event has cleared is announced once"
+    assert "2026-11-10T12:00:00" in out, "the recovery line carries the mute timestamp"
+    assert mutes.read() == [], "the cleared mute is dropped from the file"
+    assert "W000" in out, "the still-active events are reported in that same run"
+
+
+def test_the_recovery_notice_does_not_repeat(mutes, run_main, capsys):
+    # One run announces the cleared mute and drops it; the next run over the same
+    # tree must say nothing about it. The still-active events are covered above.
+    mutes.write(["W004|Mains failure"])
+    captured(run_main, capsys)
+    out, _ = captured(run_main, capsys)
+    assert "event recovered" not in out, "the recovery notice does not repeat"
+
+
+def test_a_failed_read_prints_check_failed(run_main, capsys):
+    out, rc = captured(run_main, capsys, raises=True)
+    assert out.startswith("CHECK_FAILED"), "a failed read prints CHECK_FAILED"
+    assert rc == 1, "a failed read exits 1"

@@ -206,7 +206,7 @@
   "tests/test_luxpower_watch.py": {
     "role": "test",
     "owner": "optimizer",
-    "reason": "P-59 portal read, active definition and mute contract"
+    "reason": "TASK-40: P-59 portal read, active definition and mute contract (stdout contract now with a tmp mute file and a stubbed login)"
   },
   "tests/test_planner_golden.py": {
     "role": "test",
@@ -226,7 +226,7 @@
   "tests/test_trial_heartbeat.py": {
     "role": "test",
     "owner": "optimizer",
-    "reason": "heartbeat"
+    "reason": "TASK-40: heartbeat core - default data dir, alert lifecycle and once-only delivery, main() state persistence, --no-state read-only diagnostics"
   },
   "container_log_watchdog.py": {
     "role": "shim_external",
@@ -338,5 +338,20 @@
     "role": "test",
     "owner": "optimizer",
     "reason": "TASK-38: runs each unconverted suite as a subprocess so one pytest command covers everything; asserts exit 0, no failed check and non-empty output"
+  },
+  "tests/heartbeat_harness.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "TASK-40 scenario harness for the trial-heartbeat suites: one tmp tree per case (history/jobs writers, state helpers, offline main()), replacing the legacy suite's shared linear tree"
+  },
+  "tests/test_trial_heartbeat_passes.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "TASK-40: the operating-day pass_missing state machine (8a-8o) - 00:05 must not announce a recovery, the 02:00 rollover must not clear a miss, an aged-out row is reported unresolved, never recovered"
+  },
+  "tests/test_trial_heartbeat_fault.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "TASK-40: P-59 derived known-fault window - suppression of expected conditions, surprises still alert, cleared notice once, and the 3h unreadable-portal tolerance"
   }
 }

@@ -26,7 +26,6 @@ LEGACY_SUITES = [
     "tests/test_board_render.py",
     "tests/test_db_mirror.py",
     "tests/test_db_read_switch.py",
-    "tests/test_faulted_quarantine.py",
     "tests/test_forecast_daily_review.py",
     "tests/test_forecast_group_filter.py",
     "tests/test_forecast_live_shadow.py",
@@ -36,7 +35,6 @@ LEGACY_SUITES = [
     "tests/test_luxpower_optimizer.py",
     "tests/test_luxpower_optimizer_forecast.py",
     "tests/test_luxpower_optimizer_trial_log.py",
-    "tests/test_luxpower_watch.py",
     "tests/test_migrate_csv_to_sqlite.py",
     "tests/test_p64_catchup.py",
     "tests/test_phase2_forecast_store.py",
@@ -44,7 +42,6 @@ LEGACY_SUITES = [
     "tests/test_repo_boundary.py",
     "tests/test_shadow_forecast.py",
     "tests/test_stage1_gate_parser.py",
-    "tests/test_trial_heartbeat.py",
 ]
 
 collect_ignore = [os.path.basename(p) for p in LEGACY_SUITES]
@@ -55,6 +52,13 @@ CONVERTED = {
     "tests/test_ha_sync_guard.py",
     "tests/test_portal_credentials.py",
     "tests/test_ha_primitives.py",
+    # TASK-40: watchdog + heartbeat. The heartbeat legacy file is now three files by
+    # concern (core, pass lifecycle, known-fault window).
+    "tests/test_luxpower_watch.py",
+    "tests/test_faulted_quarantine.py",
+    "tests/test_trial_heartbeat.py",
+    "tests/test_trial_heartbeat_passes.py",
+    "tests/test_trial_heartbeat_fault.py",
 }
 assert not (CONVERTED & set(LEGACY_SUITES)), "a converted suite is still in LEGACY_SUITES"
 
@@ -93,3 +97,15 @@ def repo_root():
 @pytest.fixture(scope="session")
 def scripts_dir():
     return ROOT
+
+
+@pytest.fixture
+def heartbeat(tmp_path, monkeypatch):
+    """One tmp tree for a trial-heartbeat case (TASK-40).
+
+    The converted suites (test_trial_heartbeat, _passes, _fault) share this fixture
+    instead of the legacy suite's single linear tree, so a case never depends on the
+    state file the previous case wrote. See tests/heartbeat_harness.py.
+    """
+    from heartbeat_harness import HeartbeatHarness
+    return HeartbeatHarness(tmp_path, monkeypatch)

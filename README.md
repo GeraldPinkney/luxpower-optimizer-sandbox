@@ -120,10 +120,17 @@ state files relative to the repo root, so running them in `/opt/data/scripts` re
 live `.luxpower_*.json`. The shim skips in the deployment tree for that reason. The
 deployment tree's own gate is the P-64 close-out check and cron itself.
 
-Converted so far (TASK-39): `test_ha_sync_guard`, `test_portal_credentials`,
-`test_ha_primitives` - these run as ordinary pytest cases. The rest still run
-standalone (`/opt/hermes/.venv/bin/python3 tests/test_x.py`) until they convert
-(TASK-40..TASK-44); `tests/test_legacy_shim.py` drives them as subprocesses, and
+Converted so far: `test_ha_sync_guard`, `test_portal_credentials`,
+`test_ha_primitives` (TASK-39) and the watchdog + heartbeat family (TASK-40) -
+`test_luxpower_watch`, `test_faulted_quarantine`, and `test_trial_heartbeat` split
+three ways by concern: core alert lifecycle and `main()` persistence,
+`test_trial_heartbeat_passes` for the operating-day `pass_missing` state machine, and
+`test_trial_heartbeat_fault` for the derived known-fault window. These run as
+ordinary pytest cases; the shared scenario harness is `tests/heartbeat_harness.py`,
+because each case owns its tmp tree instead of inheriting the state the previous
+case wrote. The rest still run standalone (`/opt/hermes/.venv/bin/python3
+tests/test_x.py`) until they convert (TASK-41..TASK-44);
+`tests/test_legacy_shim.py` drives them as subprocesses, and
 `tests/conftest.py`'s `LEGACY_SUITES` is the single list that also keeps pytest from
 importing them. An autouse fixture redirects every state path a test could touch into
 `tmp_path`, so no run can write deployment state.

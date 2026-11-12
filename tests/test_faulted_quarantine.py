@@ -1,139 +1,153 @@
-#!/usr/bin/env python3
 """Tests for P-39: faulted-day quarantine.
 
-Run: python3 tests/test_faulted_quarantine.py
-"""
+A day whose SoC never moved is not evidence of forecast skill: soc_liveness()
+classifies it, data_quality_for() maps that to a countable/FAULTED day, and
+stage1_gate() refuses to count a quarantined day. The schema repair tool is pinned
+here too, because it is what puts the two new columns into a legacy CSV.
 
+Converted from the script-style runner (TASK-40). The check labels are kept
+verbatim as assertion messages so a failure still reads the same.
+"""
 import csv
 import datetime
 import importlib.util
 import os
-import shutil
-import sys
-import tempfile
 
-SCRIPTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, SCRIPTS)
-import luxpower_optimizer_trial_log as tl  # noqa: E402
+import pytest
 
-PASSED, FAILED = 0, 0
+import luxpower_optimizer_trial_log as tl
+
 CUR = str(tl.lpc.FORECAST_PARSER_VERSION)  # P-57: gate counts the current stamp
+DAY = datetime.date(2026, 10, 18)
+START = datetime.datetime.combine(
+    DAY, datetime.time(2, 0),
+    tzinfo=datetime.datetime.now().astimezone().tzinfo)
 
 
-def check(label, cond, extra=""):
-    global PASSED, FAILED
-    if cond:
-        PASSED += 1
-        print(f"-> PASS: {label}")
-    else:
-        FAILED += 1
-        print(f"-> FAIL: {label} {extra}")
+def series(values, step_h=6):
+    return [(START + datetime.timedelta(hours=step_h * i), v) for i, v in enumerate(values)]
 
 
-def main():
-    tmpdir = tempfile.mkdtemp(prefix="p39-smoke-")
-    try:
-        day = datetime.date(2026, 10, 18)
-        tz = datetime.datetime.now().astimezone().tzinfo
-        start = datetime.datetime.combine(day, datetime.time(2, 0), tzinfo=tz)
-
-        def series(values, step_h=6):
-            return [(start + datetime.timedelta(hours=step_h * i), v)
-                    for i, v in enumerate(values)]
-
-        # --- liveness classification -----------------------------------------
-        status, detail = tl.soc_liveness(series([71.0, 71.0, 71.0, 71.0, 71.0]), start, start)
-        check("one value held 24h is FROZEN", status == "FROZEN", status)
-        check("the frozen detail says how long it held", "24.0h" in detail, detail)
-
-        status, _ = tl.soc_liveness(series([71.0, 70.0, 68.0]), start, start)
-        check("a moving series is MEASURED", status == "MEASURED", status)
-
-        status, _ = tl.soc_liveness([], start, start)
-        check("no samples is MISSING", status == "MISSING", status)
-
-        # a short flat stretch with a real change later is still a measurement
-        status, _ = tl.soc_liveness(series([50.0, 50.0, 50.0, 51.0]), start, start)
-        check("a flat stretch followed by a change is MEASURED", status == "MEASURED", status)
-
-        check("only MEASURED maps to a countable day quality",
-              tl.data_quality_for("MEASURED") == "MEASURED"
-              and tl.data_quality_for("FROZEN") == "FAULTED"
-              and tl.data_quality_for("MISSING") == "FAULTED")
-
-        # --- the gate refuses quarantined days -------------------------------
-        rows = [
-            {"operating_day": "2026-10-16", "soc_err_pts": "2.0",
-             "forecast_parser_version": CUR, "data_quality": "FAULTED",
-             "soc_liveness": "FROZEN: single value 71.0% held for 24.0h (5 sample(s))"},
-            {"operating_day": "2026-10-15", "soc_err_pts": "3.0",
-             "forecast_parser_version": CUR, "data_quality": "MEASURED"},
-        ]
-        ok, considered, detail = tl.stage1_gate(rows=rows)
-        check("a FAULTED day does not count, even with a passing error",
-              considered == 1 and ok == 1, f"ok={ok} considered={considered}")
-        check("the quarantined day is not the one counted",
-              any("2026-10-15" in d for d in detail), str(detail))
-
-        only_faulted = [rows[0]]
-        ok2, cons2, det2 = tl.stage1_gate(rows=only_faulted)
-        check("a trial of only faulted days counts nothing", (ok2, cons2) == (0, 0))
-        check("and says they are quarantined",
-              any("quarantined as FAULTED" in d for d in det2), str(det2))
-
-        # legacy rows (no data_quality column at all) keep counting
-        legacy = [{"operating_day": "2026-10-17", "soc_err_pts": "4.0",
-                   "forecast_parser_version": CUR}]
-        ok3, cons3, _ = tl.stage1_gate(rows=legacy)
-        check("a legacy row without the column still counts", (ok3, cons3) == (1, 1))
-
-        # --- schema: the new columns are in FIELDS ---------------------------
-        check("FIELDS carries data_quality", "data_quality" in tl.FIELDS)
-        check("FIELDS carries soc_liveness", "soc_liveness" in tl.FIELDS)
-        check("FIELDS is 26 wide", len(tl.FIELDS) == 26, len(tl.FIELDS))
-
-        # --- migration tool ---------------------------------------------------
-        tool_path = os.path.join(SCRIPTS, "tools", "repair_trial_csv_schema.py")
-        spec = importlib.util.spec_from_file_location("repair_trial", tool_path)
-        tool = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(tool)
-
-        fixture = os.path.join(tmpdir, "trial.csv")
-        old = tool.SCHEMAS[24]
-        with open(fixture, "w", newline="") as f:
-            w = csv.writer(f)
-            w.writerow(old)
-            row = {c: "" for c in old}
-            row.update({"operating_day": "2026-10-17", "soc_err_pts": "4.0",
-                        "forecast_parser_version": "2", "notes": "legacy"})
-            w.writerow([row[c] for c in old])
-        rows_out, rep, unres = tool.plan(fixture)
-        check("the migration reads 24-wide rows", not unres and len(rows_out) == 1, str(unres))
-        check("migrated rows are 26 wide", all(len(r) == 26 for r in rows_out))
-        check("the legacy notes value survives",
-              rows_out[0][tool.CURRENT.index("notes")] == "legacy")
-        check("new columns are left empty, not invented",
-              rows_out[0][tool.CURRENT.index("data_quality")] == "")
-        rc = tool.main(["--file", fixture, "--apply"])
-        check("apply exits 0", rc == 0, f"rc={rc}")
-        with open(fixture, newline="") as f:
-            reader = csv.DictReader(f)
-            stored = list(reader)
-        check("after migration the header is current", reader.fieldnames == tool.CURRENT)
-        check("the migrated row is readable by column name",
-              stored[0]["soc_err_pts"] == "4.0" and stored[0]["data_quality"] == "")
-        check("a backup was written",
-              any(f.startswith("trial.csv.bak.trial-schema.") for f in os.listdir(tmpdir)))
-    finally:
-        shutil.rmtree(tmpdir, ignore_errors=True)
-
-    print()
-    if FAILED:
-        print(f"=== {FAILED} FAILED, {PASSED} passed ===")
-        return 1
-    print(f"=== ALL {PASSED} QUARANTINE TESTS PASSED ===")
-    return 0
+def gate_rows():
+    return [
+        {"operating_day": "2026-10-16", "soc_err_pts": "2.0",
+         "forecast_parser_version": CUR, "data_quality": "FAULTED",
+         "soc_liveness": "FROZEN: single value 71.0% held for 24.0h (5 sample(s))"},
+        {"operating_day": "2026-10-15", "soc_err_pts": "3.0",
+         "forecast_parser_version": CUR, "data_quality": "MEASURED"},
+    ]
 
 
-if __name__ == "__main__":
-    sys.exit(main())
+# --- liveness classification -----------------------------------------------------
+
+def test_one_value_held_24h_is_frozen():
+    status, detail = tl.soc_liveness(series([71.0] * 5), START, START)
+    assert status == "FROZEN", "one value held 24h is FROZEN"
+    assert "24.0h" in detail, "the frozen detail says how long it held"
+
+
+def test_a_moving_series_is_measured():
+    status, _ = tl.soc_liveness(series([71.0, 70.0, 68.0]), START, START)
+    assert status == "MEASURED", "a moving series is MEASURED"
+
+
+def test_no_samples_is_missing():
+    status, _ = tl.soc_liveness([], START, START)
+    assert status == "MISSING", "no samples is MISSING"
+
+
+def test_a_flat_stretch_followed_by_a_change_is_measured():
+    # a short flat stretch with a real change later is still a measurement
+    status, _ = tl.soc_liveness(series([50.0, 50.0, 50.0, 51.0]), START, START)
+    assert status == "MEASURED", "a flat stretch followed by a change is MEASURED"
+
+
+def test_only_measured_maps_to_a_countable_day_quality():
+    assert (tl.data_quality_for("MEASURED") == "MEASURED"
+            and tl.data_quality_for("FROZEN") == "FAULTED"
+            and tl.data_quality_for("MISSING") == "FAULTED"), \
+        "only MEASURED maps to a countable day quality"
+
+
+# --- the gate refuses quarantined days -------------------------------------------
+
+def test_a_faulted_day_does_not_count_even_with_a_passing_error():
+    ok, considered, detail = tl.stage1_gate(rows=gate_rows())
+    assert considered == 1 and ok == 1, \
+        "a FAULTED day does not count, even with a passing error"
+    assert any("2026-10-15" in d for d in detail), \
+        "the quarantined day is not the one counted"
+
+
+def test_a_trial_of_only_faulted_days_counts_nothing():
+    ok, considered, detail = tl.stage1_gate(rows=[gate_rows()[0]])
+    assert (ok, considered) == (0, 0), "a trial of only faulted days counts nothing"
+    assert any("quarantined as FAULTED" in d for d in detail), \
+        "and says they are quarantined"
+
+
+def test_a_legacy_row_without_the_column_still_counts():
+    # legacy rows (no data_quality column at all) keep counting
+    legacy = [{"operating_day": "2026-10-17", "soc_err_pts": "4.0",
+               "forecast_parser_version": CUR}]
+    ok, considered, _ = tl.stage1_gate(rows=legacy)
+    assert (ok, considered) == (1, 1), "a legacy row without the column still counts"
+
+
+# --- schema: the new columns are in FIELDS ---------------------------------------
+
+def test_fields_carries_the_new_columns():
+    assert "data_quality" in tl.FIELDS, "FIELDS carries data_quality"
+    assert "soc_liveness" in tl.FIELDS, "FIELDS carries soc_liveness"
+    assert len(tl.FIELDS) == 26, "FIELDS is 26 wide"
+
+
+# --- migration tool ---------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def repair_tool():
+    tool_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                             "tools", "repair_trial_csv_schema.py")
+    spec = importlib.util.spec_from_file_location("repair_trial", tool_path)
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    return tool
+
+
+@pytest.fixture
+def legacy_csv(tmp_path, repair_tool):
+    """A 24-wide trial CSV, the width the frozen file has today."""
+    path = tmp_path / "trial.csv"
+    old = repair_tool.SCHEMAS[24]
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow(old)
+        row = {c: "" for c in old}
+        row.update({"operating_day": "2026-10-17", "soc_err_pts": "4.0",
+                    "forecast_parser_version": "2", "notes": "legacy"})
+        writer.writerow([row[c] for c in old])
+    return path
+
+
+def test_the_migration_plans_a_24_wide_file(legacy_csv, repair_tool):
+    rows_out, _, unres = repair_tool.plan(str(legacy_csv))
+    assert not unres and len(rows_out) == 1, "the migration reads 24-wide rows"
+    assert all(len(r) == 26 for r in rows_out), "migrated rows are 26 wide"
+    assert rows_out[0][repair_tool.CURRENT.index("notes")] == "legacy", \
+        "the legacy notes value survives"
+    assert rows_out[0][repair_tool.CURRENT.index("data_quality")] == "", \
+        "new columns are left empty, not invented"
+
+
+def test_applying_the_migration_rewrites_the_header(legacy_csv, repair_tool):
+    rc = repair_tool.main(["--file", str(legacy_csv), "--apply"])
+    assert rc == 0, "apply exits 0"
+    with open(legacy_csv, newline="", encoding="utf-8") as f:
+        reader = csv.DictReader(f)
+        stored = list(reader)
+    assert reader.fieldnames == repair_tool.CURRENT, \
+        "after migration the header is current"
+    assert stored[0]["soc_err_pts"] == "4.0" and stored[0]["data_quality"] == "", \
+        "the migrated row is readable by column name"
+    assert any(f.startswith("trial.csv.bak.trial-schema.")
+               for f in os.listdir(legacy_csv.parent)), "a backup was written"
