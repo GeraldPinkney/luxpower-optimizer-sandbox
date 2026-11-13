@@ -33,7 +33,8 @@ from zoneinfo import ZoneInfo
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCHEMA_PATH = os.path.join(HERE, "docs", "db", "schema_v2.sql")
 PHASE2_SCHEMA_PATH = os.path.join(HERE, "docs", "db", "schema_phase2.sql")
-SCHEMA_VERSION = 3
+SCHEMA_V4_PATH = os.path.join(HERE, "docs", "db", "schema_v4.sql")
+SCHEMA_VERSION = 4
 DEFAULT_DB = os.path.join(HERE, "logs", "luxpower.db")
 TZ = ZoneInfo("Europe/London")
 DAY_START_HOUR = 2
@@ -69,15 +70,46 @@ def schema_version(con: sqlite3.Connection) -> int:
     return int(con.execute("pragma user_version").fetchone()[0])
 
 
-def ensure_schema(con: sqlite3.Connection) -> None:
-    """Apply the schema files, base first. Used by the ETL, never by the live mirror.
+def migrate_v4(con: sqlite3.Connection) -> int:
+    """Bring the store to v4: the twin's 15:30 prediction gets its own column.
 
-    Both scripts are idempotent (IF NOT EXISTS), so re-running also upgrades a v2
-    database to v3 without touching a row.
+    Idempotent on purpose. `ensure_schema` re-runs the base files every time, and
+    schema_phase2.sql stamps `user_version = 3`, so a v4 store is walked back to
+    "3" on each pass and the migration has to restore it. The column is added only
+    when it is absent, because SQLite has no ADD COLUMN IF NOT EXISTS and a second
+    ALTER is a fatal error.
+    """
+    have = {row[1] for row in con.execute("pragma table_info(optimizer_history)")}
+    changed = 0
+    if "expected_soc_1530" not in have:
+        con.execute("alter table optimizer_history add column expected_soc_1530 REAL")
+        changed = 1
+    if os.path.exists(SCHEMA_V4_PATH):
+        con.executescript(Path(SCHEMA_V4_PATH).read_text(encoding="utf-8"))
+    if schema_version(con) < 4:
+        con.execute(f"pragma user_version = {SCHEMA_VERSION}")
+        try:
+            con.execute(
+                "insert or ignore into schema_migration (version, applied_at, description)"
+                " values (4, ?, 'optimizer_history.expected_soc_1530: the twin 15:30 prediction')",
+                (dt.datetime.now(dt.timezone.utc).isoformat(),))
+        except sqlite3.Error:
+            pass                      # pre-v2 store with no migration table: version is enough
+        changed = 1
+    con.commit()
+    return changed
+
+
+def ensure_schema(con: sqlite3.Connection) -> None:
+    """Apply the schema files, base first, then the v4 migration.
+
+    Both base scripts are idempotent (IF NOT EXISTS), so re-running also upgrades a
+    v2 database to the current version without touching a row.
     """
     con.executescript(Path(SCHEMA_PATH).read_text(encoding="utf-8"))
     if os.path.exists(PHASE2_SCHEMA_PATH):
         con.executescript(Path(PHASE2_SCHEMA_PATH).read_text(encoding="utf-8"))
+    migrate_v4(con)
 
 
 def parse_ts(raw):
@@ -160,7 +192,8 @@ def upsert_history(con, record, epoch=None):
             "ac_charge_action", "exportable_surplus_kwh", "export_target_watts",
             "arbitrage_viable", "estimated_savings_gbp", "status", "soc_drift_percent",
             "calibration_event", "forecast_parser_version", "anchor_soc", "anchor_source",
-            "solar_calibration_factor", "calibration_days", "feasible", "code_version"]
+            "solar_calibration_factor", "calibration_days", "feasible", "code_version",
+            "expected_soc_1530"]
     _upsert(con, "optimizer_history", cols, ("timestamp", "execution_pass"), (
         ts, _text(record.get("execution_pass")) or "UNKNOWN", day,
         _text(record.get("inverter_sn")) or "2232005016",
@@ -174,7 +207,7 @@ def upsert_history(con, record, epoch=None):
         _text(record.get("forecast_parser_version")), coerce_float(record.get("anchor_soc")),
         _text(record.get("anchor_source")), coerce_float(record.get("solar_calibration_factor")),
         coerce_int(record.get("calibration_days")), coerce_flag(record.get("feasible")),
-        _text(record.get("code_version"))))
+        _text(record.get("code_version")), coerce_float(record.get("expected_soc_1530"))))
 
 
 def upsert_virtual_state(con, state, epoch=None):
@@ -951,3 +984,30 @@ def write(kind, payload, raw=None):
     if not ok:
         raise RuntimeError(f"sqlite write failed for {kind!r}")
     return ok
+
+
+if __name__ == "__main__":
+    # Migration entry point. There is no other production path to ensure_schema now
+    # that the one-off ETL tools are retired, so a store that is behind must be
+    # brought forward deliberately, with the caller taking the backup first.
+    import argparse
+
+    parser = argparse.ArgumentParser(description="LuxPower store schema migration")
+    parser.add_argument("action", choices=["migrate", "version"])
+    parser.add_argument("--db", default=None, help="store path (default: LUXPOWER_DB or logs/luxpower.db)")
+    parser.add_argument("--create", action="store_true", help="create the store if it does not exist")
+    args = parser.parse_args()
+
+    target = db_path(args.db)
+    if not os.path.exists(target) and not args.create:
+        print(f"refusing: no store at {target} (pass --create to make one)", file=sys.stderr)
+        raise SystemExit(2)
+    _con = connect(target)
+    try:
+        before = schema_version(_con)
+        print(f"{target}: schema v{before}")
+        if args.action == "migrate":
+            ensure_schema(_con)
+            print(f"{target}: schema v{schema_version(_con)} (expected v{SCHEMA_VERSION})")
+    finally:
+        _con.close()

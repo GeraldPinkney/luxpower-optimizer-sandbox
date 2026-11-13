@@ -20,6 +20,8 @@ import luxpower_db as ldb
 
 SCHEMA_V2 = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                          "docs", "db", "schema_v2.sql")
+SCHEMA_PHASE2 = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                             "docs", "db", "schema_phase2.sql")
 
 TABLES = sorted(ldb.PHASE2)
 
@@ -32,9 +34,9 @@ def imported(sample_db, store_sample):
     return sample_db, report
 
 
-def test_the_schema_is_v3_with_all_seven_tables(sample_db):
-    assert ldb.schema_version(sample_db) == 3, \
-        f"schema is v3 (got {ldb.schema_version(sample_db)})"
+def test_the_schema_is_current_with_all_seven_tables(sample_db):
+    assert ldb.schema_version(sample_db) == ldb.SCHEMA_VERSION, \
+        f"schema is v{ldb.SCHEMA_VERSION} (got {ldb.schema_version(sample_db)})"
     assert all(sample_db.execute("select 1 from sqlite_master where type='table' and name=?",
                                  (t,)).fetchone() for t in ldb.PHASE2), "all seven tables exist"
 
@@ -130,8 +132,9 @@ def test_a_v2_database_is_upgraded_in_place_without_losing_rows(tmp_path):
     con3.close()
     con4 = ldb.connect(path)
     ldb.ensure_schema(con4)
-    assert version_before == 2 and ldb.schema_version(con4) == 3, \
-        f"a v2 database is upgraded to v3 by ensure_schema {(version_before, ldb.schema_version(con4))}"
+    assert version_before == 2 and ldb.schema_version(con4) == ldb.SCHEMA_VERSION, \
+        f"a v2 database is upgraded to the current schema by ensure_schema " \
+        f"{(version_before, ldb.schema_version(con4))}"
     con4.close()
     # `with sqlite3.connect(...)` commits; it does not close. The connection is closed
     # explicitly so the run leaves no unclosed handle behind.
@@ -141,3 +144,59 @@ def test_a_v2_database_is_upgraded_in_place_without_losing_rows(tmp_path):
             "the v2 rows survive the upgrade"
     finally:
         check.close()
+
+
+def test_a_v3_store_gains_the_expected_soc_column_and_keeps_its_rows(tmp_path):
+    """v3 -> v4: the twin's 15:30 prediction gets its own column.
+
+    The history row written before the migration keeps every value it had and gains
+    a NULL expected_soc_1530. NULL means "no expectation recorded" - the trial log
+    refuses to score a day without it - so an old row cannot be read as a 0%
+    prediction. Re-running ensure_schema must be a no-op: the base schema file
+    stamps user_version = 3 on every pass, so the migration has to put it back.
+    """
+    path = str(tmp_path / "v3.db")
+    con = sqlite3.connect(path)
+    with open(SCHEMA_V2, encoding="utf-8") as fh:
+        con.executescript(fh.read())
+    with open(SCHEMA_PHASE2, encoding="utf-8") as fh:
+        con.executescript(fh.read())
+    assert ldb.schema_version(con) == 3, "the fixture is a v3 store"
+    con.execute("insert into bank_epoch(epoch) values ('v1')")
+    con.execute("insert into optimizer_history"
+                " (timestamp, execution_pass, operating_day, bank_epoch, physical_soc, virtual_soc)"
+                " values ('2026-10-16T01:00:00+00:00', 'PASS_1_MORNING', '2026-10-16', 'v1', 42.0, 51.0)")
+    con.commit()
+
+    ldb.ensure_schema(con)
+    assert ldb.schema_version(con) == 4, \
+        f"ensure_schema brings a v3 store to v4 (got v{ldb.schema_version(con)})"
+
+    cols = [row[1] for row in con.execute("pragma table_info(optimizer_history)")]
+    assert "expected_soc_1530" in cols, f"the column exists after the migration ({cols})"
+
+    row = dict(con.execute("select * from optimizer_history").fetchone().__class__ and
+               zip([d[0] for d in con.execute("select * from optimizer_history").description],
+                   con.execute("select * from optimizer_history").fetchone()))
+    assert (row["physical_soc"], row["virtual_soc"]) == (42.0, 51.0), \
+        f"the pre-migration row survives untouched ({row})"
+    assert row["expected_soc_1530"] is None, \
+        f"a historical row has no twin prediction, not a zero one ({row['expected_soc_1530']})"
+
+    view_cols = [d[0] for d in con.execute("select * from v_optimizer_history_csv").description]
+    assert view_cols[-1] == "expected_soc_1530", f"the CSV view exposes the column ({view_cols})"
+
+    ldb.upsert_history(con, {"timestamp": "2026-10-17T01:00:00+00:00",
+                             "execution_pass": "PASS_1_MORNING",
+                             "physical_soc": 30.0, "virtual_soc": 41.0,
+                             "expected_soc_1530": 58.4})
+    con.commit()
+    got = con.execute("select expected_soc_1530 from optimizer_history"
+                      " where timestamp = '2026-10-17T01:00:00+00:00'").fetchone()[0]
+    assert got == 58.4, f"the twin prediction round-trips through upsert_history ({got!r})"
+
+    ldb.ensure_schema(con)
+    assert ldb.schema_version(con) == 4, "a second ensure_schema leaves the store at v4"
+    assert con.execute("select count(*) from optimizer_history").fetchone()[0] == 2, \
+        "re-running the migration neither duplicates nor drops rows"
+    con.close()
