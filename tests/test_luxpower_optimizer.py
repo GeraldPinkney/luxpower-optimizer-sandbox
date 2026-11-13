@@ -309,3 +309,42 @@ def test_the_commanded_floor_is_stricter_than_the_inverter_cut_off():
     assert lpo.FORCED_DISCHARGE_MIN_SOC_PERCENT > float(eod), \
         f"commanded floor {lpo.FORCED_DISCHARGE_MIN_SOC_PERCENT} must exceed " \
         f"the inverter cut-off {eod}"
+
+
+# --- 13. TASK-63 item 2: charge target efficiency and full-capacity step ----------
+
+def test_target_cutoff_soc_accounts_for_charge_efficiency(monkeypatch):
+    load = {h: 0.23 for h in range(24)}
+    min_buffer_kwh = (lpo.MIN_BUFFER_PERCENT / 100.0) * lpo.BATTERY_CAPACITY_KWH
+    req = lpo.required_grid_charge_for(20.0, {}, load, 1.0, min_buffer_kwh)
+    assert req is not None and req > 0
+
+    monkeypatch.setattr(lpo, "fetch_physical_soc", lambda env: 20.0)
+    monkeypatch.setattr(lpo, "fetch_forecast_entries", lambda env: [("e1", {})])
+    monkeypatch.setattr(lpo, "get_historical_load_profile", lambda env, days=7: dict(load))
+    monkeypatch.setattr(lpo, "solar_calibration_factor", lambda *a, **k: (1.0, 0, "insufficient_days"))
+
+    rec = lpo.run_optimization(mode="PASS_1_MORNING", dry_run=True)
+    expected_cutoff = round(20.0 + req * lpo.ETA_CHARGE / lpo.BATTERY_CAPACITY_KWH * 100.0, 1)
+    assert rec["feasible"] is True
+    assert rec["target_cutoff_soc"] == expected_cutoff
+
+
+def test_full_capacity_charge_step_is_reachable(monkeypatch):
+    # start_soc=6.0% (0.60 kWh), zero solar, load=0.366 kWh/h for 20h -> 7.9565 kWh drawn.
+    # At 9.9 kWh AC: 0.60 + 9.9 * 0.94 = 9.906 kWh -> 1.9495 kWh EOD (< 2.0 kWh floor).
+    # At 10.0 kWh AC: min(10.0, 0.60 + 10.0 * 0.94) = 10.0 kWh -> 2.0435 kWh EOD (>= 2.0).
+    load = {h: 0.366 for h in range(24)}
+    min_buffer_kwh = (lpo.MIN_BUFFER_PERCENT / 100.0) * lpo.BATTERY_CAPACITY_KWH
+    req = lpo.required_grid_charge_for(6.0, {}, load, 1.0, min_buffer_kwh)
+    assert req == pytest.approx(10.0)
+
+    monkeypatch.setattr(lpo, "fetch_physical_soc", lambda env: 6.0)
+    monkeypatch.setattr(lpo, "fetch_forecast_entries", lambda env: [("e1", {})])
+    monkeypatch.setattr(lpo, "get_historical_load_profile", lambda env, days=7: dict(load))
+    monkeypatch.setattr(lpo, "solar_calibration_factor", lambda *a, **k: (1.0, 0, "insufficient_days"))
+
+    rec = lpo.run_optimization(mode="PASS_1_MORNING", dry_run=True)
+    assert rec["feasible"] is True
+    assert rec["status"] == "DRY_RUN_SUCCESS"
+    assert rec["target_cutoff_soc"] == 100.0

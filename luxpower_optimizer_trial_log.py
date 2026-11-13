@@ -260,7 +260,7 @@ def evaluate(env, day, force=False):
     quality = data_quality_for(liveness_status)
 
     expected_solar = fnum(p1, "solar_forecast_today_kwh")
-    expected_soc_1530 = fnum(p1, "virtual_soc")
+    expected_soc_1530 = fnum(p1, "expected_soc_1530")
     # A missing Pass 2 row means "no export was planned", not "zero export was
     # planned": defaulting to 0.0 scored every kWh actually exported as error
     # against a baseline that never existed, and made an aborted pass look like

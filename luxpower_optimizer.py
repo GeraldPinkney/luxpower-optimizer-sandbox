@@ -526,7 +526,7 @@ def required_grid_charge_for(start_soc, solar_forecast, load_profile, solar_fact
     faster but less obviously correct.
     """
     for target_charge in [x * CHARGE_SEARCH_STEP_KWH
-                          for x in range(0, int(BATTERY_CAPACITY_KWH / CHARGE_SEARCH_STEP_KWH))]:
+                          for x in range(0, int(BATTERY_CAPACITY_KWH / CHARGE_SEARCH_STEP_KWH) + 1)]:
         e_bat = (start_soc / 100.0) * BATTERY_CAPACITY_KWH + (target_charge * ETA_CHARGE)
         e_bat = min(BATTERY_CAPACITY_KWH, e_bat)
 
@@ -613,7 +613,7 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True):
 
         if feasible:
             target_cutoff_soc = min(100.0, round(
-                start_soc + (required_grid_charge / BATTERY_CAPACITY_KWH) * 100.0, 1))
+                start_soc + (required_grid_charge * ETA_CHARGE / BATTERY_CAPACITY_KWH) * 100.0, 1))
             ac_action = "ENABLED" if target_cutoff_soc > start_soc else "DISABLED"
             pass_status = "DRY_RUN_SUCCESS" if dry_run else "EXECUTED_SUCCESS"
         else:
@@ -663,6 +663,7 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True):
             "anchor_soc": start_soc, "anchor_source": ANCHOR_SOURCE_PHYSICAL,
             "solar_calibration_factor": solar_factor, "calibration_days": calibration_days,
             "feasible": feasible,
+            "expected_soc_1530": virtual_soc_1530,
         }
         plan = {
             "operating_day": datetime.datetime.now().astimezone().date().isoformat(),

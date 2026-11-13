@@ -259,3 +259,110 @@ def test_a_re_measured_day_replaces_the_stored_row(trial_csv, capsys):
         "a re-measured day resolves to the newest measurement"
     assert "2 rows for operating day 2026-10-16" not in captured.err, \
         "the store cannot hold two rows for one day, so no duplicate is announced"
+
+
+# --- TASK-63 item 1: expected_soc_1530 column ------------------------------------
+
+def _seed_soc_series(day, values_by_hm):
+    local = datetime.datetime.now().astimezone().tzinfo
+    return [
+        (datetime.datetime.combine(day, datetime.time(hh, mm), tzinfo=local), val)
+        for hh, mm, val in values_by_hm
+    ]
+
+
+def test_evaluate_reads_expected_soc_1530_instead_of_virtual_soc(trial_csv, monkeypatch):
+    import luxpower_db as ldb
+
+    day = datetime.date(2026, 10, 20)
+    local = datetime.datetime.now().astimezone().tzinfo
+    ldb.write("history", {
+        "timestamp": datetime.datetime.combine(day, datetime.time(2, 0), tzinfo=local).isoformat(),
+        "execution_pass": "PASS_1_MORNING",
+        "physical_soc": 41.0,
+        "virtual_soc": 41.0,
+        "expected_soc_1530": 58.4,
+        "solar_forecast_today_kwh": 10.0,
+        "target_cutoff_soc": 41.0,
+        "ac_charge_action": "DISABLED",
+        "exportable_surplus_kwh": 0.0,
+        "export_target_watts": 0,
+        "arbitrage_viable": True,
+        "estimated_savings_gbp": 0.5,
+        "status": "EXECUTED_SUCCESS",
+        "forecast_parser_version": str(t.lpc.FORECAST_PARSER_VERSION),
+    })
+
+    soc_samples = _seed_soc_series(day, [(2, 0, 41.0), (15, 30, 60.0), (18, 0, 45.0)])
+    monkeypatch.setattr(
+        t, "fetch_history",
+        lambda env, entity, start, end: soc_samples if entity == t.ENTITY_SOC else [],
+    )
+
+    row = t.evaluate({}, day)
+    assert row["expected_soc_1530"] == 58.4
+    assert row["soc_err_pts"] == 1.6
+
+
+def test_evaluate_with_null_expected_soc_1530_yields_no_error_or_gate(trial_csv, monkeypatch):
+    import luxpower_db as ldb
+
+    day = datetime.date(2026, 10, 21)
+    local = datetime.datetime.now().astimezone().tzinfo
+    ldb.write("history", {
+        "timestamp": datetime.datetime.combine(day, datetime.time(2, 0), tzinfo=local).isoformat(),
+        "execution_pass": "PASS_1_MORNING",
+        "physical_soc": 41.0,
+        "virtual_soc": 41.0,
+        "solar_forecast_today_kwh": 10.0,
+        "target_cutoff_soc": 41.0,
+        "ac_charge_action": "DISABLED",
+        "exportable_surplus_kwh": 0.0,
+        "export_target_watts": 0,
+        "arbitrage_viable": True,
+        "estimated_savings_gbp": 0.5,
+        "status": "EXECUTED_SUCCESS",
+        "forecast_parser_version": str(t.lpc.FORECAST_PARSER_VERSION),
+    })
+
+    # Actual 42.0 is within 5 pts of virtual_soc (41.0), so reading virtual_soc
+    # would falsely pass the Stage 1 gate; NULL expected_soc_1530 must not.
+    soc_samples = _seed_soc_series(day, [(2, 0, 41.0), (15, 30, 42.0), (18, 0, 35.0)])
+    monkeypatch.setattr(
+        t, "fetch_history",
+        lambda env, entity, start, end: soc_samples if entity == t.ENTITY_SOC else [],
+    )
+
+    row = t.evaluate({}, day)
+    assert row["expected_soc_1530"] is None
+    assert row["soc_err_pts"] is None
+    assert row["forecast_ok"] is None
+    ok, considered, _ = t.stage1_gate()
+    assert (ok, considered) == (0, 0)
+
+
+def test_planner_record_carries_expected_soc_1530(tmp_path, monkeypatch):
+    import luxpower_optimizer as lpo
+
+    today = datetime.datetime.now().astimezone().date()
+    monkeypatch.setattr(lpo, "PLAN_FILE", str(tmp_path / "plan.json"))
+    monkeypatch.setattr(lpo, "BACKUP_DIR", str(tmp_path / "backups"))
+    monkeypatch.setattr(lpo, "FORECAST_GROUPS_JSON", str(tmp_path / "no-groups.json"))
+    monkeypatch.setattr(lpo, "create_timestamped_backup", lambda *a, **k: None)
+    monkeypatch.setattr(lpo, "load_ha_env", lambda *a, **k: {"HA_URL": "http://ha.invalid", "HA_TOKEN": "t"})
+    monkeypatch.setattr(lpo, "fetch_physical_soc", lambda env: 42.0)
+    monkeypatch.setattr(lpo, "get_historical_load_profile", lambda env, days=7: {h: 0.4 for h in range(24)})
+    monkeypatch.setattr(
+        lpo, "fetch_forecast_entries",
+        lambda env: [("e1", {"wh_period": {f"{today.isoformat()}T{h:02d}:00:00+00:00": 900.0 for h in range(8, 17)}})],
+    )
+    monkeypatch.setattr(lpo, "update_ha_sensor", lambda *a, **k: True)
+    monkeypatch.setattr(lpo, "publish_mqtt_sensor", lambda *a, **k: True)
+
+    rec = lpo.run_optimization(mode="PASS_1_MORNING", dry_run=True)
+    twin_state = lpo.load_virtual_state()
+    p1, _ = t.read_expectations(today)
+
+    assert rec["expected_soc_1530"] == twin_state["virtual_soc_1530"]
+    assert p1 is not None and t.fnum(p1, "expected_soc_1530") == twin_state["virtual_soc_1530"]
+    assert rec["virtual_soc"] == rec["target_cutoff_soc"]
