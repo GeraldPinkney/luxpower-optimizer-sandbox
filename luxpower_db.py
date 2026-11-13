@@ -535,15 +535,11 @@ def phase2_rows(table, path=None):
 
 def phase2_rows_safe(table, path=None):
     """phase2_rows with a CSV fallback: None means "read the file instead"."""
-    try:
-        if not phase2_available(table, path):
-            warn_once(f"db read: {table} not in the store yet (schema v{SCHEMA_VERSION} "
-                      "pending); using the CSV")
-            return None
-        return phase2_rows(table, path)
-    except Exception as exc:
-        warn_once(f"db read: {table} unreadable ({exc}); using the CSV")
+    if not phase2_available(table, path):
+        warn_once(f"db read: {table} not in the store yet (schema v{SCHEMA_VERSION} "
+                  "pending); using the CSV")
         return None
+    return phase2_rows(table, path)
 
 
 def phase2_available(table, path=None):
@@ -551,10 +547,7 @@ def phase2_available(table, path=None):
     def run(con):
         return con.execute("select 1 from sqlite_master where type='view' and name=?",
                            (f"v_{table}_csv",)).fetchone() is not None
-    try:
-        return bool(_query(run, path))
-    except Exception:
-        return False
+    return bool(_query(run, path))
 
 
 _MIRRORS = {
@@ -899,7 +892,7 @@ def _query(fn, path=None):
 
 
 def history_rows(path=None):
-    """History as the CSV would render it (v_optimizer_history_csv, 20 columns)."""
+    """History as the CSV would render it (v_optimizer_history_csv, 21 columns)."""
     return _query(lambda con: _rows(con, "select * from v_optimizer_history_csv"), path)
 
 

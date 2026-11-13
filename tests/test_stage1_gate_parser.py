@@ -149,12 +149,12 @@ def test_calibration_ignores_faulted_case_insensitive_and_near_zero_actual(trial
     assert (factor, days, source) == (1.2, 1, "trial_log")
 
 
-def test_calibration_returns_no_trial_log_on_unmigrated_store(tmp_path, monkeypatch):
+def test_calibration_returns_store_error_on_unmigrated_store(tmp_path, monkeypatch):
     monkeypatch.setenv("LUXPOWER_DB", str(tmp_path / "unmigrated.db"))
-    assert opt.solar_calibration_factor() == (1.0, 0, "no_trial_log")
+    assert opt.solar_calibration_factor() == (1.0, 0, "store_error")
 
 
-def test_calibration_returns_no_trial_log_on_v3_store_missing_view(tmp_path, monkeypatch):
+def test_calibration_returns_store_error_on_v3_store_missing_view(tmp_path, monkeypatch):
     import sqlite3
     db_path = tmp_path / "missing_view.db"
     con = sqlite3.connect(str(db_path))
@@ -164,4 +164,4 @@ def test_calibration_returns_no_trial_log_on_v3_store_missing_view(tmp_path, mon
     finally:
         con.close()
     monkeypatch.setenv("LUXPOWER_DB", str(db_path))
-    assert opt.solar_calibration_factor() == (1.0, 0, "no_trial_log")
+    assert opt.solar_calibration_factor() == (1.0, 0, "store_error")

@@ -392,12 +392,21 @@ HISTORY_CSV_SCHEMA_VERSIONS = {
         "forecast_parser_version", "anchor_soc", "anchor_source",
         "solar_calibration_factor", "calibration_days", "feasible",
     )),
+    21: ("v4", (
+        "timestamp", "execution_pass", "physical_soc", "virtual_soc",
+        "solar_forecast_today_kwh", "target_cutoff_soc", "ac_charge_action",
+        "exportable_surplus_kwh", "export_target_watts", "arbitrage_viable",
+        "estimated_savings_gbp", "status", "soc_drift_percent", "calibration_event",
+        "forecast_parser_version", "anchor_soc", "anchor_source",
+        "solar_calibration_factor", "calibration_days", "feasible",
+        "expected_soc_1530",
+    )),
 }
 
 # Current optimizer history schema. Single source of truth: the writer, the
 # readers and the repair tool must all agree, and the Stage 1 gate reads
 # forecast_parser_version from this file.
-HISTORY_CSV_FIELDS = HISTORY_CSV_SCHEMA_VERSIONS[20][1]
+HISTORY_CSV_FIELDS = HISTORY_CSV_SCHEMA_VERSIONS[21][1]
 
 
 def schema_for_width(width):

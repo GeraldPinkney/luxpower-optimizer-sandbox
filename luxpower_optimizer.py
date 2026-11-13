@@ -449,8 +449,9 @@ def solar_calibration_factor(min_days=SOLAR_FACTOR_MIN_DAYS, max_days=SOLAR_FACT
     ratios = []
     try:
         rows = lpc.db_trial_rows()
-        if True:
-            for row in rows:
+        if not rows:
+            return 1.0, 0, "no_trial_log"
+        for row in rows:
                 # Strict: only rows explicitly stamped with the current parser
                 # version count. Legacy rows have no column at all (None), and
                 # treating them as usable re-admits the stale-forecast data this
@@ -470,8 +471,11 @@ def solar_calibration_factor(min_days=SOLAR_FACTOR_MIN_DAYS, max_days=SOLAR_FACT
                 if expected <= 0.5 or actual <= 0.05:      # near-zero forecasts/actuals make the ratio meaningless
                     continue
                 ratios.append(actual / expected)
-    except (OSError, RuntimeError, sqlite3.Error):
-        return 1.0, 0, "no_trial_log"
+    except (OSError, RuntimeError, sqlite3.Error) as err:
+        if not getattr(solar_calibration_factor, "_warned", False):
+            print(f"WARNING: store read failed for calibration: {err}", file=sys.stderr)
+            solar_calibration_factor._warned = True
+        return 1.0, 0, "store_error"
 
     ratios = ratios[-max_days:]
     if len(ratios) < min_days:
