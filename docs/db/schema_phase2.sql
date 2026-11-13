@@ -1,7 +1,6 @@
 -- P-64 phase 2: the forecast and shadow artifacts. Additive only.
 -- Generated from the live headers; types are the narrowest that hold every
 -- non-empty value in the file, so nothing is coerced and nothing is lost.
-PRAGMA user_version = 3;
 
 CREATE TABLE IF NOT EXISTS forecast_planes_capture (
     captured_at TEXT,

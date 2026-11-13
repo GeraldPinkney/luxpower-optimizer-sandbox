@@ -25,7 +25,6 @@
 --   concurrent readers, not two writers.
 
 PRAGMA journal_mode = WAL;
-PRAGMA user_version = 2;
 
 CREATE TABLE IF NOT EXISTS schema_migration (
     version     INTEGER PRIMARY KEY,

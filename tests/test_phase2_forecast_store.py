@@ -126,7 +126,7 @@ def test_a_v2_database_is_upgraded_in_place_without_losing_rows(tmp_path):
     con3 = sqlite3.connect(path)
     with open(SCHEMA_V2, encoding="utf-8") as fh:
         con3.executescript(fh.read())
-    con3.execute("insert into bank_epoch(epoch) values ('v1')")
+    con3.execute("pragma user_version = 2"); con3.execute("insert into bank_epoch(epoch) values ('v1')")
     con3.commit()
     version_before = ldb.schema_version(con3)
     con3.close()
@@ -159,8 +159,10 @@ def test_a_v3_store_gains_the_expected_soc_column_and_keeps_its_rows(tmp_path):
     con = sqlite3.connect(path)
     with open(SCHEMA_V2, encoding="utf-8") as fh:
         con.executescript(fh.read())
+        con.execute("pragma user_version = 3")
     with open(SCHEMA_PHASE2, encoding="utf-8") as fh:
         con.executescript(fh.read())
+        con.execute("pragma user_version = 3")
     assert ldb.schema_version(con) == 3, "the fixture is a v3 store"
     con.execute("insert into bank_epoch(epoch) values ('v1')")
     con.execute("insert into optimizer_history"

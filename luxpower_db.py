@@ -35,6 +35,7 @@ SCHEMA_PATH = os.path.join(HERE, "docs", "db", "schema_v2.sql")
 PHASE2_SCHEMA_PATH = os.path.join(HERE, "docs", "db", "schema_phase2.sql")
 SCHEMA_V4_PATH = os.path.join(HERE, "docs", "db", "schema_v4.sql")
 SCHEMA_VERSION = 4
+MIN_SCHEMA_VERSION = 2
 DEFAULT_DB = os.path.join(HERE, "logs", "luxpower.db")
 TZ = ZoneInfo("Europe/London")
 DAY_START_HOUR = 2
@@ -79,13 +80,16 @@ def migrate_v4(con: sqlite3.Connection) -> int:
     when it is absent, because SQLite has no ADD COLUMN IF NOT EXISTS and a second
     ALTER is a fatal error.
     """
+    if schema_version(con) > SCHEMA_VERSION:
+        raise RuntimeError(f"database is schema v{schema_version(con)}, code is at v{SCHEMA_VERSION}")
     have = {row[1] for row in con.execute("pragma table_info(optimizer_history)")}
     changed = 0
     if "expected_soc_1530" not in have:
         con.execute("alter table optimizer_history add column expected_soc_1530 REAL")
         changed = 1
-    if os.path.exists(SCHEMA_V4_PATH):
-        con.executescript(Path(SCHEMA_V4_PATH).read_text(encoding="utf-8"))
+    if not os.path.exists(SCHEMA_V4_PATH):
+        raise RuntimeError(f"missing schema file: {SCHEMA_V4_PATH}")
+    con.executescript(Path(SCHEMA_V4_PATH).read_text(encoding="utf-8"))
     if schema_version(con) < 4:
         con.execute(f"pragma user_version = {SCHEMA_VERSION}")
         try:
@@ -886,9 +890,9 @@ def _rows(con, sql):
 def _query(fn, path=None):
     con = connect(path)
     try:
-        if schema_version(con) != SCHEMA_VERSION:
+        if schema_version(con) < MIN_SCHEMA_VERSION:
             raise RuntimeError(f"database {db_path(path)} is schema v{schema_version(con)}, "
-                               f"expected v{SCHEMA_VERSION}")
+                               f"expected at least v{MIN_SCHEMA_VERSION}; run `python3 luxpower_db.py migrate`")
         return fn(con)
     finally:
         con.close()
