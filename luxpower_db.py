@@ -59,11 +59,20 @@ def warn_once(message: str) -> None:
 
 
 def connect(path: str | None = None) -> sqlite3.Connection:
-    """Per-connection pragmas belong here: only journal_mode is stored in the file."""
+    """Per-connection pragmas belong here: only journal_mode is stored in the file.
+
+    A file that is not a database raises on the first pragma; the handle is closed
+    before re-raising so a caller seeing the error is not also left holding a
+    connection (TASK-56 counts the leak).
+    """
     con = sqlite3.connect(db_path(path), timeout=10)
-    con.execute("pragma busy_timeout = 5000")
-    con.execute("pragma foreign_keys = ON")
-    con.execute("pragma synchronous = NORMAL")
+    try:
+        con.execute("pragma busy_timeout = 5000")
+        con.execute("pragma foreign_keys = ON")
+        con.execute("pragma synchronous = NORMAL")
+    except sqlite3.Error:
+        con.close()
+        raise
     return con
 
 

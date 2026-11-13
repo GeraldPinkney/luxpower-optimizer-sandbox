@@ -452,25 +452,25 @@ def solar_calibration_factor(min_days=SOLAR_FACTOR_MIN_DAYS, max_days=SOLAR_FACT
         if not rows:
             return 1.0, 0, "no_trial_log"
         for row in rows:
-                # Strict: only rows explicitly stamped with the current parser
-                # version count. Legacy rows have no column at all (None), and
-                # treating them as usable re-admits the stale-forecast data this
-                # filter exists to exclude.
-                version = (row.get("forecast_parser_version") or "").strip()
-                if not lpc.is_current_forecast_parser(version):
-                    continue
-                if "NO_PASS1_ROW" in (row.get("notes") or ""):
-                    continue
-                if (row.get("data_quality") or "MEASURED").strip().upper() == "FAULTED":
-                    continue
-                try:
-                    expected = float(row["expected_solar_kwh"])
-                    actual = float(row["actual_solar_kwh"])
-                except (KeyError, TypeError, ValueError):
-                    continue
-                if expected <= 0.5 or actual <= 0.05:      # near-zero forecasts/actuals make the ratio meaningless
-                    continue
-                ratios.append(actual / expected)
+            # Strict: only rows explicitly stamped with the current parser
+            # version count. Legacy rows have no column at all (None), and
+            # treating them as usable re-admits the stale-forecast data this
+            # filter exists to exclude.
+            version = (row.get("forecast_parser_version") or "").strip()
+            if not lpc.is_current_forecast_parser(version):
+                continue
+            if "NO_PASS1_ROW" in (row.get("notes") or ""):
+                continue
+            if (row.get("data_quality") or "MEASURED").strip().upper() == "FAULTED":
+                continue
+            try:
+                expected = float(row["expected_solar_kwh"])
+                actual = float(row["actual_solar_kwh"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if expected <= 0.5 or actual <= 0.05:      # near-zero forecasts/actuals make the ratio meaningless
+                continue
+            ratios.append(actual / expected)
     except (OSError, RuntimeError, sqlite3.Error) as err:
         if not getattr(solar_calibration_factor, "_warned", False):
             print(f"WARNING: store read failed for calibration: {err}", file=sys.stderr)
