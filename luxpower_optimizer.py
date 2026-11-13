@@ -15,6 +15,7 @@ import datetime
 import http.cookiejar
 import json
 import os
+import sqlite3
 import sys
 import urllib.parse
 import urllib.request
@@ -459,15 +460,17 @@ def solar_calibration_factor(min_days=SOLAR_FACTOR_MIN_DAYS, max_days=SOLAR_FACT
                     continue
                 if "NO_PASS1_ROW" in (row.get("notes") or ""):
                     continue
+                if (row.get("data_quality") or "MEASURED").strip().upper() == "FAULTED":
+                    continue
                 try:
                     expected = float(row["expected_solar_kwh"])
                     actual = float(row["actual_solar_kwh"])
                 except (KeyError, TypeError, ValueError):
                     continue
-                if expected <= 0.5:      # near-zero forecasts make the ratio meaningless
+                if expected <= 0.5 or actual <= 0.05:      # near-zero forecasts/actuals make the ratio meaningless
                     continue
                 ratios.append(actual / expected)
-    except OSError:
+    except (OSError, RuntimeError, sqlite3.Error):
         return 1.0, 0, "no_trial_log"
 
     ratios = ratios[-max_days:]

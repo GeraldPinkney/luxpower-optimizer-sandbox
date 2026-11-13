@@ -56,6 +56,29 @@ def test_a_flat_stretch_followed_by_a_change_is_measured():
     assert status == "MEASURED", "a flat stretch followed by a change is MEASURED"
 
 
+def test_one_sample_spanning_day_window_is_frozen():
+    day_end = START + datetime.timedelta(hours=24)
+    samples = [(START - datetime.timedelta(hours=1), 71.0)]
+    status, detail = tl.soc_liveness(samples, START, day_end)
+    assert status == "FROZEN", "one sample held from before start through end is FROZEN"
+    assert "25.0h" in detail, "the frozen detail includes the held stretch through end"
+
+
+def test_two_samples_changing_inside_window_is_measured():
+    day_end = START + datetime.timedelta(hours=24)
+    samples = [(START, 71.0), (START + datetime.timedelta(hours=6), 72.0)]
+    status, _ = tl.soc_liveness(samples, START, day_end)
+    assert status == "MEASURED", "two differing samples inside the window stay MEASURED"
+
+
+def test_constant_value_held_at_least_6h_is_still_frozen():
+    day_end = START + datetime.timedelta(hours=24)
+    samples = [(START, 71.0), (START + datetime.timedelta(hours=6), 71.0)]
+    status, detail = tl.soc_liveness(samples, START, day_end)
+    assert status == "FROZEN", "constant value held >= 6h is still FROZEN"
+    assert "24.0h" in detail
+
+
 def test_only_measured_maps_to_a_countable_day_quality():
     assert (tl.data_quality_for("MEASURED") == "MEASURED"
             and tl.data_quality_for("FROZEN") == "FAULTED"

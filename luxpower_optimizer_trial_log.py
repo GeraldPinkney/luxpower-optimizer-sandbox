@@ -381,8 +381,9 @@ def soc_liveness(samples, start, end):
     values = [v for _, v in samples]
     distinct = len(set(values))
     span_h = (samples[-1][0] - samples[0][0]).total_seconds() / 3600.0
-    if distinct <= 1 and span_h >= SOC_FROZEN_HOURS:
-        return "FROZEN", (f"single value {values[0]}% held for {span_h:.1f}h "
+    held_h = (max(samples[-1][0], end) - samples[0][0]).total_seconds() / 3600.0
+    if distinct <= 1 and held_h >= SOC_FROZEN_HOURS:
+        return "FROZEN", (f"single value {values[0]}% held for {held_h:.1f}h "
                           f"({len(samples)} sample(s))")
     return "MEASURED", (f"{distinct} distinct value(s) over {span_h:.1f}h "
                         f"({len(samples)} sample(s))")
