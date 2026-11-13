@@ -58,7 +58,7 @@ def test_a_healthy_live_store_passes_every_check(monkeypatch):
     problems = []
     m.check_freshness(now, problems)
     m.check_jobs(now, problems)
-    # m.check_frozen(problems, [])
+    m.check_frozen(problems, [])
     m.check_parity(problems)
     assert not problems, problems[:2]
 
