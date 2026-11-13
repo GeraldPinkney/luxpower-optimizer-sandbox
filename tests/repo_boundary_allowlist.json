@@ -308,5 +308,15 @@
     "role": "test",
     "owner": "optimizer",
     "reason": "TASK-58: the README job table must match the jobs that run a script in this repo"
+  },
+  "tests/test_schema_relax.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "schema version as a floor: a newer store is refused by migrate, not relabelled"
+  },
+  "tests/test_store_read_degraded.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "store read failure must raise or be absent-and-None, never an empty result (F3/F5 of the v4 migration review)"
   }
 }

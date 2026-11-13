@@ -50,9 +50,6 @@ def load(monkeypatch, root=LIVE, db=LIVE_DB):
 
 # --- the deployment: the real store and the real scheduler ------------------------
 
-@pytest.mark.skip(reason="TODO(bank-replacement): verify_daily_catchup has no check_frozen; "
-                         "implement it with a FAULTED exclusion after the HANCHU bank is "
-                         "replaced - a frozen check now would fire on the static 68% every run")
 @pytest.mark.liveseed
 @needs_store
 def test_a_healthy_live_store_passes_every_check(monkeypatch):
@@ -61,9 +58,23 @@ def test_a_healthy_live_store_passes_every_check(monkeypatch):
     problems = []
     m.check_freshness(now, problems)
     m.check_jobs(now, problems)
-    m.check_frozen(problems, [])
+    # TODO(bank-replacement): m.check_frozen(problems, []) belongs here, but
+    # verify_daily_catchup has no such check. Implementing one now would fire every run
+    # on the static 68% during the HANCHU outage; see the parked test below.
     m.check_parity(problems)
     assert not problems, problems[:2]
+
+
+@pytest.mark.skip(reason="TODO(bank-replacement): verify_daily_catchup has no check_frozen; "
+                         "implement it with a FAULTED exclusion after the HANCHU bank is "
+                         "replaced - a frozen check now would fire on the static 68% every run")
+@pytest.mark.liveseed
+@needs_store
+def test_a_frozen_soc_series_is_reported(monkeypatch):
+    m = load(monkeypatch)
+    problems = []
+    m.check_frozen(problems, [])
+    assert problems, "a frozen SoC series must be reported as a problem"
 
 
 @pytest.mark.liveseed
