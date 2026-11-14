@@ -62,7 +62,7 @@ def _install_ha(monkeypatch, payloads, solar_forecast=None, load_forecast=None):
 
     monkeypatch.setattr(gsc.urllib.request, "urlopen", fake_urlopen)
 
-    async def fake_solar_forecast(env):
+    def fake_solar_forecast(env):
         return solar_forecast if solar_forecast is not None else {}
 
     monkeypatch.setattr(gsc, "get_hourly_solar_forecast", fake_solar_forecast)
@@ -380,3 +380,39 @@ def test_twin_series_is_empty_when_the_store_returns_a_non_mapping(monkeypatch, 
 
     assert gsc.fetch_data()["virtual_soc"] == {}, \
         "a malformed payload must not crash the dashboard or half-fill the series"
+
+
+def test_fetch_data_solar_forecast_integration(monkeypatch, tmp_path):
+    """Ensure get_hourly_solar_forecast runs end-to-end without an asyncio.run wrapper."""
+    import luxpower_optimizer as lpo
+    
+    # Keep the real imported function
+    real_get_hourly_solar_forecast = gsc.get_hourly_solar_forecast
+    
+    _install_ha(monkeypatch, {SOLAR: _history([]), USAGE: _history([]), SOC: _history([])})
+    
+    # Restore the real get_hourly_solar_forecast overriding _install_ha's mock
+    monkeypatch.setattr(gsc, "get_hourly_solar_forecast", real_get_hourly_solar_forecast)
+    
+    group_file = tmp_path / "groups.json"
+    group_file.write_text(json.dumps({"test_group": {"entries": ["entry_1"], "forecast_scale": 1.0}}))
+    monkeypatch.setattr(lpo, "FORECAST_GROUPS_JSON", str(group_file))
+    monkeypatch.setattr(lpo, "FORECAST_GROUP_NAME", "test_group")
+    
+    # Stamps are LOCAL, not "+00:00": the forecast path buckets by
+    # lpc.local_hour(), so a UTC literal puts the rows at 11 and 12 under BST
+    # and this test would start failing every March.
+    today = datetime.datetime.now().astimezone().date()
+    local_tz = datetime.datetime.now().astimezone().tzinfo
+
+    def _stamp(hour):
+        return datetime.datetime.combine(today, datetime.time(hour),
+                                         tzinfo=local_tz).isoformat()
+
+    mock_response = {"wh_period": {_stamp(10): 1500, _stamp(11): 2000}}
+    
+    monkeypatch.setattr(lpo, "fetch_forecast_entries", lambda env: [("entry_1", mock_response)])
+    
+    data = gsc.fetch_data()
+    assert data["solar_forecast"][10] == 1.5
+    assert data["solar_forecast"][11] == 2.0

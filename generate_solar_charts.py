@@ -9,7 +9,6 @@ Generates:
    - Forecast Household Usage vs. Actual Usage
 """
 
-import asyncio
 import datetime
 import json
 import os
@@ -47,7 +46,7 @@ def fetch_data():
     iso_start = today_start.strftime("%Y-%m-%dT%H:%M:%S+00:00")
 
     # 1. Forecasts
-    solar_forecast = asyncio.run(get_hourly_solar_forecast(env))
+    solar_forecast = get_hourly_solar_forecast(env)
     load_forecast = get_historical_load_profile(env, days=7)
 
     # 2. Actual Solar History
