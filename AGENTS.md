@@ -1,0 +1,87 @@
+# AGENTS.md — luxpower-optimizer
+
+Read this before touching anything here. It is the brief for any coding agent
+(Hermes, agy/Antigravity, Codex, Claude Code) working in this repository.
+
+## Ground rules
+
+1. **This tree is the deployment.** `/opt/data/scripts` is executed directly by
+   cron; the working tree *is* the running code. Keep it checked out on `main`
+   and clean. Do experiments in a worktree:
+   `git worktree add /opt/data/scripts-<topic> -b <branch> origin/main`.
+2. **No inverter or device writes.** Read-only only: HA REST GETs, HA WebSocket
+   reads, and the LuxPower portal read path. `WRITE_ALLOWLIST` in
+   `luxpower_optimizer.py` names the six approved write categories; exercising
+   them is an owner-only, supervised act.
+3. **The trial is paused.** Planner Pass 1/2, the trial log and the trial
+   heartbeat are disabled under P-62 (battery bank awaiting replacement). Do not
+   re-enable, reschedule or "just test" a cron job.
+4. **Credentials live in env files, never in code:** `/opt/data/.homeassistant.env`,
+   `/opt/data/.luxpower.env`, `/opt/data/.nextcloud_dav.env`. Never print a
+   value, never add a literal.
+
+## Gates — all must pass before a PR
+
+```bash
+/opt/data/venvs/luxpower-tests/bin/python -m pytest -q        # full suite
+/opt/data/venvs/luxpower-tests/bin/python tests/test_repo_boundary.py
+```
+
+- Baseline: **452 passed, 1 skipped** — the skip is the frozen-SoC check parked
+  until the HANCHU bank is replaced. A new skip is a regression unless the card
+  says otherwise.
+- **The planner golden fixture is byte-identical.** Never run
+  `tests/test_planner_golden.py --update`. md5 of
+  `tests/fixtures/planner_golden.json` is `03e7a729a124299b325aada73162e5b1`.
+  Only a deliberate, owner-approved behaviour change justifies a new fixture,
+  and the diff is reviewed before commit.
+- **Every tracked `.py`/`.sh` needs an entry** in
+  `tests/repo_boundary_allowlist.json` (role, owner, cron_job) in the same
+  commit. A tracked-but-unclassified file fails the gate.
+- pytest fails on `ResourceWarning` leaks (conftest hook): close every file and
+  connection.
+- Running the suite in this tree is safe — conftest redirects state — but it
+  must leave the dot-state files and the store byte-identical. Prove that with
+  per-table row counts, not file hashes.
+
+## Data
+
+- `logs/luxpower.db` (SQLite, WAL) is the only store of record. The CSVs and
+  JSON artifacts under `logs/` and the dot-state JSONs are a frozen archive: no
+  writer, no reader, no migration switch since TASK-54/55.
+- **Do not use a hash of the DB as an "unchanged" proof.** WAL checkpointing
+  rewrites bytes when the file is merely opened. Use per-table row counts via
+  `luxpower_db`.
+
+## Style that this repo enforces
+
+- Cron scripts are **silent on success** and alert once on failure. No progress
+  chatter, no per-run success line; transient upstream failures exit 0 after
+  counters/alert logic.
+- **Fail loud, never fabricate.** A defaulted value (10.0 SoC, a 0 % placeholder,
+  an all-entries solar forecast) is a defect, not a fallback. The existing
+  pattern: reject the reading, hold the last good value, alert on repetition.
+- Time: Europe/London for daily slots, UTC for stored stamps. Pass a clock in
+  (`now=`, `today=`) rather than calling `datetime.now()` deep in a function —
+  that is what makes the daily-slot logic testable.
+- Rounding and units matter: kWh to 3 dp, SoC to 1 dp, watts vs watt-hours is
+  the most common bug in this codebase (`integrate_kwh` exists for that reason).
+
+## Map
+
+`README.md` holds the repo map and the job table (`tests/test_readme_jobs.py`
+makes it a contract). Roughly: planner `luxpower_optimizer.py`; sync
+`luxpower_ha_sync.py`; watchdog `luxpower_watch.py`; heartbeat
+`luxpower_trial_heartbeat.py`; store `luxpower_db.py`; forecast
+`luxpower_shadow_forecast.py`, `forecast_live_shadow.py`, `tools/forecast_*`;
+charts `generate_solar_charts.py`; gates `tools/verify_daily_catchup.py`.
+
+The kanban board is a **separate repository** (`/opt/data/scripts-board`). Do not
+edit board data or tooling from here.
+
+## Scope
+
+Change only the files the task names. If the work needs a new file, a new
+dependency, a cron change or a fixture update, stop and ask. Behave as if the
+gates above are the definition of done, and paste their output rather than
+describing it.
