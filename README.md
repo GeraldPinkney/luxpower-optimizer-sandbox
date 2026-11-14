@@ -145,6 +145,7 @@ deliberately absent — it changes without a commit, so read it from the job sto
 | 09:00 daily | `luxpower_shadow_forecast.py` | LuxPower shadow forecast score |
 | 09:20 daily | `forecast_daily_review.sh` | Forecast performance daily review (P-41) |
 | 15:30 daily | `luxpower_sim_pass2.sh` | LuxPower Optimizer Simulation - Pass 2 |
+| 21:05 daily | `generate_solar_charts.py` | Solar dashboard render + Nextcloud publish |
 | one-shot | `tools/verify_daily_catchup.py` | P-64 close-out check |
 
 Prompt jobs (the daily kanban review, the Nextcloud log reviews and the resume

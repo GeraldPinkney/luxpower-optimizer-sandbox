@@ -37,9 +37,10 @@
     "reason": "daily per-plane Forecast.Solar scoring (P-43)"
   },
   "generate_solar_charts.py": {
-    "role": "cli_tool",
+    "role": "cron_entry",
     "owner": "optimizer",
-    "reason": "builds the LuxPower dashboard HTML for Nextcloud"
+    "cron_job": "b632e71e891c",
+    "reason": "renders the LuxPower dashboard HTML and publishes it to Nextcloud hermes_dir (daily 21:05)"
   },
   "github_device_auth_poll.py": {
     "role": "cli_tool",
