@@ -15,6 +15,8 @@ store. The healthy-store case is expected to be **red** while P-62 keeps the opt
 jobs paused: that is the check working, not a regression.
 """
 import datetime as dt
+from contextlib import closing
+import sqlite3
 import importlib.util
 import json
 import os
@@ -81,7 +83,8 @@ def test_a_frozen_soc_series_is_reported(monkeypatch):
 @needs_store
 def test_a_day_without_runs_is_reported(monkeypatch):
     m = load(monkeypatch)
-    later = dt.datetime.now(m.TZ) + dt.timedelta(days=1)
+    later = (dt.datetime.now(m.TZ) + dt.timedelta(days=1)).replace(
+        hour=10, minute=0, second=0, microsecond=0)
     stale = []
     m.check_freshness(later, stale)
     assert len(stale) >= 5, len(stale)
@@ -91,7 +94,8 @@ def test_a_day_without_runs_is_reported(monkeypatch):
 @needs_store
 def test_missing_runs_for_the_three_daily_jobs_are_reported(monkeypatch):
     m = load(monkeypatch)
-    later = dt.datetime.now(m.TZ) + dt.timedelta(days=1)
+    later = (dt.datetime.now(m.TZ) + dt.timedelta(days=1)).replace(
+        hour=10, minute=0, second=0, microsecond=0)
     jobs = []
     m.check_jobs(later, jobs)
     assert len(jobs) >= 3, jobs
@@ -140,3 +144,86 @@ def test_a_missing_store_is_reported_not_raised(monkeypatch, tmp_path):
     missing = []
     m.check_freshness(dt.datetime.now(m.TZ), missing)
     assert any("no store" in p for p in missing), missing
+
+
+# --- deterministic daily-slot checks (TASK-65) ---
+
+@pytest.fixture
+def scheduled_store(monkeypatch, tmp_path):
+    m = load(monkeypatch, root=str(tmp_path), db=str(tmp_path / 'store.db'))
+    monkeypatch.setattr(m, 'EXEC_DB', str(tmp_path / 'executions.db'))
+    day = dt.datetime(2026, 7, 15, tzinfo=m.TZ)
+    with closing(sqlite3.connect(m.DB)) as con, con:
+        for table, column, due in m.FRESH.values():
+            con.execute(f'create table {table} ({column} text)')
+            stamp = day.replace(hour=due.hour, minute=due.minute)
+            if due != dt.time(0, 10):
+                stamp -= dt.timedelta(days=1)
+            con.execute(f'insert into {table} values (?)', (stamp.isoformat(),))
+        con.execute('create table sync_state (updated_at text)')
+        con.execute('insert into sync_state values (?)', (day.replace(hour=8).isoformat(),))
+    with closing(sqlite3.connect(m.EXEC_DB)) as con, con:
+        con.execute('create table executions (job_id text, claimed_at text, status text)')
+        con.execute('create table cron_incidents (job_id text, failure_type text, state text)')
+        con.execute('insert into executions values (?, ?, ?)',
+                    ('8d9a3e13be9b', day.replace(minute=10).isoformat(), 'completed'))
+    return m, day
+
+
+@pytest.mark.parametrize('hour,minute,expected', [(8,0,0),(8,59,0),(9,0,4),
+                                                (9,19,4),(9,20,6),(10,0,6)])
+def test_scheduled_expectations_follow_the_exact_slot(scheduled_store, hour, minute, expected):
+    m, day = scheduled_store
+    now = day.replace(hour=hour, minute=minute)
+    with closing(sqlite3.connect(m.DB)) as con, con:
+        con.execute('update sync_state set updated_at=?', (now.isoformat(),))
+    problems = []
+    m.check_jobs(now, problems)
+    m.check_freshness(now, problems)
+    assert len(problems) == expected, problems
+    assert all('no completed run' in p or 'newest row' in p for p in problems)
+
+
+def test_utc_clock_uses_london_summer_slots(scheduled_store):
+    m, day = scheduled_store
+    now = day.replace(hour=9).astimezone(dt.timezone.utc)
+    with closing(sqlite3.connect(m.DB)) as con, con:
+        con.execute('update sync_state set updated_at=?', (now.isoformat(),))
+    problems = []
+    m.check_jobs(now, problems)
+    m.check_freshness(now, problems)
+    assert len(problems) == 4, problems
+
+
+def test_missing_overnight_output_is_reported_before_morning_slots(scheduled_store):
+    m, day = scheduled_store
+    with closing(sqlite3.connect(m.DB)) as con, con:
+        con.execute('delete from forecast_planes_capture')
+        con.execute('delete from forecast_planes_scores')
+    problems = []
+    m.check_freshness(day.replace(hour=8), problems)
+    assert problems == ['planes capture: no rows', 'planes scores: no rows']
+
+
+def test_early_failure_and_open_incident_are_not_hidden(scheduled_store):
+    m, day = scheduled_store
+    with closing(sqlite3.connect(m.EXEC_DB)) as con, con:
+        con.execute('insert into executions values (?, ?, ?)',
+                    ('7ffcd69b9010', day.replace(hour=7).isoformat(), 'failed'))
+        con.execute('insert into cron_incidents values (?, ?, ?)',
+                    ('8ba21e13338e', 'test_failure', 'open'))
+    problems = []
+    m.check_jobs(day.replace(hour=8), problems)
+    assert len(problems) == 2, problems
+    assert any('non-completed' in p for p in problems)
+    assert any('open cron incident' in p for p in problems)
+    assert not any('no completed run' in p for p in problems)
+
+
+def test_stopped_sync_is_reported_before_morning_slots(scheduled_store):
+    m, day = scheduled_store
+    with closing(sqlite3.connect(m.DB)) as con, con:
+        con.execute('update sync_state set updated_at=?', (day.replace(hour=7).isoformat(),))
+    problems = []
+    m.check_freshness(day.replace(hour=8), problems)
+    assert len(problems) == 1 and '2-minute sync has stopped' in problems[0], problems

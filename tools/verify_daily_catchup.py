@@ -74,6 +74,7 @@ def parse_ts(raw):
 
 
 def check_jobs(now, problems):
+    now = now.astimezone(TZ)
     if not os.path.exists(EXEC_DB):
         problems.append(f"cron execution log missing at {EXEC_DB}")
         return
@@ -84,6 +85,12 @@ def check_jobs(now, problems):
                 "select claimed_at, status from executions where job_id=? and claimed_at >= ? "
                 "order by claimed_at desc", (job_id, now.replace(hour=0, minute=0, second=0,
                                                                  microsecond=0).isoformat())))
+            failed = [r for r in rows if r[1] not in ("completed", "running")]
+            if failed:
+                problems.append(f"{name}: {len(failed)} non-completed run(s) today "
+                                f"({failed[0][1]})")
+            if now.time() < due:
+                continue
             done = [r for r in rows if r[1] == "completed"]
             if not done:
                 problems.append(f"{name}: no completed run today ({len(rows)} claim(s))")
@@ -92,10 +99,6 @@ def check_jobs(now, problems):
             starts = [t.astimezone(TZ) for t in starts if t]
             if not any(t.time() >= due for t in starts):
                 problems.append(f"{name}: no run at/after its {due:%H:%M} slot today")
-            failed = [r for r in rows if r[1] not in ("completed", "running")]
-            if failed:
-                problems.append(f"{name}: {len(failed)} non-completed run(s) today "
-                                f"({failed[0][1]})")
         open_incidents = list(con.execute(
             "select job_id, failure_type from cron_incidents where state='open'"))
         for job_id, failure_type in open_incidents:
@@ -106,6 +109,7 @@ def check_jobs(now, problems):
 
 
 def check_freshness(now, problems):
+    now = now.astimezone(TZ)
     if not os.path.exists(DB):
         problems.append(f"no store at {DB}")
         return
@@ -116,6 +120,8 @@ def check_freshness(now, problems):
         return
     try:
         for label, (table, column, due) in FRESH.items():
+            if now.time() < due:
+                continue
             try:
                 raw = con.execute(f"select max({column}) from {table}").fetchone()[0]
             except sqlite3.Error as exc:
