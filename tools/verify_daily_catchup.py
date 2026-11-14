@@ -32,9 +32,9 @@ import luxpower_db as ldb  # noqa: E402
 
 TZ = ZoneInfo("Europe/London")
 DB = os.environ.get("P64_DB") or os.path.join(ROOT, "logs", "luxpower.db")
-EXEC_DB = "/opt/data/cron/executions.db"
-OUTPUT_DIR = "/opt/data/cron/output"
-STATUS_LOG = os.path.join(ROOT, "logs", "p64_catchup.log")
+EXEC_DB = os.environ.get("P64_EXEC_DB") or "/opt/data/cron/executions.db"
+OUTPUT_DIR = os.environ.get("P64_OUTPUT_DIR") or "/opt/data/cron/output"
+STATUS_LOG = os.environ.get("P64_STATUS_LOG") or os.path.join(ROOT, "logs", "p64_catchup.log")
 
 JOBS = {
     "8d9a3e13be9b": ("forecast_plane_probe", dt.time(0, 10)),
@@ -181,8 +181,9 @@ def check_output_today(now, problems):
             if not entry.startswith(stamp):
                 continue
             try:
-                text = open(os.path.join(folder, entry), encoding="utf-8",
-                            errors="replace").read()
+                with open(os.path.join(folder, entry), encoding="utf-8",
+                           errors="replace") as fh:
+                    text = fh.read()
             except OSError:
                 continue
             hit = FAILURE_MARKERS.search(text)
@@ -191,12 +192,13 @@ def check_output_today(now, problems):
                                 f"({entry})")
 
 
-def main(argv=None):
+def main(argv=None, now=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--json", action="store_true", help="machine-readable result")
     args = ap.parse_args(argv)
 
-    now = dt.datetime.now(TZ)
+    if now is None:
+        now = dt.datetime.now(TZ)
     problems = []
     created = []
     check_jobs(now, problems)

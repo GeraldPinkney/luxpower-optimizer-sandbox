@@ -318,5 +318,45 @@
     "role": "test",
     "owner": "optimizer",
     "reason": "store read failure must raise or be absent-and-None, never an empty result (F3/F5 of the v4 migration review)"
+  },
+  "tests/test_soc_state.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "tests for soc_state sensor frozen check"
+  },
+  "tests/test_verify_daily_catchup.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "P-64 verify_daily_catchup tests"
+  },
+  "tests/test_ha_transport.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "ha.py Home Assistant transport coverage"
+  },
+  "tests/test_planner_state.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "cover the optimiser persistence and inputs"
+  },
+  "tests/test_load_profile.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "load profile: energy integration, per-hour median, DST and spike handling"
+  },
+  "tests/test_store_cli.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "migrate/version CLI: per-version behaviour, refusals, lock contention"
+  },
+  "tests/test_crosscutting_hazards.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "two concurrent writers, DST window arithmetic, integrate_kwh, declared CSV widths"
+  },
+  "tests/test_shadow_pipeline_edges.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "invalid forecasts/groups, portal pagination and plane diagnostics failure paths"
   }
 }

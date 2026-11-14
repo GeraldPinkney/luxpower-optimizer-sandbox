@@ -1,0 +1,221 @@
+"""The `python luxpower_db.py migrate|version` entry point and the schema it produces.
+
+Since TASK-60 retired the one-off ETL tools this is the only production path to
+`ensure_schema`, and it is what moved the live store from v3 to v4. It had no test: the
+contract that matters is what it does to a store at each version, what it refuses, and that a
+refusal leaves the store exactly as it found it.
+"""
+import os
+import sqlite3
+import subprocess
+import sys
+
+import pytest
+
+import luxpower_db as ldb
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CLI = os.path.join(ROOT, "luxpower_db.py")
+
+
+def _run(*args, cwd=ROOT):
+    """Run the CLI in a subprocess, as cron and a human would."""
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    return subprocess.run([sys.executable, CLI, *args], capture_output=True, text=True,
+                          cwd=cwd, env=env, timeout=120)
+
+
+def _store_at(tmp_path, version, name="luxpower.db"):
+    """A store brought up to `version` by the code itself, never by hand-written SQL."""
+    path = str(tmp_path / name)
+    con = ldb.connect(path)
+    try:
+        if version == ldb.SCHEMA_VERSION:
+            ldb.ensure_schema(con)
+        elif version >= 2:
+            from pathlib import Path
+            con.executescript(Path(ldb.SCHEMA_PATH).read_text())
+            if version >= 3:
+                con.executescript(Path(ldb.PHASE2_SCHEMA_PATH).read_text())
+            assert "expected_soc_1530" not in {
+                r[1] for r in con.execute("pragma table_info(optimizer_history)")}
+        if version < ldb.SCHEMA_VERSION:
+            con.execute(f"pragma user_version = {version}")
+            con.commit()
+    finally:
+        con.close()
+    return path
+
+
+def _version(path):
+    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        return con.execute("pragma user_version").fetchone()[0]
+    finally:
+        con.close()
+
+
+def _view_columns(path, view="v_optimizer_history_csv"):
+    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        return [r[1] for r in con.execute(f"pragma table_info({view})")]
+    finally:
+        con.close()
+
+
+def test_version_prints_the_header(tmp_path):
+    path = _store_at(tmp_path, ldb.SCHEMA_VERSION)
+    res = _run("version", "--db", path)
+    assert res.returncode == 0, res.stderr
+    assert f"schema v{ldb.SCHEMA_VERSION}" in res.stdout
+    assert os.path.basename(path) in res.stdout
+
+
+def test_migrate_brings_a_v2_store_forward(tmp_path):
+    path = _store_at(tmp_path, 2)
+    assert _version(path) == 2
+    res = _run("migrate", "--db", path)
+    assert res.returncode == 0, res.stderr
+    assert _version(path) == ldb.SCHEMA_VERSION
+    assert "expected_soc_1530" in _view_columns(path)
+
+
+def test_migrate_brings_a_v3_store_forward(tmp_path):
+    path = _store_at(tmp_path, 3)
+    res = _run("migrate", "--db", path)
+    assert res.returncode == 0, res.stderr
+    assert _version(path) == ldb.SCHEMA_VERSION
+
+
+def test_migrate_on_a_current_store_is_a_no_op(tmp_path):
+    path = _store_at(tmp_path, ldb.SCHEMA_VERSION)
+    before = _view_columns(path)
+    res = _run("migrate", "--db", path)
+    assert res.returncode == 0, res.stderr
+    assert _version(path) == ldb.SCHEMA_VERSION
+    assert _view_columns(path) == before
+    assert "expected v" in res.stdout
+
+
+def test_migrate_refuses_a_store_from_the_future(tmp_path):
+    """A v5 store must not be relabelled v4 and have its view overwritten."""
+    path = _store_at(tmp_path, ldb.SCHEMA_VERSION)
+    con = ldb.connect(path)
+    try:
+        con.execute("pragma user_version = 99")
+        con.commit()
+    finally:
+        con.close()
+    before = _view_columns(path)
+    res = _run("migrate", "--db", path)
+    assert res.returncode != 0
+    assert "99" in (res.stderr + res.stdout)
+    assert _version(path) == 99, "a refused migration must not move the header"
+    assert _view_columns(path) == before, "a refused migration must not touch the view"
+
+
+def test_a_missing_store_is_refused_unless_create_is_passed(tmp_path):
+    path = str(tmp_path / "absent.db")
+    res = _run("migrate", "--db", path)
+    assert res.returncode == 2
+    assert "no store at" in res.stderr and "--create" in res.stderr
+    assert not os.path.exists(path), "a refusal must not leave an empty store behind"
+
+
+def test_create_makes_a_current_store(tmp_path):
+    path = str(tmp_path / "fresh.db")
+    res = _run("migrate", "--db", path, "--create")
+    assert res.returncode == 0, res.stderr
+    assert _version(path) == ldb.SCHEMA_VERSION
+    assert "expected_soc_1530" in _view_columns(path)
+
+
+def test_the_second_migrate_is_idempotent(tmp_path):
+    path = _store_at(tmp_path, 3)
+    assert _run("migrate", "--db", path).returncode == 0
+    first = _view_columns(path)
+    res = _run("migrate", "--db", path)
+    assert res.returncode == 0
+    assert _version(path) == ldb.SCHEMA_VERSION
+    assert _view_columns(path) == first
+
+
+def test_a_held_write_lock_fails_loudly_and_changes_nothing(tmp_path):
+    """A writer holding the store must produce an error, not a half-migrated store."""
+    path = _store_at(tmp_path, 3)
+    holder = ldb.connect(path)
+    try:
+        holder.execute("begin exclusive")
+        res = _run("migrate", "--db", path)
+        assert res.returncode != 0
+        assert "lock" in (res.stderr + res.stdout).lower()
+        assert _version(path) == 3, "a locked-out migration must not move the header"
+    finally:
+        holder.execute("rollback")
+        holder.close()
+
+
+def test_ensure_schema_never_lowers_the_stamp(tmp_path):
+    path = _store_at(tmp_path, ldb.SCHEMA_VERSION)
+    con = ldb.connect(path)
+    try:
+        ldb.ensure_schema(con)
+        assert ldb.schema_version(con) == ldb.SCHEMA_VERSION
+        ldb.ensure_schema(con)
+        assert ldb.schema_version(con) == ldb.SCHEMA_VERSION
+    finally:
+        con.close()
+
+
+def test_a_killed_migration_can_be_rerun_without_losing_history(tmp_path):
+    import selectors
+    path = _store_at(tmp_path, 3)
+    con = ldb.connect(path)
+    try:
+        con.execute("insert into optimizer_history (timestamp, execution_pass, operating_day, bank_epoch, physical_soc) "
+                    "values ('2026-11-13T12:00:00+00:00', 'PASS_1', '2026-11-13', 'unassigned', 68)")
+        con.commit()
+    finally:
+        con.close()
+    script = '''
+import sys
+import luxpower_db as db
+con = db.connect(sys.argv[1])
+def trace(sql):
+    if sql.strip().upper().startswith('CREATE VIEW V_OPTIMIZER_HISTORY_CSV'):
+        print('between-drop-and-create', flush=True)
+        sys.stdin.readline()
+con.set_trace_callback(trace)
+db.migrate_v4(con)
+'''
+    proc = subprocess.Popen([sys.executable, '-c', script, path], cwd=ROOT,
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            text=True)
+    try:
+        with selectors.DefaultSelector() as selector:
+            selector.register(proc.stdout, selectors.EVENT_READ)
+            assert selector.select(timeout=15), 'migration never reached interruption point'
+            assert proc.stdout.readline().strip() == 'between-drop-and-create'
+        proc.kill()
+        proc.communicate(timeout=15)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.communicate(timeout=15)
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            stream.close()
+    assert _version(path) == 3
+    assert _view_columns(path) == []
+    res = _run('migrate', '--db', path)
+    assert res.returncode == 0, res.stderr
+    assert _version(path) == 4
+    rows = ldb.history_rows(path)
+    assert len(rows) == 1 and rows[0]['physical_soc'] == 68
+    assert rows[0]['expected_soc_1530'] is None
+
+
+def test_the_cli_rejects_an_unknown_action(tmp_path):
+    path = _store_at(tmp_path, ldb.SCHEMA_VERSION)
+    res = _run("downgrade", "--db", path)
+    assert res.returncode != 0
+    assert "invalid choice" in res.stderr.lower() or "usage" in res.stderr.lower()

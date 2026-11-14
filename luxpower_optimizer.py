@@ -156,13 +156,14 @@ IMPORT_TARIFF_OFFPEAK_P = 16.09  # Off-peak import rate (p/kWh)
 EXPORT_TARIFF_PEAK_P = 30.16     # Peak export rate (p/kWh)
 
 
-def get_live_tariffs():
+def get_live_tariffs(today=None):
     """Returns active Octopus Flux tariffs based on current date or env overrides."""
     env_import = os.getenv("IMPORT_TARIFF_OFFPEAK_P")
     env_export = os.getenv("EXPORT_TARIFF_PEAK_P")
     env_peak_import = os.getenv("IMPORT_TARIFF_PEAK_P")
 
-    today = datetime.date.today()
+    if today is None:
+        today = datetime.date.today()
     transition_date = datetime.date(2026, 10, 19)
 
     if today >= transition_date:
@@ -193,21 +194,24 @@ DEFAULT_HOURLY_LOAD_KWH = {
 VIRTUAL_STATE_FILE = "/opt/data/scripts/.virtual_battery_state.json"
 BACKUP_DIR = "/opt/data/scripts/backups"
 
-def create_timestamped_backup():
+def create_timestamped_backup(dest_dir=None, source=None):
     """Creates a verified timestamped backup copy of luxpower_optimizer.py in BACKUP_DIR."""
+    if dest_dir is None:
+        dest_dir = BACKUP_DIR
+    if source is None:
+        source = os.path.abspath(__file__)
     try:
-        os.makedirs(BACKUP_DIR, exist_ok=True)
+        os.makedirs(dest_dir, exist_ok=True)
         timestamp = datetime.datetime.now().strftime("%Y%m%dT%H%M%S")
-        script_path = os.path.abspath(__file__)
-        backup_filename = f"luxpower_optimizer.py.bak.{timestamp}"
-        backup_path = os.path.join(BACKUP_DIR, backup_filename)
+        backup_filename = f"{os.path.basename(source)}.bak.{timestamp}"
+        backup_path = os.path.join(dest_dir, backup_filename)
 
-        with open(script_path, "rb") as src, open(backup_path, "wb") as dst:
+        with open(source, "rb") as src, open(backup_path, "wb") as dst:
             content = src.read()
             dst.write(content)
 
         if (os.path.exists(backup_path)
-                and os.path.getsize(backup_path) == os.path.getsize(script_path)):
+                and os.path.getsize(backup_path) == os.path.getsize(source)):
             return backup_path
         else:
             raise IOError("Backup file size mismatch or missing after copy")
@@ -246,7 +250,7 @@ publish_mqtt_sensor = lpc.publish_mqtt_sensor
 update_ha_sensor = lpc.update_ha_sensor
 
 
-def get_historical_load_profile(ha_env, days=7):
+def get_historical_load_profile(ha_env, days=7, now=None, tz=None):
     """Rolling per-hour household energy (kWh) from measured consumption power.
 
     Time-weighted integration, not the median of instantaneous watts: a 3 kW
@@ -257,8 +261,9 @@ def get_historical_load_profile(ha_env, days=7):
     Samples above MAX_PLAUSIBLE_LOAD_W are treated as sensor glitches and dropped;
     nothing else is discarded, because dropping real load biases the profile low.
     """
-    local_tz = datetime.datetime.now().astimezone().tzinfo
-    now = datetime.datetime.now(datetime.timezone.utc)
+    if now is None:
+        now = datetime.datetime.now(datetime.timezone.utc)
+    local_tz = tz or datetime.datetime.now().astimezone().tzinfo
     start = now - datetime.timedelta(days=days)
     try:
         samples = lpc.fetch_history(ha_env, "sensor.luxpower_home_consumption", start, now)
@@ -485,10 +490,10 @@ def solar_calibration_factor(min_days=SOLAR_FACTOR_MIN_DAYS, max_days=SOLAR_FACT
     return round(factor, 3), len(ratios), "trial_log"
 
 
-def write_plan_artifact(plan):
+def write_plan_artifact(plan, path=None):
     """Persist the machine-readable plan Stage 2 executes and Stage 0 scores."""
     try:
-        return lpc.atomic_write_json(PLAN_FILE, plan)
+        return lpc.atomic_write_json(path or PLAN_FILE, plan)
     except OSError as e:
         print(f"Warning: failed to write plan artifact: {e}", file=sys.stderr)
         return None
@@ -513,7 +518,10 @@ def fetch_physical_soc(ha_env):
         headers={"Authorization": "Bearer " + ha_env["HA_TOKEN"]}
     )
     with urllib.request.urlopen(soc_req, timeout=10) as res:
-        return float(json.loads(res.read().decode()).get("state", 10.0))
+        payload = json.loads(res.read().decode())
+    if "state" not in payload:
+        raise ValueError("HA SoC response has no state")
+    return float(payload["state"])
 
 
 def required_grid_charge_for(start_soc, solar_forecast, load_profile, solar_factor, min_buffer_kwh):
