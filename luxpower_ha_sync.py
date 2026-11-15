@@ -212,6 +212,7 @@ def load_state():
         return lpc.db_sync_state() or {}
     except Exception as exc:
         print(f"Warning: sync state unreadable ({exc})", file=sys.stderr)
+        lpc.log_event("WARNING", "sync_state_unreadable", error=str(exc))
         return {}
 
 
@@ -299,6 +300,7 @@ def sync_luxpower(state_path=None, now=None, fetch=None):
     ha_cfg = get_ha_config()
     if not ha_cfg['token']:
         print("ERROR: Missing HA_TOKEN in /opt/data/.homeassistant.env", file=sys.stderr)
+        lpc.log_event("ERROR", "ha_token_missing", env_file=lpc.HA_ENV_FILE)
         return False, None, {}
 
     try:
@@ -319,6 +321,8 @@ def sync_luxpower(state_path=None, now=None, fetch=None):
         # Nothing is published: HA keeps the last good value (P-58).
         sys.stderr.write(f"LuxPower read rejected ({reason}) after {attempts} attempt(s); "
                          f"nothing written to HA.\n")
+        lpc.log_event("WARNING", "read_rejected", reason=reason, attempts=attempts,
+                      consecutive_rejections=state.get("consecutive_rejections"))
         return True, event, state
 
     # 3. Map & Push to Home Assistant
@@ -380,6 +384,13 @@ def sync_luxpower(state_path=None, now=None, fetch=None):
         if update_ha_sensor(ha_cfg, entity_id, val, attrs):
             success_count += 1
 
+    # TASK-32: the run record. Silent on success to the scheduler, but a healthy run
+    # still leaves evidence here - the fault on 11 Nov looked identical to a healthy
+    # sync from the outside because nothing recorded the values that were published.
+    lpc.log_event("INFO", "sync_run", ok=success_count == len(sensors),
+                  soc=data.get("soc"), vbat=(data.get("vBat") or 0) / 10.0,
+                  ppv=data.get("ppv"), status=data.get("statusText"),
+                  published=success_count, sensors=len(sensors), attempts=attempts)
     return success_count == len(sensors), event, state
 
 
@@ -392,9 +403,14 @@ def run_cli(fetch=None):
             portal_credentials()
         except lpc.CredentialError as exc:
             print(f"LuxPower HA sync: {exc}", file=sys.stderr)
+            lpc.log_event("ERROR", "portal_credentials_unusable", error=str(exc))
             return 2
     ok, event, state = sync_luxpower(fetch=fetch)
     if event:
+        kind, streak = event
+        lpc.log_event("WARNING", "alert_emitted", kind=kind, streak=streak,
+                      reason=state.get("last_reason") or None,
+                      text=format_event(event, state))
         print(format_event(event, state))
     if ok:
         # Silent on success: this job runs every 2 minutes with Telegram delivery,
@@ -402,6 +418,7 @@ def run_cli(fetch=None):
         # once-per-episode alert/recovery lines above are worth sending.
         return 0
     print("LuxPower telemetry sync completed with errors.", file=sys.stderr)
+    lpc.log_event("ERROR", "sync_completed_with_errors")
     return 1
 
 

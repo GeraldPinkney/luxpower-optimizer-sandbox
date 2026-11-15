@@ -56,6 +56,13 @@ def warn_once(message: str) -> None:
     if message not in _warned:
         _warned.add(message)
         print(f"WARNING: {message}", file=sys.stderr)
+        # TASK-32: mirror into the run log. Late import: luxpower_common imports this
+        # module at its top, so a module-level import back would be a cycle.
+        try:
+            import luxpower_common as _lpc
+            _lpc.log_event("WARNING", "store_warning", message=message)
+        except Exception:  # noqa: BLE001 - a diagnostic must never break the store
+            pass
 
 
 def connect(path: str | None = None) -> sqlite3.Connection:

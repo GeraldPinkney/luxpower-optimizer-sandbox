@@ -66,6 +66,7 @@ def fetch_data():
                         except (ValueError, TypeError): pass
     except Exception as e:
         print(f"Warning: Failed to fetch actual solar history ({e})", file=sys.stderr)
+        lpc.log_event("WARNING", "chart_history_unavailable", series="actual_solar", error=str(e))
 
     actual_solar = {h: round(sum(actual_solar_hourly[h])/len(actual_solar_hourly[h])/1000.0, 3) if actual_solar_hourly[h] else 0.0 for h in range(24)}
 
@@ -86,6 +87,7 @@ def fetch_data():
                         except (ValueError, TypeError): pass
     except Exception as e:
         print(f"Warning: Failed to fetch actual usage history ({e})", file=sys.stderr)
+        lpc.log_event("WARNING", "chart_history_unavailable", series="actual_usage", error=str(e))
 
     actual_usage = {h: round(sum(actual_usage_hourly[h])/len(actual_usage_hourly[h])/1000.0, 3) if actual_usage_hourly[h] else 0.0 for h in range(24)}
 
@@ -106,6 +108,7 @@ def fetch_data():
                         except (ValueError, TypeError): pass
     except Exception as e:
         print(f"Warning: Failed to fetch battery SoC history ({e})", file=sys.stderr)
+        lpc.log_event("WARNING", "chart_history_unavailable", series="battery_soc", error=str(e))
 
     actual_soc = {h: round(sum(actual_soc_hourly[h])/len(actual_soc_hourly[h]), 1) if actual_soc_hourly[h] else None for h in range(24)}
 
@@ -433,13 +436,16 @@ def publish_dashboard(html_content):
         with opener.open(req, timeout=15) as res:
             if res.status in (200, 201, 204):
                 print(f"✅ Nextcloud WebDAV Sync Successful: Documents/hermes_dir/luxpower_dashboard.html")
+                lpc.log_event("INFO", "dashboard_published", target="Documents/hermes_dir/luxpower_dashboard.html", bytes=len(html_content))
                 return True
     except Exception as e:
         print(f"Warning: Nextcloud WebDAV auto-upload failed ({e})", file=sys.stderr)
+        lpc.log_event("ERROR", "dashboard_publish_failed", error=str(e))
     return False
 
 if __name__ == "__main__":
     print("Fetching live Home Assistant forecast & historical actuals...")
+    lpc.log_event("INFO", "dashboard_run_start")
     data = fetch_data()
     print_cli_ascii_charts(data)
     publish_dashboard(generate_html_dashboard(data))

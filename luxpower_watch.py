@@ -33,6 +33,9 @@ import time
 import urllib.parse
 import urllib.request
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import luxpower_common as lpc  # noqa: E402  (TASK-32: run log)
+
 CHROME = "/opt/data/workspace/pw/browsers/chromium_headless_shell-1234/chrome-linux/headless_shell"
 CHROME_PROFILE = "/opt/data/workspace/pw/profile"
 EVENT_PAGE = "https://server.luxpowertek.com/WManage/web/analyze/event"
@@ -166,11 +169,13 @@ def main():
         portal_credentials()
     except Exception as exc:  # noqa: BLE001 - CredentialError or an unreadable file
         print(f"CHECK_FAILED {exc}")
+        lpc.log_event("ERROR", "watch_check_failed", stage="credentials", error=str(exc))
         return 1
     try:
         active = portal_active_events()
     except Exception as exc:  # noqa: BLE001
         print(f"CHECK_FAILED {exc}")
+        lpc.log_event("ERROR", "watch_check_failed", stage="portal_events", error=str(exc))
         return 1
     mutes = load_mutes()
     active_keys = {e["key"] for e in active}
@@ -194,6 +199,12 @@ def main():
             lines.append(f"• [{e['level']}] {e['message']} | started {e['start']} | device {e['serialNum']} ({e['plant']})")
     if lines:
         print("\n".join(lines))
+    # TASK-32: the run record, including the quiet runs - a paused job and a healthy
+    # silent one look identical from the outside, and this is what tells them apart.
+    lpc.log_event("INFO" if not lines else "WARNING", "watch_run",
+                  active=len(active), reportable=len(reportable),
+                  muted=len(still_muted), recovered=len(recovered),
+                  alert='\n'.join(lines) or None)
     return 0
 
 

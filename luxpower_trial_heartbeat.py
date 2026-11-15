@@ -117,6 +117,7 @@ def load_state():
         return lpc.db_heartbeat_state() or {}
     except Exception as exc:
         print(f"Warning: heartbeat state unreadable ({exc})", file=sys.stderr)
+        lpc.log_event("WARNING", "heartbeat_state_unreadable", error=str(exc))
         return {}
 
 
@@ -618,6 +619,8 @@ def main(argv=None):
         save_state(state)
     if lines:
         print("\n".join(lines))
+    lpc.log_event("WARNING" if lines else "INFO", "heartbeat_run",
+                  alerts=len(lines) or None)
     return 0
 
 

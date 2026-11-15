@@ -9,6 +9,7 @@ Duplicated copies of these drifted apart once already.
 """
 
 import datetime
+import fcntl
 import json
 import math
 import os
@@ -19,6 +20,95 @@ import urllib.request
 import luxpower_db as _ldb
 
 HA_ENV_FILE = "/opt/data/.homeassistant.env"
+
+# --- structured run log (TASK-32) -------------------------------------------------
+#
+# Cron scripts are silent on success, so a healthy run leaves no local evidence:
+# the only trace is the scheduler's own execution row, and a warning survives only
+# if that run happened to deliver a message. This is the durable side-channel: one
+# JSON object per line, append-only, rotated by size.
+#
+# Deliberately NOT logging.handlers.RotatingFileHandler: the sync runs every two
+# minutes as its own process, and RotatingFileHandler's rename-on-rollover can drop
+# a line from a concurrent writer. Writes here take an flock on a sidecar lock file
+# and rotate inside it, so concurrent processes cannot interleave or lose a record.
+#
+# The log is a mirror, never a substitute: a diagnostic that prints to stderr still
+# prints, so alert bodies are unchanged, and nothing that is silent on success
+# starts printing.
+LOG_CANONICAL_DIR = "/opt/data/scripts/logs"
+LOG_FILENAME = "luxpower.log"
+LOG_FILE_ENV = "LUXPOWER_LOG"           # explicit file (tests, probes)
+LOG_LEVEL_ENV = "LUXPOWER_LOG_LEVEL"    # DEBUG/INFO/WARNING/ERROR, default INFO
+LOG_MAX_BYTES = 5 * 1024 * 1024         # roll at 5 MB, keep three generations
+LOG_BACKUPS = 3
+LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
+
+
+def log_path():
+    """The log file, resolved per call so LUXPOWER_DATA_DIR/LUXPOWER_LOG win."""
+    explicit = os.environ.get(LOG_FILE_ENV)
+    if explicit:
+        return explicit
+    return os.path.join(os.environ.get("LUXPOWER_DATA_DIR") or LOG_CANONICAL_DIR,
+                        LOG_FILENAME)
+
+
+def log_level():
+    """The minimum level written; an unknown value falls back to INFO."""
+    value = (os.environ.get(LOG_LEVEL_ENV) or "INFO").strip().upper()
+    return value if value in LEVELS else "INFO"
+
+
+def _log_source():
+    """The script this process is running, for the `script` field."""
+    main = sys.modules.get("__main__")
+    path = getattr(main, "__file__", None) or (sys.argv[0] if sys.argv else "")
+    name = os.path.basename(path or "")
+    return os.path.splitext(name)[0] or "luxpower"
+
+
+def _rotate_log(path, keep):
+    """Generation-shift under the writer's lock: log->.1, .1->.2, oldest dropped."""
+    for index in range(keep, 0, -1):
+        older = path if index == 1 else f"{path}.{index - 1}"
+        if os.path.exists(older):
+            os.replace(older, f"{path}.{index}")
+
+
+def log_event(level, event, **detail):
+    """Append one JSON line: ts (UTC, Z), level, script, event, then `detail`.
+
+    Silent about its own failures: a diagnostic that cannot be written must not
+    take down the job it is describing. Returns True when the record was written.
+    """
+    level = (level or "INFO").strip().upper()
+    if level not in LEVELS or LEVELS.index(level) < LEVELS.index(log_level()):
+        return False
+    record = {"ts": datetime.datetime.now(datetime.timezone.utc)
+                    .isoformat(timespec="seconds").replace("+00:00", "Z"),
+              "level": level, "script": _log_source(), "event": event}
+    record.update({k: v for k, v in detail.items() if v is not None})
+    try:
+        data = (json.dumps(record, default=str, ensure_ascii=False) + "\n").encode("utf-8")
+    except (TypeError, ValueError):
+        return False
+    path = log_path()
+    try:
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        with open(path + ".lock", "a", encoding="utf-8") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                size = os.path.getsize(path) if os.path.exists(path) else 0
+                if size and size + len(data) > LOG_MAX_BYTES:
+                    _rotate_log(path, LOG_BACKUPS)
+                with open(path, "ab") as stream:
+                    stream.write(data)
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+        return True
+    except OSError:
+        return False
 
 # Octopus Flux tariffs (p/kWh) from price-change-summary.pdf.
 FLUX_SCHEDULE = {
@@ -97,6 +187,7 @@ def load_portal_env(path=None, required=True):
             mode = os.stat(path).st_mode & 0o777
             if mode & 0o077:
                 print(f"WARNING: {path} is mode {mode:o}; expected 600", file=sys.stderr)
+                log_event("WARNING", "secret_file_mode", path=path, mode=oct(mode))
         except OSError:
             pass
     elif required:
@@ -310,11 +401,13 @@ def publish_mqtt_sensor(ha_config, object_id, state_val, config_attrs):
     err = _post_mqtt(base_url, headers, disc_payload)
     if err is not None:
         print(f"Warning: Failed MQTT discovery for {object_id}: {err}", file=sys.stderr)
+        log_event("WARNING", "mqtt_discovery_failed", object_id=object_id, error=str(err))
 
     state_payload = {"topic": state_topic, "payload": str(state_val), "retain": True}
     err = _post_mqtt(base_url, headers, state_payload)
     if err is not None:
         print(f"Warning: Failed MQTT state publish for {object_id}: {err}", file=sys.stderr)
+        log_event("WARNING", "mqtt_publish_failed", object_id=object_id, error=str(err))
 
 
 def _post_mqtt(base_url, headers, payload):
@@ -355,6 +448,7 @@ def update_ha_sensor(ha_config, entity_id, state_val, attributes=None):
             return res.status in (200, 201)
     except Exception as e:
         print(f"Failed to update HA entity {entity_id}: {e}", file=sys.stderr)
+        log_event("WARNING", "ha_sensor_update_failed", entity_id=entity_id, error=str(e))
         return False
 
 

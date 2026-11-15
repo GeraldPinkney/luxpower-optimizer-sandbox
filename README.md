@@ -176,6 +176,28 @@ The board of record is a separate repository, `GeraldPinkney/scripts-board`, che
 `/opt/data/scripts-board`. It holds the kanban board, the card detail, the board history and
 the renderer; nothing board-related lives here any more (TASK-59).
 
+### The run log (TASK-32)
+
+`logs/luxpower.log` — one JSON object per line, `ts` (UTC, `Z`) + `level` + `script` +
+`event` + details — is the durable record of what each run did. It exists because cron
+scripts are silent on success: the scheduler's execution row showed that the 2-minute sync
+was running on 11 Nov, but nothing recorded the SoC/voltage it was publishing, so a healthy
+sync and a run that had gone quiet looked the same from outside. `luxpower_common.log_event()`
+appends it; writes take an `flock` on `luxpower.log.lock` and rotate at 5 MB keeping three
+generations (`lib/logging`'s `RotatingFileHandler` can drop a line from a concurrent writer,
+and the sync runs every two minutes as its own process).
+
+It is a **mirror, never a substitute**: a diagnostic that prints to stderr still prints, so
+alert bodies are unchanged, and nothing that is silent on success starts printing. Set
+`LUXPOWER_LOG` to override the file, `LUXPOWER_DATA_DIR` to move the default, and
+`LUXPOWER_LOG_LEVEL` (`DEBUG`/`INFO`/`WARNING`/`ERROR`, default `INFO`) to change the
+threshold. Example:
+
+```sh
+jq -c 'select(.event=="sync_run") | {ts, soc, vbat, ok}' logs/luxpower.log | tail -5
+jq -r 'select(.level!="INFO") | "\(.ts) \(.level) \(.script) \(.event)"' logs/luxpower.log | tail
+```
+
 ## Repository and operations
 
 - `luxpower_optimizer.py` — planner, forecast parser and policy constants.

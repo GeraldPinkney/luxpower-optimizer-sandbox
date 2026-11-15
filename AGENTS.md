@@ -55,6 +55,10 @@ Read this before touching anything here. It is the brief for any coding agent
 - **Do not use a hash of the DB as an "unchanged" proof.** WAL checkpointing
   rewrites bytes when the file is merely opened. Use per-table row counts via
   `luxpower_db`.
+- `logs/luxpower.log` is the structured run log (TASK-32): JSONL, `log_event()` from
+  `luxpower_common`, 5 MB × 3 generations, `LUXPOWER_LOG`/`LUXPOWER_DATA_DIR`/
+  `LUXPOWER_LOG_LEVEL` overrides. It mirrors diagnostics; it never replaces a
+  stderr line or an alert body. A new diagnostic prints *and* logs.
 
 ## Style that this repo enforces
 

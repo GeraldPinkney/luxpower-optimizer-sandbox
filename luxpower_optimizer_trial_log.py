@@ -453,12 +453,17 @@ def main():
     env = load_ha_env()
     if not env.get("HA_URL") or not env.get("HA_TOKEN"):
         print("FAIL: Home Assistant credentials unavailable", file=sys.stderr)
+        lpc.log_event("ERROR", "trial_log_credentials_missing")
         return 1
     try:
-        evaluate(env, day, force=force)
+        row = evaluate(env, day, force=force)
+        lpc.log_event("INFO", "trial_log_run", day=str(day), force=force,
+                      quality=row.get("quality") if isinstance(row, dict) else None,
+                      stage1_gate=row.get("stage1_gate") if isinstance(row, dict) else None)
         return 0
     except Exception as e:
         print(f"FAIL: trial harness error for {day}: {e}", file=sys.stderr)
+        lpc.log_event("ERROR", "trial_log_failed", day=str(day), error=str(e))
         return 1
 
 

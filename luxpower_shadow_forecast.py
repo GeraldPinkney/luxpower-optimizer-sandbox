@@ -267,11 +267,16 @@ def main(argv=None):
     env = lpc.load_ha_env()
     if not env.get("HA_URL") or not env.get("HA_TOKEN"):
         print("shadow: HA_URL/HA_TOKEN not configured", file=sys.stderr)
+        lpc.log_event("ERROR", "shadow_credentials_missing")
         return 1
 
     if not args.score_only:
         day = datetime.date.fromisoformat(args.day) if args.day else None
         row = capture(day, env, dry_run=args.no_write)
+        lpc.log_event("INFO", "shadow_capture", day=str(day or ""),
+                      operating_day=(row or {}).get("operating_day"),
+                      solar_forecast_kwh=(row or {}).get("solar_forecast_kwh"),
+                      dry_run=args.no_write, captured=bool(row))
         if row and args.no_write:
             print("capture: " + ", ".join(f"{k}={v}" for k, v in row.items()))
 
@@ -289,6 +294,8 @@ def main(argv=None):
             # Keep the existing shadow job healthy, but surface experimental
             # failures on its normal stdout delivery route.
             print(f"LIVE SHADOW FAILED: {type(exc).__name__}: {exc}")
+            lpc.log_event("ERROR", "live_shadow_failed",
+                          error=f"{type(exc).__name__}: {exc}")
     return 0
 
 

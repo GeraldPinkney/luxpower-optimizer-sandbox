@@ -28,6 +28,20 @@ def store_sample():
     return os.path.join(TESTS, "fixtures", "store_sample")
 
 
+@pytest.fixture(autouse=True)
+def pinned_run_log(tmp_path, monkeypatch):
+    """TASK-32: no test run may write the deployment's run log.
+
+    The log path resolves from LUXPOWER_LOG, then LUXPOWER_DATA_DIR, then the
+    canonical logs/ directory - so an unpinned suite that exercises a warning path
+    would append to the live log (and create logs/ in a worktree). Autouse because
+    the failure is silent and the file is not part of any assertion; a suite that
+    wants a specific log path sets LUXPOWER_LOG itself and overrides this.
+    """
+    if not os.environ.get("LUXPOWER_LOG"):
+        monkeypatch.setenv("LUXPOWER_LOG", str(tmp_path / "luxpower.log"))
+
+
 @pytest.fixture
 def sample_db(tmp_path, monkeypatch):
     """A fresh v-current DB with no rows, and LUXPOWER_DB pointed at it."""
