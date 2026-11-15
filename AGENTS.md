@@ -27,9 +27,12 @@ Read this before touching anything here. It is the brief for any coding agent
 /opt/data/venvs/luxpower-tests/bin/python tests/test_repo_boundary.py
 ```
 
-- Baseline: **452 passed, 1 skipped** — the skip is the frozen-SoC check parked
-  until the HANCHU bank is replaced. A new skip is a regression unless the card
-  says otherwise.
+- Baseline: **456 passed, 1 skipped** (457 collected) at `6dda788`, measured
+  15 Nov 2026: `--junitxml` reports `tests=457 failures=0 errors=0 skipped=1`.
+  The skip is the frozen-SoC check parked until the HANCHU bank is replaced. A
+  new skip is a regression unless the card says otherwise, and a baseline
+  quoted without its commit goes stale — re-measure, do not adjust the count
+  downwards to match a red run.
 - **The planner golden fixture is byte-identical.** Never run
   `tests/test_planner_golden.py --update`. md5 of
   `tests/fixtures/planner_golden.json` is `03e7a729a124299b325aada73162e5b1`.
