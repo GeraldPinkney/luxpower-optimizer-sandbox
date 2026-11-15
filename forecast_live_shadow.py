@@ -199,12 +199,21 @@ def fetch_forecast_solar_curve(env, day, entries_fn=None):
 
 
 def live_forecast_group():
-    """Require the deployed group and cap, avoiding legacy all-entry fallback."""
+    """Require the deployed group and cap, rejecting any fallback.
+
+    P-65: the planner now narrows to a code-held EW list when its config is
+    unusable, but the shadow's whole point is to score the *configured* group -
+    a fallback curve is a different (deliberately under-scaled) series, so it
+    must stop the capture rather than be scored as if it were the deployment.
+    """
     group = opt.load_forecast_group(path=LIVE_FORECAST_GROUPS_JSON,
                                    name=opt.FORECAST_GROUP_NAME)
     if group is None:
         raise RuntimeError('live Forecast.Solar group is missing')
     name, spec = group
+    if spec.get('fallback'):
+        raise RuntimeError('live Forecast.Solar group is at the code fallback, '
+                           'not the configured group')
     try:
         cap = float(spec['cap_w'])
         scale = float(spec['forecast_scale'])

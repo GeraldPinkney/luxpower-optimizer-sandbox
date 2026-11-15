@@ -49,12 +49,20 @@ def fake_entries(entries):
 
 @pytest.fixture(autouse=True)
 def legacy_all_entries(tmp_path, monkeypatch):
-    """P-46: these cases verify per-entry mechanics with synthetic entry ids.
+    """P-46/P-65: these cases verify per-entry mechanics with synthetic entry ids.
 
-    The EW-group filter is a separate concern (tests/test_forecast_group_filter.py), so
-    force the legacy all-entries path by pointing the group config at nothing.
+    The group filter is a separate concern (tests/test_forecast_group_filter.py). Before
+    P-65 this was done by pointing the group config at nothing, which made the planner
+    sum every entry; that path no longer exists, so the group itself is stubbed to a
+    permissive one (any entry id is in it, scale 1.0, no AC cap).
     """
+    class _AnyEntries(list):
+        def __contains__(self, entry_id):
+            return True
+
     monkeypatch.setattr(lpo, "FORECAST_GROUPS_JSON", str(tmp_path / "no-such-groups.json"))
+    monkeypatch.setattr(lpo, "load_forecast_group", lambda *a, **k: ("EW", {
+        "entries": _AnyEntries(["*"]), "forecast_scale": 1.0, "cap_w": None}))
 
 
 @pytest.fixture

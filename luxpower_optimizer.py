@@ -46,6 +46,23 @@ FORECAST_GROUP_NAME = "EW"
 FORECAST_GROUPS_JSON = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                     "logs", "forecast_plane_groups.json")
 
+# P-65: the forecast group must never fail open. If the config is missing,
+# corrupt or lacks the EW group, the planner narrows to this EW entry list held
+# in code - at scale 1.0, deliberately *not* the fitted 1.25, because a fallback
+# should under-forecast rather than carry a second copy of a fitted parameter
+# that can silently diverge from the config. cap_w is the physical AC ceiling,
+# not a fitted value, so it is mirrored. If this list is ever emptied,
+# load_forecast_group() raises: no forecast beats the P-46 all-entries doubling.
+FORECAST_FALLBACK_GROUP = ("EW", {
+    "entries": ["01M5F9K2EB0JZNVT7YCVQAZV0M", "01M5F9K4DDRXFCVGXQK06D3G5B"],
+    "forecast_scale": 1.0,
+    "cap_w": 3600.0,
+})
+
+
+class ForecastGroupConfigError(RuntimeError):
+    """The forecast group is unusable and no in-code EW fallback is defined."""
+
 SOLAR_FACTOR_CLAMP = (0.6, 1.8)
 SOLAR_FACTOR_MIN_DAYS = 3
 SOLAR_FACTOR_MAX_DAYS = 14
@@ -338,32 +355,62 @@ def fetch_forecast_entries(ha_env):
     return asyncio.run(_forecast_entries(ha_env))
 
 
+def _forecast_fallback_group(reason):
+    """The EW group held in code, used when the config cannot be trusted.
+
+    P-65: returns (name, spec) with ``fallback: True`` so callers can tell a
+    narrowed-in-code forecast from a configured one. Raises rather than let the
+    caller fall back to summing every Forecast.Solar entry (the P-46 defect
+    that over-forecast by 40-80% by adding the south baseline to both EW planes).
+    """
+    group = FORECAST_FALLBACK_GROUP
+    spec = dict(group[1]) if group and len(group) > 1 and group[1] else {}
+    entries = [e for e in (spec.get("entries") or []) if e]
+    if not entries:
+        raise ForecastGroupConfigError(
+            f"forecast group config unusable ({reason}) and no EW entries are "
+            "held in code; refusing to forecast instead of summing every "
+            "Forecast.Solar entry (P-46)")
+    cap_w = spec.get("cap_w")
+    return (group[0] or FORECAST_GROUP_NAME,
+            {"entries": entries,
+             "forecast_scale": float(spec.get("forecast_scale") or 1.0),
+             "cap_w": float(cap_w) if cap_w else None,
+             "fallback": True,
+             "fallback_reason": reason})
+
+
 def load_forecast_group(path=None, name=None):
     """The plane group the planner's solar forecast is built from.
 
-    Returns (name, {"entries": [...], "forecast_scale": s, "cap_w": w}) or
-    None if the config is missing/unreadable - in which case the forecast
-    falls back to legacy all-entries behaviour and the detail dict says so,
-    so a broken config cannot silently zero the forecast.
+    Returns (name, {"entries": [...], "forecast_scale": s, "cap_w": w}) - always
+    a usable group. P-65: a missing/corrupt config or an absent/empty group now
+    narrows to the EW entries held in FORECAST_FALLBACK_GROUP at scale 1.0 and
+    warns on stderr, instead of returning None so the caller summed every
+    forecast_solar entry (south baseline plus both EW planes: the P-46
+    over-forecast, >2x on the measured day). If even the in-code EW list is
+    unavailable it raises ForecastGroupConfigError - no forecast at all is the
+    correct answer, not a doubled one.
     """
     path = path or FORECAST_GROUPS_JSON
     name = name or FORECAST_GROUP_NAME
     try:
         with open(path) as f:
             raw = json.load(f)
-    except (OSError, ValueError) as e:
-        print(f"Warning: forecast group config unreadable ({e}); "
-              "falling back to all forecast_solar entries.", file=sys.stderr)
-        return None
-    spec = raw.get(name)
-    if not spec or not spec.get("entries"):
-        print(f"Warning: no '{name}' group in {path}; falling back to all "
-              "forecast_solar entries.", file=sys.stderr)
-        return None
-    scale = float(spec.get("forecast_scale") or 1.0)
-    cap_w = spec.get("cap_w")
-    return name, {"entries": list(spec["entries"]), "forecast_scale": scale,
-                  "cap_w": float(cap_w) if cap_w else None}
+        spec = raw.get(name)
+        if not spec or not spec.get("entries"):
+            raise ValueError(f"no '{name}' group with entries in {path}")
+        scale = float(spec.get("forecast_scale") or 1.0)
+        cap_w = spec.get("cap_w")
+        return name, {"entries": list(spec["entries"]), "forecast_scale": scale,
+                      "cap_w": float(cap_w) if cap_w else None}
+    except (OSError, ValueError, TypeError, AttributeError) as e:
+        group = _forecast_fallback_group(str(e))
+        print(f"Warning: forecast group config unusable ({e}); using the "
+              f"'{group[0]}' entries held in code at scale "
+              f"{group[1]['forecast_scale']}, not the config's fitted scale.",
+              file=sys.stderr)
+        return group
 
 
 def get_hourly_solar_forecast(ha_env, day=None, return_detail=False):
@@ -386,17 +433,25 @@ def get_hourly_solar_forecast(ha_env, day=None, return_detail=False):
        hour at the group's `cap_w` AC ceiling - the same accounting the plane
        probe validates. The legacy south single-plane entry models the same
        roof; summing it with the EW planes over-forecast by 40-80%.
+    6. P-65: the group always resolves. A missing/corrupt config narrows to the
+       EW entries held in code at scale 1.0 and the detail dict carries
+       `group_source: code_fallback`; summing every entry is no longer a path.
     """
     day = day or datetime.datetime.now().astimezone().date()
     hourly = {}
-    group = load_forecast_group()
-    detail = {"day": str(day), "group": group[0] if group else "legacy_all",
-              "entries": {}}
+    group_name, group_spec = load_forecast_group()
+    detail = {"day": str(day), "group": group_name, "entries": {}}
+    # P-65: only reachable when the config was unusable and the group came from
+    # the code fallback - the forecast is then narrowed to the EW planes but is
+    # not the configured one, and the stamp says so.
+    if group_spec.get("fallback"):
+        detail["group_source"] = "code_fallback"
+        detail["fallback_reason"] = group_spec.get("fallback_reason", "")
     try:
         for entry_id, resp in fetch_forecast_entries(ha_env):
-            if group is not None and entry_id not in group[1]["entries"]:
+            if entry_id not in group_spec["entries"]:
                 detail["entries"][entry_id[:12]] = {
-                    "used": False, "reason": f"not in '{FORECAST_GROUP_NAME}' group"}
+                    "used": False, "reason": f"not in '{group_name}' group"}
                 continue
             wh = resp.get("wh_period", {}) or {}
             watts = resp.get("watts", {}) or {}
@@ -425,15 +480,15 @@ def get_hourly_solar_forecast(ha_env, day=None, return_detail=False):
         print(f"Warning: Forecast.Solar WebSocket query failed ({e}).", file=sys.stderr)
         return ({}, detail) if return_detail else {}
 
-    if group is not None:
-        # Same order as the plane probe: sum, then scale, then AC cap.
-        scale = group[1]["forecast_scale"]
-        cap_kwh = group[1]["cap_w"] / 1000.0 if group[1]["cap_w"] else None
-        hourly = {h: kwh * scale for h, kwh in hourly.items()}
-        if cap_kwh:
-            hourly = {h: min(kwh, cap_kwh) for h, kwh in hourly.items()}
-        detail["scale"] = scale
-        detail["cap_w"] = group[1]["cap_w"]
+    # Same order as the plane probe: sum, then scale, then AC cap. P-65: applied
+    # unconditionally - the group is always a real one (config or code fallback).
+    scale = group_spec["forecast_scale"]
+    cap_kwh = group_spec["cap_w"] / 1000.0 if group_spec["cap_w"] else None
+    hourly = {h: kwh * scale for h, kwh in hourly.items()}
+    if cap_kwh:
+        hourly = {h: min(kwh, cap_kwh) for h, kwh in hourly.items()}
+    detail["scale"] = scale
+    detail["cap_w"] = group_spec["cap_w"]
 
     hourly = {h: round(v, 3) for h, v in hourly.items()}
     return (hourly, detail) if return_detail else hourly

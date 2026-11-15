@@ -55,10 +55,14 @@ def sandbox(tmp_path, monkeypatch):
     monkeypatch.setattr(lpo, "BACKUP_DIR", str(tmp_path / "backups"))
     monkeypatch.setattr(lpo, "update_ha_sensor", lambda *a, **k: True)
     monkeypatch.setattr(lpo, "publish_mqtt_sensor", lambda *a, **k: True)
-    # P-46: this suite drives the planner with a synthetic "e1" entry. The EW-group
-    # entry filter is tested in tests/test_forecast_group_filter.py, so force the
-    # legacy all-entries path here.
+    # P-46/P-65: this suite drives the planner with a synthetic "e1" entry and the
+    # real group filter is tested in tests/test_forecast_group_filter.py. Since P-65
+    # a missing config narrows to the EW entries held in code instead of summing every
+    # entry, so keep the isolation by stubbing the group itself: "e1" only, scale 1.0,
+    # no AC cap - the same numbers the old all-entries path produced.
     monkeypatch.setattr(lpo, "FORECAST_GROUPS_JSON", str(tmp_path / "no-such-groups.json"))
+    monkeypatch.setattr(lpo, "load_forecast_group", lambda *a, **k: ("EW", {
+        "entries": ["e1"], "forecast_scale": 1.0, "cap_w": None}))
     return tmp_path
 
 
