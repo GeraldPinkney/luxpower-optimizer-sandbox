@@ -36,8 +36,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import luxpower_common as lpc  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+from luxpower import common as lpc  # noqa: E402
 
 LOGS = "/opt/data/scripts/logs"
 AUDIT_LOG = f"{LOGS}/luxpower_write_audit.log"

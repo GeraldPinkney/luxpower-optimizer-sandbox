@@ -2,8 +2,8 @@
 """Shared primitives for the LuxPower optimizer suite.
 
 Single source of truth for the pieces the planner
-(`luxpower_optimizer.py`) and the trial harness
-(`luxpower_optimizer_trial_log.py`) must agree on: Home Assistant access,
+(`optimizer.py`) and the trial harness
+(`trial_log.py`) must agree on: Home Assistant access,
 time-weighted energy integration, tariff tiers and the operating-day window.
 Duplicated copies of these drifted apart once already.
 """
@@ -17,7 +17,7 @@ import sys
 import urllib.parse
 import urllib.request
 
-import luxpower_db as _ldb
+from luxpower import db as _ldb
 
 HA_ENV_FILE = "/opt/data/.homeassistant.env"
 

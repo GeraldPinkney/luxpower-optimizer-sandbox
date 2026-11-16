@@ -8,13 +8,12 @@ import warnings
 from zoneinfo import ZoneInfo
 import pytest
 
-import luxpower_db as ldb
+from luxpower import db as ldb
 
 # Load the module under test from THIS checkout by path, never by `import
-# tools.verify_daily_catchup`: test_p64_catchup puts the deployment tree at sys.path[0], so a
-# name import can silently test /opt/data/scripts/tools/... instead of the file in this branch.
+# luxpower.verify_daily_catchup`: test_p64_catchup may load a separate instance.
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-MODULE_PATH = os.path.join(ROOT, "tools", "verify_daily_catchup.py")
+MODULE_PATH = os.path.join(ROOT, "src", "luxpower", "verify_daily_catchup.py")
 
 TZ = ZoneInfo("Europe/London")
 

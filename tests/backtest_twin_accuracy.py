@@ -21,9 +21,9 @@ import datetime
 import os
 import sys
 
-sys.path.insert(0, "/opt/data/scripts")
-import luxpower_common as lpc  # noqa: E402
-import luxpower_optimizer as lpo  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+from luxpower import common as lpc  # noqa: E402
+from luxpower import optimizer as lpo  # noqa: E402
 
 TRIAL_CSV = "/opt/data/scripts/logs/luxpower_optimizer_trial.csv"
 OPT_HISTORY_CSV = "/opt/data/scripts/logs/luxpower_optimizer_history.csv"

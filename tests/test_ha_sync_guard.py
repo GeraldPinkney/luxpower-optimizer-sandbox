@@ -18,8 +18,8 @@ import urllib.error
 
 import pytest
 
-import luxpower_db as ldb
-import luxpower_ha_sync as sync
+from luxpower import db as ldb
+from luxpower import ha_sync as sync
 
 pytestmark = pytest.mark.usefixtures("isolated_state")
 

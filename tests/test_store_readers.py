@@ -20,11 +20,11 @@ import os
 
 import pytest
 
-import luxpower_db as ldb
-import luxpower_ha_sync as sync
-import luxpower_optimizer as opt
-import luxpower_optimizer_trial_log as tl
-import luxpower_watch as watch
+from luxpower import db as ldb
+from luxpower import ha_sync as sync
+from luxpower import optimizer as opt
+from luxpower import trial_log as tl
+from luxpower import watch as watch
 
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 SAMPLE = os.path.join(TESTS_DIR, "fixtures", "store_sample")

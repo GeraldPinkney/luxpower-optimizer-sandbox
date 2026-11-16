@@ -13,8 +13,8 @@ stdout must not need a real login.
 """
 import pytest
 
-import luxpower_db as ldb
-import luxpower_watch as w
+from luxpower import db as ldb
+from luxpower import watch as w
 
 W000_KEY = "W000|Communication failure with battery"
 W005_KEY = "W005|Grid lost"

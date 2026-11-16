@@ -16,19 +16,21 @@ and a file nothing runs or owns.
 
 | script | job | schedule | domain |
 |---|---|---|---|
-| `luxpower_watch.py` | `6ae0822d5f69` LuxPower active-event alert | hourly *(paused)* | optimizer |
-| `luxpower_ha_sync.py` | `142cc16de963` LuxPower HA Sync | every 2m | optimizer |
-| `luxpower_trial_heartbeat.py` | `f225ccf978c6` trial heartbeat | hourly | optimizer |
-| `luxpower_shadow_forecast.py` | `7ffcd69b9010` shadow forecast score | 09:00 daily | optimizer |
+| `bin/watch.py` | `6ae0822d5f69` LuxPower active-event alert | hourly *(paused)* | optimizer |
+| `bin/ha_sync.py` | `142cc16de963` LuxPower HA Sync | every 2m | optimizer |
+| `bin/trial_heartbeat.py` | `f225ccf978c6` trial heartbeat | hourly | optimizer |
+| `bin/shadow_forecast.py` | `7ffcd69b9010` shadow forecast score | 09:00 daily | optimizer |
 | `forecast_plane_probe_daily.sh` | `8d9a3e13be9b` per-plane scoring | 00:10 daily | optimizer |
 | `forecast_daily_review.sh` | `8ba21e13338e` forecast evidence review | 09:20 daily | optimizer |
 | `luxpower_sim_pass1.sh` | `3b8531604bb2` Pass 1 *(paused)* | 02:00 | optimizer |
 | `luxpower_sim_pass2.sh` | `cad8602a8489` Pass 2 *(paused)* | 15:30 | optimizer |
 | `luxpower_trial_log.sh` | `63a580a194b9` Trial log *(paused)* | 08:00 | optimizer |
+| `bin/charts.py` | `b632e71e891c` Solar dashboard render + Nextcloud publish | 21:05 daily | optimizer |
+| `bin/verify_daily_catchup.py` | `05bb3fc9f833` P-64 close-out check | one-shot | optimizer |
 | `backup_watchdog.py` | `638b38e25a40` Backup watchdog | 04:00 daily | home-infra |
 | `container_update_check.py` | `32bc5dfc4bce` Container Update Watchdog | 06:00 daily | home-infra |
 | `container_log_watchdog.py` | `a57e764fb3fa` Container log watchdog | every 30m | home-infra |
-| `sync_nextcloud_log.py` | `7ae80a8095ae` Nextcloud log sync | every 2m | home-infra (shim) |
+| `bin/sync_nextcloud_log.py` | `7ae80a8095ae` Nextcloud log sync | every 2m | home-infra (shim) |
 
 Times above are scheduler-local and switch between GMT and BST. The daily kanban
 review (`a3abce4f95dd`, 08:30) is a prompt-only job, not a script-backed job; it works in
@@ -57,7 +59,7 @@ Tests: `/opt/hermes/.venv/bin/python3 -m unittest discover -s /opt/data/ops/test
 The forwarding tests accept `OPS_SHIM_ROOT` to test a candidate solar worktree rather than
 silently checking the deployed one. Missing external repos are a deployment error, not success.
 
-`sync_nextcloud_log.py` continues to run `/opt/data/nextcloud-tools/sync_nextcloud_log.py`;
+`bin/sync_nextcloud_log.py` continues to run `/opt/data/nextcloud-tools/sync_nextcloud_log.py`;
 its offset state and implementation stay in that repo.
 
 ## Extracted — `/opt/data/nextcloud-tools/` (its own git repo)
@@ -76,15 +78,21 @@ credential path into an unrelated service:
 
 All are stdlib-only with no imports from this repo, which is why the move needed no code change.
 
-## Libraries and tools staying here
+## Libraries, entry points, and tools staying here
 
-- **Libraries:** `luxpower_optimizer.py` (planner), `luxpower_common.py` (HA/history/tariff
-  primitives), `luxpower_optimizer_trial_log.py` (trial harness), `ha.py` (HA env/publish).
-- **CLI tools:** `generate_solar_charts.py` (dashboard), `tools/*` (write-path probes, the P-43
-  plane probe, the catch-up gate). The one-off CSV/SQLite migration and repair tools were
-  retired in TASK-60 (`docs/archive/retired-tools.md`). Non-solar CLI implementations are
-  listed under Extracted above.
-- **Tests:** `tests/*`, including the golden planner fixture.
+- **Entry points (`bin/`):** thin cron shims (`watch.py`, `ha_sync.py`, `optimizer.py`,
+  `trial_log.py`, `trial_heartbeat.py`, `shadow_forecast.py`, `charts.py`,
+  `sync_nextcloud_log.py`, `verify_daily_catchup.py`, `forecast_plane_probe.py`,
+  `forecast_daily_review.py`).
+- **Libraries (`src/luxpower/`):** `optimizer.py` (planner), `common.py` (HA/history/tariff
+  primitives), `db.py` (SQLite store), `trial_log.py` (trial harness), `ha.py` (HA env/publish),
+  `ha_sync.py`, `watch.py`, `trial_heartbeat.py`, `shadow_forecast.py`, `forecast_live_shadow.py`,
+  `forecast_plane_probe.py`, `forecast_daily_review.py`, `charts.py`, `verify_daily_catchup.py`.
+- **CLI tools (`tools/`):** write-path probes (`probe_write_path.py`,
+  `test_write_propagation.py`, `test_forced_discharge_write.py`). The one-off CSV/SQLite
+  migration and repair tools were retired in TASK-60 (`docs/archive/retired-tools.md`).
+  Non-solar CLI implementations are listed under Extracted above.
+- **Tests (`tests/`):** pytest suites, including the golden planner fixture.
 
 ## Resolved: `whatsapp-bridge/`
 

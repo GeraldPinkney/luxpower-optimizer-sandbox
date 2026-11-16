@@ -25,11 +25,9 @@ import sys
 
 import pytest
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
-import luxpower_common as lpc  # noqa: E402
-import luxpower_db as ldb  # noqa: E402
-import luxpower_optimizer as lpo  # noqa: E402
+from luxpower import common as lpc  # noqa: E402
+from luxpower import db as ldb  # noqa: E402
+from luxpower import optimizer as lpo  # noqa: E402
 
 pytestmark = pytest.mark.usefixtures("isolated_state")
 

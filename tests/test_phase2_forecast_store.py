@@ -16,7 +16,7 @@ import sqlite3
 
 import pytest
 
-import luxpower_db as ldb
+from luxpower import db as ldb
 
 SCHEMA_V2 = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                          "docs", "db", "schema_v2.sql")

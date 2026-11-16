@@ -20,9 +20,9 @@ import sqlite3
 
 import pytest
 
-import luxpower_common as lpc
-import luxpower_db as ldb
-import luxpower_shadow_forecast as shadow
+from luxpower import common as lpc
+from luxpower import db as ldb
+from luxpower import shadow_forecast as shadow
 
 
 def _v2_store(path):
@@ -71,7 +71,7 @@ def test_capture_does_not_write_after_a_failed_read(tmp_path, monkeypatch):
 
 def test_calibration_names_a_store_failure_instead_of_an_empty_log(tmp_path, monkeypatch):
     monkeypatch.setenv("LUXPOWER_DB", _unreadable_store(tmp_path))
-    import luxpower_optimizer as opt
+    from luxpower import optimizer as opt
     factor, days, source = opt.solar_calibration_factor()
     assert (factor, days) == (1.0, 0), "the plan still proceeds on the safe default"
     assert source == "store_error", \

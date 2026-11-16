@@ -32,8 +32,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import luxpower_common as lpc  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+from luxpower import common as lpc  # noqa: E402
 
 AUDIT_LOG = "/opt/data/scripts/logs/luxpower_write_audit.log"
 WRITE_PARAM = "HOLD_AC_CHARGE_SOC_LIMIT"

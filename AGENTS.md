@@ -11,7 +11,7 @@ Read this before touching anything here. It is the brief for any coding agent
    `git worktree add /opt/data/scripts-<topic> -b <branch> origin/main`.
 2. **No inverter or device writes.** Read-only only: HA REST GETs, HA WebSocket
    reads, and the LuxPower portal read path. `WRITE_ALLOWLIST` in
-   `luxpower_optimizer.py` names the six approved write categories; exercising
+   `src/luxpower/optimizer.py` names the six approved write categories; exercising
    them is an owner-only, supervised act.
 3. **The trial is paused.** Planner Pass 1/2, the trial log and the trial
    heartbeat are disabled under P-62 (battery bank awaiting replacement). Do not
@@ -56,7 +56,7 @@ Read this before touching anything here. It is the brief for any coding agent
   rewrites bytes when the file is merely opened. Use per-table row counts via
   `luxpower_db`.
 - `logs/luxpower.log` is the structured run log (TASK-32): JSONL, `log_event()` from
-  `luxpower_common`, 5 MB × 3 generations, `LUXPOWER_LOG`/`LUXPOWER_DATA_DIR`/
+  `luxpower.common`, 5 MB × 3 generations, `LUXPOWER_LOG`/`LUXPOWER_DATA_DIR`/
   `LUXPOWER_LOG_LEVEL` overrides. It mirrors diagnostics; it never replaces a
   stderr line or an alert body. A new diagnostic prints *and* logs.
 
@@ -77,11 +77,23 @@ Read this before touching anything here. It is the brief for any coding agent
 ## Map
 
 `README.md` holds the repo map and the job table (`tests/test_readme_jobs.py`
-makes it a contract). Roughly: planner `luxpower_optimizer.py`; sync
-`luxpower_ha_sync.py`; watchdog `luxpower_watch.py`; heartbeat
-`luxpower_trial_heartbeat.py`; store `luxpower_db.py`; forecast
-`luxpower_shadow_forecast.py`, `forecast_live_shadow.py`, `tools/forecast_*`;
-charts `generate_solar_charts.py`; gates `tools/verify_daily_catchup.py`.
+makes it a contract). Roughly:
+
+- `bin/` — thin cron entry points (`watch.py`, `ha_sync.py`, `optimizer.py`,
+  `trial_log.py`, `trial_heartbeat.py`, `shadow_forecast.py`, `charts.py`,
+  `sync_nextcloud_log.py`, `verify_daily_catchup.py`, `forecast_plane_probe.py`,
+  `forecast_daily_review.py`); only `bin/*.py` bootstrap `src/` on `sys.path`.
+- `src/luxpower/` — importable package: planner `optimizer.py`, sync `ha_sync.py`,
+  watchdog `watch.py`, heartbeat `trial_heartbeat.py`, trial harness `trial_log.py`,
+  store `db.py`, shared primitives `common.py`, HA helper `ha.py`, forecast
+  `shadow_forecast.py`, `forecast_live_shadow.py`, `forecast_plane_probe.py`,
+  `forecast_daily_review.py`, charts `charts.py`, gate `verify_daily_catchup.py`.
+- Root — `.sh` cron wrappers (`luxpower_sim_pass1.sh`, `luxpower_sim_pass2.sh`,
+  `luxpower_trial_log.sh`, `forecast_plane_probe_daily.sh`, `forecast_daily_review.sh`)
+  calling `bin/*.py`, plus the four `/opt/data/ops` shims (`backup_watchdog.py`,
+  `container_log_watchdog.py`, `container_update_check.py`, `github_device_auth_poll.py`).
+- `tools/` — manual write-path probes (`probe_write_path.py`,
+  `test_write_propagation.py`, `test_forced_discharge_write.py`).
 
 The kanban board is a **separate repository** (`/opt/data/scripts-board`). Do not
 edit board data or tooling from here.

@@ -5,7 +5,7 @@ import urllib.error
 
 import pytest
 
-import luxpower_trial_heartbeat as lth
+from luxpower import trial_heartbeat as lth
 
 
 class FakeResponse:

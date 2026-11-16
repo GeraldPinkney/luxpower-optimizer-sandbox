@@ -36,7 +36,7 @@ def ha_request(endpoint, method='GET', data=None):
 
 def main(argv=None) -> int:
     if argv is None:
-        argv = sys.argv[1:]
+        argv = []
     
     if len(argv) < 1:
         print("Usage: ha.py [ping | states | state <entity_id> | service <domain> <service> [json_payload]]")
@@ -79,5 +79,3 @@ def main(argv=None) -> int:
         
     return 0
 
-if __name__ == '__main__':
-    sys.exit(main())

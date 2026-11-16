@@ -15,8 +15,8 @@ import os
 
 import pytest
 
-import luxpower_common as lpc
-import luxpower_optimizer_trial_log as tl
+from luxpower import common as lpc
+from luxpower import trial_log as tl
 
 pytestmark = pytest.mark.usefixtures("isolated_state")
 
@@ -44,7 +44,7 @@ def test_the_gate_counts_a_day_once_the_schema_is_current():
 # --- fail-open fixes -------------------------------------------------------------
 
 def test_the_fail_open_fixes_are_in_place():
-    with open(os.path.join(ROOT, "luxpower_optimizer_trial_log.py"), encoding="utf-8") as f:
+    with open(os.path.join(ROOT, "src", "luxpower", "trial_log.py"), encoding="utf-8") as f:
         tlsrc = f.read()
     assert 'fnum(p2, "exportable_surplus_kwh", 0.0)' not in tlsrc, \
         "missing Pass 2 no longer becomes 0 kWh expected export"

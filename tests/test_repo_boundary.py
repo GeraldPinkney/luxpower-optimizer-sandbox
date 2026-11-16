@@ -50,19 +50,52 @@ def load_allowlist(path=ALLOWLIST):
     return {k: v for k, v in raw.items() if not k.startswith("_")}
 
 
+def _resolve_module(mod_name, root):
+    """Repo-relative file paths matching a dotted module name under root or root/src."""
+    parts = mod_name.split(".")
+    found = set()
+    for rel_prefix in ((), ("src",)):
+        for i in range(1, len(parts) + 1):
+            pkg = os.path.join(*rel_prefix, *parts[:i], "__init__.py")
+            if os.path.exists(os.path.join(root, pkg)):
+                found.add(pkg.replace(os.sep, "/"))
+        mod = os.path.join(*rel_prefix, *parts) + ".py"
+        if os.path.exists(os.path.join(root, mod)):
+            found.add(mod.replace(os.sep, "/"))
+    return found
+
+
 def local_imports(path, root=ROOT):
-    """Module names imported by `path` that exist as files in this repo."""
+    """Repo-relative .py paths imported by `path` that exist in this repo."""
     try:
         tree = ast.parse(pathlib.Path(path).read_text(encoding="utf-8"))
     except (OSError, SyntaxError):
         return set()
-    names = set()
+    found = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            names.update(a.name.split(".")[0] for a in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
-            names.add(node.module.split(".")[0])
-    return {n for n in names if os.path.exists(os.path.join(root, n + ".py"))}
+            for alias in node.names:
+                found |= _resolve_module(alias.name, root)
+        elif isinstance(node, ast.ImportFrom):
+            if node.level == 0 and node.module:
+                found |= _resolve_module(node.module, root)
+                for alias in node.names:
+                    if alias.name != "*":
+                        found |= _resolve_module(f"{node.module}.{alias.name}", root)
+            elif node.level > 0:
+                base = os.path.dirname(os.path.abspath(path))
+                for _ in range(node.level - 1):
+                    base = os.path.dirname(base)
+                parts = node.module.split(".") if node.module else []
+                pkg_dir = os.path.join(base, *parts)
+                for candidate in ([os.path.join(pkg_dir, "__init__.py"), pkg_dir + ".py"]
+                                  + [os.path.join(pkg_dir, a.name + ".py")
+                                     for a in node.names if a.name != "*"]):
+                    if os.path.exists(candidate):
+                        rel = os.path.relpath(candidate, os.path.abspath(root)).replace(os.sep, "/")
+                        if not rel.startswith(".."):
+                            found.add(rel)
+    return found
 
 
 def import_closure(entry, root=ROOT, seen=None):
@@ -71,8 +104,8 @@ def import_closure(entry, root=ROOT, seen=None):
     if entry in seen or not entry.endswith(".py"):
         return seen
     seen.add(entry)
-    for mod in local_imports(os.path.join(root, entry), root):
-        import_closure(mod + ".py", root, seen)
+    for rel_path in local_imports(os.path.join(root, entry), root):
+        import_closure(rel_path, root, seen)
     return seen
 
 

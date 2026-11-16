@@ -14,8 +14,8 @@ the original scenarios were a chain where 8c consumed the state file 8b wrote.
 """
 import pytest
 
-import luxpower_db as ldb
-import luxpower_trial_heartbeat as hb
+from luxpower import db as ldb
+from luxpower import trial_heartbeat as hb
 from heartbeat_harness import (DAY, DAY1, DAY2, HEALTHY_JOBS, at, both, evening,
                                morning)
 

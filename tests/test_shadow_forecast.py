@@ -18,10 +18,9 @@ from types import SimpleNamespace
 import pytest
 
 SCRIPTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, SCRIPTS)
-import forecast_live_shadow as live_shadow  # noqa: E402
-import luxpower_common as lpc  # noqa: E402
-import luxpower_shadow_forecast as sf  # noqa: E402
+from luxpower import forecast_live_shadow as live_shadow  # noqa: E402
+from luxpower import common as lpc  # noqa: E402
+from luxpower import shadow_forecast as sf  # noqa: E402
 
 pytestmark = pytest.mark.usefixtures("isolated_state")
 
@@ -144,7 +143,7 @@ def test_the_summary_counts_and_medians_the_scored_days(shadow):
 # --- guards -----------------------------------------------------------------------
 
 def test_the_module_never_touches_the_write_paths():
-    with open(os.path.join(SCRIPTS, "luxpower_shadow_forecast.py"), encoding="utf-8") as f:
+    with open(os.path.join(SCRIPTS, "src", "luxpower", "shadow_forecast.py"), encoding="utf-8") as f:
         src = f.read()
     assert "TRIAL_CSV" not in src and "luxpower_optimizer_history" not in src, \
         "never touches the trial or optimizer-history CSV"

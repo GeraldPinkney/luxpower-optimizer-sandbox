@@ -33,8 +33,7 @@ import time
 import urllib.parse
 import urllib.request
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import luxpower_common as lpc  # noqa: E402  (TASK-32: run log)
+from luxpower import common as lpc  # noqa: E402  (TASK-32: run log)
 
 CHROME = "/opt/data/workspace/pw/browsers/chromium_headless_shell-1234/chrome-linux/headless_shell"
 CHROME_PROFILE = "/opt/data/workspace/pw/profile"
@@ -48,7 +47,7 @@ def portal_credentials():
     Imported lazily so this module keeps working as a standalone script with no
     luxpower_common import of its own.
     """
-    import luxpower_common as lpc
+    from luxpower import common as lpc
     env = lpc.load_portal_env()
     return env["LUX_USER"], env["LUX_PASS"]
 TIMEOUT = 30
@@ -57,7 +56,7 @@ UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
 
 MUTE_FILE = os.environ.get(
     "LUXPOWER_ALERT_MUTE",
-    os.path.join(os.path.dirname(os.path.abspath(__file__)), ".luxpower_alert_mute.json"))
+    os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), ".luxpower_alert_mute.json"))
 
 
 def event_key(e):
@@ -67,7 +66,7 @@ def event_key(e):
 
 def load_mutes():
     """The mute list, from the store (TASK-55: there is no mute file)."""
-    import luxpower_db as _ldb
+    from luxpower import db as _ldb
     return _ldb.mutes()
 
 
@@ -78,7 +77,7 @@ def save_mutes(mutes):
     it. Imported lazily because this module deliberately has no luxpower_common
     dependency; `write` raises if the store does not take the row.
     """
-    import luxpower_db as _ldb
+    from luxpower import db as _ldb
     _ldb.write("mute", mutes)
 
 
@@ -207,6 +206,3 @@ def main():
                   alert='\n'.join(lines) or None)
     return 0
 
-
-if __name__ == "__main__":
-    sys.exit(main())

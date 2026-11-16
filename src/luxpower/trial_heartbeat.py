@@ -46,10 +46,9 @@ import os
 import sys
 import urllib.request
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import luxpower_common as lpc  # noqa: E402
-import luxpower_watch  # noqa: E402
-from luxpower_common import load_ha_env  # noqa: E402
+from luxpower import common as lpc  # noqa: E402
+from luxpower import watch as luxpower_watch  # noqa: E402
+from luxpower.common import load_ha_env  # noqa: E402
 
 # The data this check reads is NOT the code it ships with. Resolving paths from
 # __file__ meant that running the same code from a git worktree looked in the
@@ -601,7 +600,7 @@ def main(argv=None):
     ap.add_argument("--now", help="ISO timestamp to evaluate against (testing)")
     ap.add_argument("--data-dir", help=f"data root (default {CANONICAL_DATA_DIR})")
     ap.add_argument("--jobs-file", help=f"cron job store (default {CANONICAL_JOBS})")
-    args = ap.parse_args(argv)
+    args = ap.parse_args([] if argv is None else argv)
 
     now = datetime.datetime.fromisoformat(args.now) if args.now else None
     paths = resolve_paths(args.data_dir, args.jobs_file)
@@ -623,6 +622,3 @@ def main(argv=None):
                   alerts=len(lines) or None)
     return 0
 
-
-if __name__ == "__main__":
-    sys.exit(main())

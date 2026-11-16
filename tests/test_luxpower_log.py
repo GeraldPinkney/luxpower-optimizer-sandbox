@@ -23,9 +23,7 @@ from pathlib import Path
 import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
-
-import luxpower_common as lpc  # noqa: E402
+from luxpower import common as lpc  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -152,16 +150,17 @@ def test_rotation_never_loses_the_newest_record(log_dir, monkeypatch):
 
 def test_concurrent_processes_lose_no_record(tmp_path):
     """Separate processes, as 2-minute cron runs are: flock, not logging.handlers."""
+    src_dir = os.path.join(ROOT, "src")
     script = textwrap.dedent(f"""
         import os, sys
-        sys.path.insert(0, {ROOT!r})
-        import luxpower_common as lpc
+        sys.path.insert(0, {src_dir!r})
+        from luxpower import common as lpc
         worker = sys.argv[1]
         for index in range(50):
             assert lpc.log_event("INFO", "tick", worker=worker, index=index)
     """)
     path = tmp_path / "luxpower.log"
-    env = dict(os.environ, LUXPOWER_LOG=str(path), PYTHONPATH=ROOT)
+    env = dict(os.environ, LUXPOWER_LOG=str(path), PYTHONPATH=src_dir)
     procs = [subprocess.Popen([sys.executable, "-c", script, str(n)], env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
              for n in range(6)]
@@ -178,10 +177,11 @@ def test_concurrent_processes_lose_no_record(tmp_path):
 def test_the_script_field_names_the_running_entry_point(tmp_path):
     """Under cron the process is the script, so the field identifies the job."""
     script = tmp_path / "luxpower_probe_job.py"
+    src_dir = os.path.join(ROOT, "src")
     script.write_text(
         "import sys\n"
-        f"sys.path.insert(0, {ROOT!r})\n"
-        "import luxpower_common as lpc\n"
+        f"sys.path.insert(0, {src_dir!r})\n"
+        "from luxpower import common as lpc\n"
         "lpc.log_event('INFO', 'probe')\n", encoding="utf-8")
     path = tmp_path / "entry.log"
     proc = subprocess.run([sys.executable, str(script)], capture_output=True, text=True,
@@ -210,7 +210,7 @@ PLACEHOLDER = {"success": True, "soc": 0, "vBat": 0, "ppv": 0, "pToGrid": 0,
 @pytest.fixture
 def sync_module(monkeypatch, isolated_state):
     """The 2-minute sync with its HA side stubbed, writing the tmp log."""
-    import luxpower_ha_sync as sync
+    from luxpower import ha_sync as sync
     monkeypatch.setattr(sync, "get_ha_config", lambda: {"url": "http://ha.test", "token": "t"})
     monkeypatch.setattr(sync, "update_ha_sensor", lambda *a, **k: True)
     return sync

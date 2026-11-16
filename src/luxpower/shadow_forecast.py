@@ -56,11 +56,10 @@ import os
 import subprocess
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import luxpower_common as lpc  # noqa: E402
-import luxpower_optimizer as opt  # noqa: E402
+from luxpower import common as lpc  # noqa: E402
+from luxpower import optimizer as opt  # noqa: E402
 
-SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
+SCRIPTS_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 CAPTURE_CSV = os.path.join(SCRIPTS_DIR, "logs", "luxpower_shadow_capture.csv")
 SCORE_CSV = os.path.join(SCRIPTS_DIR, "logs", "luxpower_shadow_score.csv")
 SOLAR_POWER_ENTITY = "sensor.luxpower_solar_power"
@@ -95,7 +94,7 @@ _TABLES = {
 
 
 def _table(path):
-    import luxpower_db as ldb
+    from luxpower import db as ldb
     return _TABLES.get(os.path.abspath(path))
 
 
@@ -104,7 +103,7 @@ def read_csv(path):
     table = _table(path)
     if table is None:
         raise ValueError(f"no store table for {path!r}; the CSV fallback is gone (TASK-55)")
-    import luxpower_db as ldb
+    from luxpower import db as ldb
     return ldb.phase2_rows_safe(table) or []
     if not os.path.exists(path):
         return []
@@ -124,7 +123,7 @@ def append_row(path, row, dry_run=False):
     table = _table(path)
     if table is None:
         raise ValueError(f"no store table for {path!r}; the CSV fallback is gone (TASK-54)")
-    import luxpower_db as ldb
+    from luxpower import db as ldb
     ldb.write(table, row)
 
 
@@ -253,7 +252,7 @@ def main(argv=None):
     ap.add_argument("--score-only", action="store_true")
     ap.add_argument("--summary", type=int, metavar="N", help="median error over the last N scores")
     ap.add_argument("--no-write", action="store_true", help="report, append nothing")
-    args = ap.parse_args(argv)
+    args = ap.parse_args([] if argv is None else argv)
 
     if args.summary:
         n, med, mae = summarise(SCORE_CSV, args.summary)
@@ -288,7 +287,7 @@ def main(argv=None):
                   else f"SHADOW {row['operating_day']}: not scored ({row['notes']})")
     if not (args.summary or args.capture_only or args.score_only or args.day or args.no_write):
         try:
-            import forecast_live_shadow as live_shadow
+            from luxpower import forecast_live_shadow as live_shadow
             print(live_shadow.run(env=env))
         except Exception as exc:
             # Keep the existing shadow job healthy, but surface experimental
@@ -298,6 +297,3 @@ def main(argv=None):
                           error=f"{type(exc).__name__}: {exc}")
     return 0
 
-
-if __name__ == "__main__":
-    sys.exit(main())

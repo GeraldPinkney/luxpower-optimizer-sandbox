@@ -81,11 +81,11 @@ The optimization engine prioritizes **Minimizing Grid Spend** above **Maximizing
    - **Spend Minimization > Export Payout:** Avoiding peak import spend (saving ~35p–40p/kWh) yields higher net financial benefit than exporting battery energy for payout (25p/kWh) when accounting for round-trip efficiency losses.
 
 ### Backup before a run
-- Copy `/opt/data/scripts/luxpower_optimizer.py` to `/opt/data/scripts/backups/luxpower_optimizer.py.bak.$(date +%Y%m%dT%H%M%S)`.
+- Copy `/opt/data/scripts/src/luxpower/optimizer.py` to `/opt/data/scripts/backups/optimizer.py.bak.$(date +%Y%m%dT%H%M%S)`.
 - Ensure fallback restoration path is verified.
 
 ### SoC drift calibration
-- Update `PASS_2_EVENING` in `luxpower_optimizer.py` to compare `virtual_soc_1530` with live `sensor.luxpower_battery_soc`.
+- Update `PASS_2_EVENING` in `src/luxpower/optimizer.py` to compare `virtual_soc_1530` with live `sensor.luxpower_battery_soc`.
 - If drift $> 5\%$, re-calculate available discharge energy based on physical reality, logging the calibration event.
 
 ### Tariff schedule and arbitrage economics
@@ -112,14 +112,14 @@ and step 4 names `luxpower_post_analysis.py`, which is TASK-5 and is not built y
 0. **Full suites (always the venv interpreter - system python3 lacks `websockets`):**
    `tests/test_luxpower_optimizer.py`, `tests/test_luxpower_optimizer_forecast.py`,
    `tests/test_luxpower_optimizer_trial_log.py`, `tests/backtest_twin_accuracy.py`
-1. **Syntax & Imports:** `/opt/hermes/.venv/bin/python3 -m py_compile /opt/data/scripts/luxpower_optimizer.py`
-2. **Dry Run Pass 1:** `/opt/hermes/.venv/bin/python3 /opt/data/scripts/luxpower_optimizer.py PASS_1_MORNING`
-3. **Dry Run Pass 2:** `/opt/hermes/.venv/bin/python3 /opt/data/scripts/luxpower_optimizer.py PASS_2_EVENING`
+1. **Syntax & Imports:** `/opt/hermes/.venv/bin/python3 -m py_compile /opt/data/scripts/bin/optimizer.py /opt/data/scripts/src/luxpower/optimizer.py`
+2. **Dry Run Pass 1:** `/opt/hermes/.venv/bin/python3 /opt/data/scripts/bin/optimizer.py PASS_1_MORNING`
+3. **Dry Run Pass 2:** `/opt/hermes/.venv/bin/python3 /opt/data/scripts/bin/optimizer.py PASS_2_EVENING`
 4. **Analysis Script Probe:** `/opt/hermes/.venv/bin/python3 /opt/data/scripts/luxpower_post_analysis.py --window 6h`
 5. **JSON & CSV Integrity:** Verify output formatting and sensor state updates in Home Assistant.
 
 #### Rollback
-- If any test exits with non-zero exit code or fails validation, automatically restore `/opt/data/scripts/luxpower_optimizer.py` from backup.
+- If any test exits with non-zero exit code or fails validation, automatically restore `/opt/data/scripts/src/luxpower/optimizer.py` from backup.
 - Clean up any temporary files created during testing.
 
 ## Scheduled jobs
@@ -132,21 +132,21 @@ deliberately absent — it changes without a commit, so read it from the job sto
 
 | Schedule | Script | Job |
 |---|---|---|
-| every 2m | `luxpower_ha_sync.py` | LuxPower HA Sync Service |
-| every 2m | `sync_nextcloud_log.py` | Nextcloud Log Sync for CrowdSec |
+| every 2m | `bin/ha_sync.py` | LuxPower HA Sync Service |
+| every 2m | `bin/sync_nextcloud_log.py` | Nextcloud Log Sync for CrowdSec |
 | every 30m | `container_log_watchdog.py` | Container log watchdog (P-53) |
-| every 60m | `luxpower_watch.py` | LuxPower active-event alert |
-| every 60m | `luxpower_trial_heartbeat.py` | LuxPower trial heartbeat |
+| every 60m | `bin/watch.py` | LuxPower active-event alert |
+| every 60m | `bin/trial_heartbeat.py` | LuxPower trial heartbeat |
 | 00:10 daily | `forecast_plane_probe_daily.sh` | Forecast.Solar per-plane scoring (P-43) |
 | 02:00 daily | `luxpower_sim_pass1.sh` | LuxPower Optimizer Simulation - Pass 1 |
 | 04:00 daily | `backup_watchdog.py` | Backup watchdog |
 | 06:00 daily | `container_update_check.py` | Container Update Watchdog |
 | 08:00 daily | `luxpower_trial_log.sh` | LuxPower Optimizer Trial Log (Stage 0) |
-| 09:00 daily | `luxpower_shadow_forecast.py` | LuxPower shadow forecast score |
+| 09:00 daily | `bin/shadow_forecast.py` | LuxPower shadow forecast score |
 | 09:20 daily | `forecast_daily_review.sh` | Forecast performance daily review (P-41) |
 | 15:30 daily | `luxpower_sim_pass2.sh` | LuxPower Optimizer Simulation - Pass 2 |
-| 21:05 daily | `generate_solar_charts.py` | Solar dashboard render + Nextcloud publish |
-| one-shot | `tools/verify_daily_catchup.py` | P-64 close-out check |
+| 21:05 daily | `bin/charts.py` | Solar dashboard render + Nextcloud publish |
+| one-shot | `bin/verify_daily_catchup.py` | P-64 close-out check |
 
 Prompt jobs (the daily kanban review, the Nextcloud log reviews and the resume
 reminders) carry no script and are not listed here.
@@ -155,19 +155,12 @@ reminders) carry no script and are not listed here.
 
 | Path | What lives there |
 |---|---|
-| `luxpower_optimizer.py` | the planner: simulation, plan, CSV/HA publish |
-| `luxpower_common.py` | shared HA/portal primitives, env loading, thresholds |
-| `luxpower_db.py` | the SQLite store: schema, import, readers, parity |
-| `luxpower_optimizer_trial_log.py` | Stage 1 trial measurement and gate |
-| `luxpower_ha_sync.py` | 2-minute portal → HA telemetry sync |
-| `luxpower_watch.py` | active-event alerting |
-| `luxpower_trial_heartbeat.py` | trial health heartbeat |
-| `luxpower_shadow_forecast.py`, `forecast_live_shadow.py` | forecast shadow capture and scoring |
-| `generate_solar_charts.py` | dashboard render and Nextcloud publish |
-| `ha.py` | small HA helper used by the chart tool |
-| `*_watchdog.py`, `container_update_check.py`, `github_device_auth_poll.py`, `sync_nextcloud_log.py` | five-line cron shims; the implementations live in `/opt/data/ops/` |
-| `tools/` | human-run gates and probes (catch-up check, write-path probes, forecast probes) |
-| `tests/` | pytest suites, one per module, plus the golden planner fixture |
+| `bin/` | thin cron entry points (`watch.py`, `ha_sync.py`, `optimizer.py`, `trial_log.py`, `trial_heartbeat.py`, `shadow_forecast.py`, `charts.py`, `sync_nextcloud_log.py`, `verify_daily_catchup.py`, `forecast_plane_probe.py`, `forecast_daily_review.py`) |
+| `src/luxpower/` | importable library package (`optimizer.py`, `common.py`, `db.py`, `trial_log.py`, `ha_sync.py`, `watch.py`, `trial_heartbeat.py`, `shadow_forecast.py`, `forecast_live_shadow.py`, `forecast_plane_probe.py`, `forecast_daily_review.py`, `charts.py`, `verify_daily_catchup.py`, `ha.py`) |
+| `*.sh` | cron shell wrappers calling `bin/optimizer.py`, `bin/trial_log.py`, `bin/forecast_plane_probe.py`, `bin/forecast_daily_review.py` |
+| `*_watchdog.py`, `container_update_check.py`, `github_device_auth_poll.py` | five-line `/opt/data/ops/` compatibility shims at repo root; `bin/sync_nextcloud_log.py` delegates to `/opt/data/nextcloud-tools/` |
+| `tools/` | human-run write-path probes (`probe_write_path.py`, `test_write_propagation.py`, `test_forced_discharge_write.py`) |
+| `tests/` | pytest suites (`pythonpath = src` in `pytest.ini`), plus the golden planner fixture |
 | `docs/` | design notes, reviews and the DB schema |
 | `logs/` | runtime store and logs (gitignored) |
 | `backups/` | timestamped backups and pre-deploy tarballs (gitignored) |
@@ -182,7 +175,7 @@ the renderer; nothing board-related lives here any more (TASK-59).
 `event` + details — is the durable record of what each run did. It exists because cron
 scripts are silent on success: the scheduler's execution row showed that the 2-minute sync
 was running on 11 Nov, but nothing recorded the SoC/voltage it was publishing, so a healthy
-sync and a run that had gone quiet looked the same from outside. `luxpower_common.log_event()`
+sync and a run that had gone quiet looked the same from outside. `luxpower.common.log_event()`
 appends it; writes take an `flock` on `luxpower.log.lock` and rotate at 5 MB keeping three
 generations (`lib/logging`'s `RotatingFileHandler` can drop a line from a concurrent writer,
 and the sync runs every two minutes as its own process).
@@ -200,12 +193,12 @@ jq -r 'select(.level!="INFO") | "\(.ts) \(.level) \(.script) \(.event)"' logs/lu
 
 ## Repository and operations
 
-- `luxpower_optimizer.py` — planner, forecast parser and policy constants.
-- `luxpower_common.py` — shared history, tariff and CSV-schema helpers.
-- `luxpower_optimizer_trial_log.py` — trial measurement and advisory Stage 1 gate.
-- `luxpower_trial_heartbeat.py` — once-per-condition alerts and recovery notices.
-- `luxpower_shadow_forecast.py`, `tools/forecast_plane_probe.py` — solar-only evidence.
-- `luxpower_ha_sync.py`, `luxpower_watch.py` — HA telemetry and event alerts.
+- `src/luxpower/optimizer.py` — planner, forecast parser and policy constants.
+- `src/luxpower/common.py` — shared history, tariff and CSV-schema helpers.
+- `src/luxpower/trial_log.py` — trial measurement and advisory Stage 1 gate.
+- `src/luxpower/trial_heartbeat.py` — once-per-condition alerts and recovery notices.
+- `src/luxpower/shadow_forecast.py`, `src/luxpower/forecast_plane_probe.py` — solar-only evidence.
+- `src/luxpower/ha_sync.py`, `src/luxpower/watch.py` — HA telemetry and event alerts.
 - `tools/` — diagnostics and manual probes; some probes can write.
 - `tests/` — standalone test scripts and golden planner fixture.
 - The board is **not here.** It is its own repository, `GeraldPinkney/scripts-board`, checked
@@ -229,7 +222,7 @@ Cron executes the **working tree** at `/opt/data/scripts`, not an abstract commi
 Keep it on `main`; make changes in a separate worktree, test, use a PR, then
 fast-forward the clean deployment checkout. Runtime logs are gitignored. Secrets
 must not be versioned. The portal login lives in `/opt/data/.luxpower.env` (mode 600,
-`LUX_USER` and `LUX_PASS`), read through `luxpower_common.load_portal_env()`; no script
+`LUX_USER` and `LUX_PASS`), read through `luxpower.common.load_portal_env()`; no script
 carries a literal (TASK-36). A missing key fails the job with one line naming the file
 rather than logging in with an empty password. The old literals remain in git history
 by owner decision - rotation, not deletion, is what would retire them.

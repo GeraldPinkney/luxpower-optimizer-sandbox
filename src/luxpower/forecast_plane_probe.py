@@ -25,12 +25,11 @@ import os
 import sys
 import urllib.request
 
-SCRIPTS_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, SCRIPTS_DIR)
+SCRIPTS_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import luxpower_optimizer as opt                      # noqa: E402
-import luxpower_common as lpc                          # noqa: E402
-from ha import load_env                                # noqa: E402
+from luxpower import optimizer as opt                      # noqa: E402
+from luxpower import common as lpc                          # noqa: E402
+from luxpower.ha import load_env                           # noqa: E402
 
 LOGS = os.path.join(SCRIPTS_DIR, "logs")
 CAPTURE_CSV = os.path.join(LOGS, "forecast_planes_capture.csv")
@@ -118,7 +117,7 @@ _TABLES = {
 
 def _table(path):
     """The SQLite table backing this CSV, or None for an ad-hoc path (tests)."""
-    import luxpower_db as ldb
+    from luxpower import db as ldb
     return _TABLES.get(os.path.abspath(path))
 
 
@@ -127,7 +126,7 @@ def _read(path):
     table = _table(path)
     if table is None:
         raise ValueError(f"no store table for {path!r}; the CSV fallback is gone (TASK-55)")
-    import luxpower_db as ldb
+    from luxpower import db as ldb
     return ldb.phase2_rows_safe(table) or []
 
 
@@ -136,7 +135,7 @@ def _append(path, row):
     table = _table(path)
     if table is None:
         raise ValueError(f"no store table for {path!r}; the CSV fallback is gone (TASK-54)")
-    import luxpower_db as ldb
+    from luxpower import db as ldb
     ldb.write(table, row)
 
 
@@ -350,6 +349,3 @@ def main(argv):
         print(report())
     return 0
 
-
-if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))

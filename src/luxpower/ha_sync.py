@@ -33,7 +33,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-import luxpower_common as lpc
+from luxpower import common as lpc
 
 HA_ENV_FILE = "/opt/data/.homeassistant.env"
 
@@ -78,7 +78,7 @@ REQUIRED_RUNTIME_FIELDS = ("soc", "vBat", "ppv", "pToGrid", "pToUser",
 
 STATE_FILE = os.environ.get(
     "LUXPOWER_SYNC_STATE",
-    os.path.join(os.path.dirname(os.path.abspath(__file__)), ".luxpower_sync_state.json"))
+    os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), ".luxpower_sync_state.json"))
 
 
 def get_ha_config():
@@ -421,6 +421,3 @@ def run_cli(fetch=None):
     lpc.log_event("ERROR", "sync_completed_with_errors")
     return 1
 
-
-if __name__ == "__main__":
-    sys.exit(run_cli())

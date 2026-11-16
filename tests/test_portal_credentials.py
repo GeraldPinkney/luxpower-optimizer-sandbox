@@ -17,9 +17,9 @@ from contextlib import redirect_stderr, redirect_stdout
 
 import pytest
 
-import luxpower_common as lpc
-import luxpower_ha_sync as sync
-import luxpower_watch as watch
+from luxpower import common as lpc
+from luxpower import ha_sync as sync
+from luxpower import watch as watch
 
 SCRIPTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SECRET = "s3cret-value-xyz"
@@ -79,12 +79,12 @@ def test_world_readable_file_is_called_out(tmp_path):
     with redirect_stderr(buf):
         lpc.load_portal_env(loose)
     assert "600" in buf.getvalue(), f"a world-readable file is called out {buf.getvalue()}"
-    source = pathlib.Path(SCRIPTS, "luxpower_common.py").read_text()
+    source = pathlib.Path(SCRIPTS, "src", "luxpower", "common.py").read_text()
     assert SECRET not in buf.getvalue() and SECRET not in source, \
         "no message ever contains the value"
 
 
-@pytest.mark.parametrize("rel", ["luxpower_ha_sync.py", "luxpower_watch.py",
+@pytest.mark.parametrize("rel", ["src/luxpower/ha_sync.py", "src/luxpower/watch.py",
                                  "tools/probe_write_path.py", "tools/test_write_propagation.py"])
 def test_no_credential_literal_remains(rel):
     src = pathlib.Path(SCRIPTS, rel).read_text(encoding="utf-8")

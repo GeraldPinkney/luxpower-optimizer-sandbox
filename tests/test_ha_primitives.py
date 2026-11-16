@@ -14,7 +14,7 @@ import json
 
 import pytest
 
-import luxpower_common as lpc
+from luxpower import common as lpc
 
 
 class FakeResponse:

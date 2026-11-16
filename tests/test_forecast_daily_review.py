@@ -8,24 +8,12 @@ by hand is monkeypatched, and the runner is gone:
 """
 
 import datetime
-import importlib.util
-import os
 
 import pytest
-import sys
 
 pytestmark = pytest.mark.usefixtures("isolated_state")
 
-
-HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(HERE)
-sys.path.insert(0, ROOT)
-sys.path.insert(0, os.path.join(ROOT, "tools"))
-
-spec = importlib.util.spec_from_file_location(
-    "fdr", os.path.join(ROOT, "tools", "forecast_daily_review.py"))
-fdr = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(fdr)
+from luxpower import forecast_daily_review as fdr  # noqa: E402
 
 DAY = datetime.date(2026, 10, 26)
 
@@ -71,7 +59,7 @@ def test_score_day_loo_fit_and_append():
 
 def test_review_table_and_streak():
     # TASK-54: seed the two stores the review reads instead of two CSVs.
-    import luxpower_db as ldb
+    from luxpower import db as ldb
     ldb.write("luxpower_shadow_score", {"computed_at": "t1", "operating_day": "2026-10-25",
                                         "solar_error_pct": 57.4, "notes": ""})
     ldb.write("luxpower_shadow_score", {"computed_at": "t2", "operating_day": "2026-10-26",

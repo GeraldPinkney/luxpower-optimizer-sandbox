@@ -11,9 +11,7 @@ from unittest.mock import patch
 
 import pytest
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
-import forecast_live_shadow as shadow  # noqa: E402
+from luxpower import forecast_live_shadow as shadow
 
 pytestmark = pytest.mark.usefixtures("isolated_state")
 

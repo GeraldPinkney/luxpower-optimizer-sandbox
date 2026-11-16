@@ -1,20 +1,15 @@
 """Offline error/absence branches: a failed source must not become a valid forecast."""
 import datetime as dt
-import importlib.util
 import io
 import json
-from pathlib import Path
 from urllib.parse import parse_qs
 
 import pytest
 
-import forecast_live_shadow as shadow
-import luxpower_watch as watch
+from luxpower import forecast_live_shadow as shadow
+from luxpower import forecast_plane_probe as probe
+from luxpower import watch as watch
 
-ROOT = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location("plane_probe_edges", ROOT / "tools/forecast_plane_probe.py")
-probe = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(probe)
 DAY = dt.date(2026, 11, 8)
 
 

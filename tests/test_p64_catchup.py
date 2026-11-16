@@ -25,12 +25,7 @@ import sys
 import pytest
 
 SCRIPTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, SCRIPTS)
-# Pin the checkout's store module before any load(): verify_daily_catchup inserts its
-# own P64_ROOT at sys.path[0] and then imports luxpower_db, so with the liveseed cases
-# (P64_ROOT=/opt/data/scripts) a run of this file alone would otherwise import and test
-# the *deployment* copy. Importing it here puts the checkout's copy in sys.modules first.
-import luxpower_db  # noqa: E402,F401
+from luxpower import db  # noqa: E402,F401
 
 LIVE = os.environ.get("LUXPOWER_LIVE", "/opt/data/scripts")
 LIVE_DB = os.path.join(LIVE, "logs", "luxpower.db")
@@ -39,12 +34,12 @@ needs_store = pytest.mark.skipif(not os.path.exists(LIVE_DB),
 
 
 def load(monkeypatch, root=LIVE, db=LIVE_DB):
-    """Import tools/verify_daily_catchup.py with its paths pointed at `root`/`db`."""
+    """Import src/luxpower/verify_daily_catchup.py with its paths pointed at `root`/`db`."""
     monkeypatch.setenv("P64_ROOT", root)
     monkeypatch.setenv("P64_DB", db)
     monkeypatch.setenv("LUXPOWER_LIVE", root)
     spec = importlib.util.spec_from_file_location(
-        "verify_daily_catchup", os.path.join(SCRIPTS, "tools", "verify_daily_catchup.py"))
+        "verify_daily_catchup", os.path.join(SCRIPTS, "src", "luxpower", "verify_daily_catchup.py"))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -106,7 +101,7 @@ def test_missing_runs_for_the_three_daily_jobs_are_reported(monkeypatch):
 @pytest.fixture
 def sample_parity(monkeypatch, tmp_path, store_sample):
     """The sample store and the module pointed at it, so parity has both sides."""
-    import luxpower_db as ldb
+    from luxpower import db as ldb
     db = str(tmp_path / "sample.db")
     con = ldb.connect(db)
     ldb.ensure_schema(con)

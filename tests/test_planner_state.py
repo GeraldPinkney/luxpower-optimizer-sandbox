@@ -3,8 +3,8 @@ import json
 import os
 import pytest
 
-import luxpower_optimizer
-import luxpower_db
+from luxpower import optimizer as luxpower_optimizer
+from luxpower import db as luxpower_db
 
 @pytest.fixture
 def tmp_db(tmp_path, monkeypatch):

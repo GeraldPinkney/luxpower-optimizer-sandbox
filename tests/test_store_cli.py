@@ -12,15 +12,15 @@ import sys
 
 import pytest
 
-import luxpower_db as ldb
+from luxpower import db as ldb
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CLI = os.path.join(ROOT, "luxpower_db.py")
+CLI = os.path.join(ROOT, "src", "luxpower", "db.py")
 
 
 def _run(*args, cwd=ROOT):
     """Run the CLI in a subprocess, as cron and a human would."""
-    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONPATH=os.path.join(ROOT, "src"))
     return subprocess.run([sys.executable, CLI, *args], capture_output=True, text=True,
                           cwd=cwd, env=env, timeout=120)
 
@@ -179,7 +179,7 @@ def test_a_killed_migration_can_be_rerun_without_losing_history(tmp_path):
         con.close()
     script = '''
 import sys
-import luxpower_db as db
+from luxpower import db
 con = db.connect(sys.argv[1])
 def trace(sql):
     if sql.strip().upper().startswith('CREATE VIEW V_OPTIMIZER_HISTORY_CSV'):
@@ -190,6 +190,7 @@ db.migrate_v4(con)
 '''
     proc = subprocess.Popen([sys.executable, '-c', script, path], cwd=ROOT,
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            env=dict(os.environ, PYTHONPATH=os.path.join(ROOT, "src")),
                             text=True)
     try:
         with selectors.DefaultSelector() as selector:

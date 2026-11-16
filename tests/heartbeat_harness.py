@@ -19,8 +19,8 @@ import datetime
 import json
 import os
 
-import luxpower_trial_heartbeat as hb
-import luxpower_watch as w
+from luxpower import trial_heartbeat as hb
+from luxpower import watch as w
 
 # The history schema the heartbeat reads: timestamp + execution_pass are the two it
 # parses, the rest is the real producer's shape so a schema change is visible here.
@@ -126,7 +126,7 @@ class HeartbeatHarness:
         # TASK-54: the store is the only writer, so the harness owns one. It is a test
         # input now, not a switch consulted inside the readers - a case that never
         # points LUXPOWER_DB at a tmp file would write the deployment store.
-        import luxpower_db as ldb
+        from luxpower import db as ldb
         self.db = str(tmp_path / "harness.db")
         con = ldb.connect(self.db)
         ldb.ensure_schema(con)
@@ -152,7 +152,7 @@ class HeartbeatHarness:
     # The heartbeat state lives in the store since TASK-54; there is no state file to
     # read, write or remove, so these go through the same functions the module uses.
     def reset_state(self):
-        import luxpower_db as ldb
+        from luxpower import db as ldb
         con = ldb.connect(self.db)
         try:
             con.execute("delete from heartbeat_alert_state")
@@ -162,7 +162,7 @@ class HeartbeatHarness:
         return {}
 
     def read_state(self):
-        import luxpower_db as ldb
+        from luxpower import db as ldb
         return ldb.heartbeat_state() or {}
 
     def write_state(self, state):

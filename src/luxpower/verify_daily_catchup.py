@@ -26,9 +26,8 @@ import sqlite3
 import sys
 from zoneinfo import ZoneInfo
 
-ROOT = os.environ.get("P64_ROOT") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
-import luxpower_db as ldb  # noqa: E402
+ROOT = os.environ.get("P64_ROOT") or os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from luxpower import db as ldb  # noqa: E402
 
 TZ = ZoneInfo("Europe/London")
 DB = os.environ.get("P64_DB") or os.path.join(ROOT, "logs", "luxpower.db")
@@ -195,7 +194,7 @@ def check_output_today(now, problems):
 def main(argv=None, now=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--json", action="store_true", help="machine-readable result")
-    args = ap.parse_args(argv)
+    args = ap.parse_args([] if argv is None else argv)
 
     if now is None:
         now = dt.datetime.now(TZ)
@@ -222,6 +221,3 @@ def main(argv=None, now=None):
         print(line if not problems else "\n".join(["P-64 close-out FAILED:", *problems]))
     return 0 if not problems else 1
 
-
-if __name__ == "__main__":
-    sys.exit(main())

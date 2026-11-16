@@ -23,11 +23,9 @@ import sys
 import urllib.parse
 import urllib.request
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import luxpower_common as lpc  # noqa: E402
+from luxpower import common as lpc  # noqa: E402
 
-LOGS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "logs")
+LOGS = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "logs")
 ALT_SCORES_CSV = os.path.join(LOGS, "forecast_alt_scores.csv")
 SHADOW_SCORES_CSV = os.path.join(LOGS, "luxpower_shadow_score.csv")
 LAT = float(os.environ.get("HOME_LAT", "51.4357051"))
@@ -69,7 +67,7 @@ _TABLES = {}
 
 
 def _table(path):
-    import luxpower_db as ldb
+    from luxpower import db as ldb
     _TABLES.setdefault(os.path.abspath(ALT_SCORES_CSV), "forecast_alt_scores")
     _TABLES.setdefault(os.path.abspath(os.path.join(LOGS, "luxpower_shadow_score.csv")),
                        "luxpower_shadow_score")
@@ -81,7 +79,7 @@ def _read(path):
     table = _table(path)
     if table is None:
         raise ValueError(f"no store table for {path!r}; the CSV fallback is gone (TASK-55)")
-    import luxpower_db as ldb
+    from luxpower import db as ldb
     return ldb.phase2_rows_safe(table) or []
 
 
@@ -90,7 +88,7 @@ HA_ENV_FILE = "/opt/data/.homeassistant.env"
 
 def actual_kwh(day, history_fn=None):
     """Measured PV energy for `day` via the same path the plane probe uses."""
-    import forecast_plane_probe as probe
+    from luxpower import forecast_plane_probe as probe
     history_fn = history_fn or lpc.fetch_history
     env = lpc.load_ha_env(HA_ENV_FILE)
     if not env.get("HA_URL"):
@@ -123,7 +121,7 @@ def score_alt_day(day, ghi_by_hour, actual, history_k=None):
         "actual_kwh": round(actual, 3),
         "error_pct": round((forecast - actual) / actual * 100.0, 1),
     }
-    import luxpower_db as ldb
+    from luxpower import db as ldb
     ldb.write("forecast_alt_scores", row)
     return row
 
@@ -178,7 +176,3 @@ def main(argv):
         score_alt_day(day, ghi, actual, history_k=history_k)
     print(review())
     return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))

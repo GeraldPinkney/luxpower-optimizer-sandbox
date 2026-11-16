@@ -14,8 +14,8 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-import luxpower_common as lpc
-import luxpower_optimizer as opt
+from luxpower import common as lpc
+from luxpower import optimizer as opt
 
 LONDON = ZoneInfo("Europe/London")
 NOW = datetime.datetime(2026, 11, 13, 15, 0, tzinfo=datetime.timezone.utc)

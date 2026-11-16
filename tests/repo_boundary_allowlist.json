@@ -24,6 +24,68 @@
   "cron_job": "32bc5dfc4bce",
   "reason": "compatibility shim only; Docker registry update checks implementation and tests live in /opt/data/ops"
  },
+ "bin/charts.py": {
+  "role": "cron_entry",
+  "owner": "optimizer",
+  "cron_job": "b632e71e891c",
+  "reason": "entry point: renders the LuxPower dashboard HTML and publishes it to Nextcloud hermes_dir (daily 21:05)"
+ },
+ "bin/forecast_daily_review.py": {
+  "role": "cli_tool",
+  "owner": "optimizer",
+  "reason": "entry point invoked by forecast_daily_review.sh (P-41)"
+ },
+ "bin/forecast_plane_probe.py": {
+  "role": "cli_tool",
+  "owner": "optimizer",
+  "reason": "entry point invoked by forecast_plane_probe_daily.sh (P-43)"
+ },
+ "bin/ha_sync.py": {
+  "role": "cron_entry",
+  "owner": "optimizer",
+  "cron_job": "142cc16de963",
+  "reason": "entry point: 2-minute telemetry sync into Home Assistant"
+ },
+ "bin/optimizer.py": {
+  "role": "cli_tool",
+  "owner": "optimizer",
+  "reason": "entry point invoked by luxpower_sim_pass1.sh and luxpower_sim_pass2.sh"
+ },
+ "bin/shadow_forecast.py": {
+  "role": "cron_entry",
+  "owner": "optimizer",
+  "cron_job": "7ffcd69b9010",
+  "reason": "entry point: daily shadow forecast capture then score"
+ },
+ "bin/sync_nextcloud_log.py": {
+  "role": "shim_external",
+  "owner": "home-infra",
+  "cron_job": "7ae80a8095ae",
+  "reason": "cron requires a script under this directory; implementation lives in /opt/data/nextcloud-tools"
+ },
+ "bin/trial_heartbeat.py": {
+  "role": "cron_entry",
+  "owner": "optimizer",
+  "cron_job": "f225ccf978c6",
+  "reason": "entry point: hourly trial watchdog"
+ },
+ "bin/trial_log.py": {
+  "role": "cli_tool",
+  "owner": "optimizer",
+  "reason": "entry point invoked by luxpower_trial_log.sh"
+ },
+ "bin/verify_daily_catchup.py": {
+  "role": "cron_entry",
+  "owner": "optimizer",
+  "cron_job": "05bb3fc9f833",
+  "reason": "entry point: P-64 close-out check"
+ },
+ "bin/watch.py": {
+  "role": "cron_entry",
+  "owner": "optimizer",
+  "cron_job": "6ae0822d5f69",
+  "reason": "entry point: hourly inverter active-event watcher"
+ },
  "forecast_daily_review.sh": {
   "role": "cron_entry",
   "owner": "optimizer",
@@ -36,53 +98,10 @@
   "cron_job": "8d9a3e13be9b",
   "reason": "daily per-plane Forecast.Solar scoring (P-43)"
  },
- "generate_solar_charts.py": {
-  "role": "cron_entry",
-  "owner": "optimizer",
-  "cron_job": "b632e71e891c",
-  "reason": "renders the LuxPower dashboard HTML and publishes it to Nextcloud hermes_dir (daily 21:05)"
- },
  "github_device_auth_poll.py": {
   "role": "cli_tool",
   "owner": "dev-tooling",
   "reason": "manual compatibility shim only; device-flow helper lives in /opt/data/ops"
- },
- "ha.py": {
-  "role": "library",
-  "owner": "optimizer",
-  "reason": "Home Assistant env loading and publishing primitives"
- },
- "luxpower_common.py": {
-  "role": "library",
-  "owner": "optimizer",
-  "reason": "shared HA/history/tariff primitives"
- },
- "luxpower_db.py": {
-  "role": "library",
-  "owner": "optimizer",
-  "reason": "P-64 SQLite contract: schema apply, row upserts, source import and parity; imported by luxpower_common and the two tools"
- },
- "luxpower_ha_sync.py": {
-  "role": "cron_entry",
-  "owner": "optimizer",
-  "cron_job": "142cc16de963",
-  "reason": "2-minute telemetry sync into Home Assistant"
- },
- "luxpower_optimizer.py": {
-  "role": "library",
-  "owner": "optimizer",
-  "reason": "the planner; run by the pass shells and imported by every optimizer tool"
- },
- "luxpower_optimizer_trial_log.py": {
-  "role": "library",
-  "owner": "optimizer",
-  "reason": "trial harness; run by luxpower_trial_log.sh"
- },
- "luxpower_shadow_forecast.py": {
-  "role": "cron_entry",
-  "owner": "optimizer",
-  "cron_job": "7ffcd69b9010",
-  "reason": "daily shadow forecast capture then score"
  },
  "luxpower_sim_pass1.sh": {
   "role": "cron_entry",
@@ -96,29 +115,86 @@
   "cron_job": "cad8602a8489",
   "reason": "Pass 2 evening planner run (paused during the battery fault)"
  },
- "luxpower_trial_heartbeat.py": {
-  "role": "cron_entry",
-  "owner": "optimizer",
-  "cron_job": "f225ccf978c6",
-  "reason": "hourly trial watchdog"
- },
  "luxpower_trial_log.sh": {
   "role": "cron_entry",
   "owner": "optimizer",
   "cron_job": "63a580a194b9",
   "reason": "Stage 0 trial logger (paused during the battery fault)"
  },
- "luxpower_watch.py": {
-  "role": "cron_entry",
+ "src/luxpower/__init__.py": {
+  "role": "library",
   "owner": "optimizer",
-  "cron_job": "6ae0822d5f69",
-  "reason": "hourly inverter active-event watcher"
+  "reason": "luxpower package root"
  },
- "sync_nextcloud_log.py": {
-  "role": "shim_external",
-  "owner": "home-infra",
-  "cron_job": "7ae80a8095ae",
-  "reason": "cron requires a script under this directory; implementation lives in /opt/data/nextcloud-tools"
+ "src/luxpower/charts.py": {
+  "role": "library",
+  "owner": "optimizer",
+  "reason": "renders the LuxPower dashboard HTML and publishes it to Nextcloud hermes_dir"
+ },
+ "src/luxpower/common.py": {
+  "role": "library",
+  "owner": "optimizer",
+  "reason": "shared HA/history/tariff primitives"
+ },
+ "src/luxpower/db.py": {
+  "role": "library",
+  "owner": "optimizer",
+  "reason": "P-64 SQLite contract: schema apply, row upserts, source import and parity"
+ },
+ "src/luxpower/forecast_daily_review.py": {
+  "role": "library",
+  "owner": "optimizer",
+  "reason": "daily forecast performance review + Open-Meteo alternative side-by-side (P-41)"
+ },
+ "src/luxpower/forecast_live_shadow.py": {
+  "role": "library",
+  "owner": "optimizer",
+  "reason": "day-ahead comparison of planner and live Open-Meteo forecasts (P-60)"
+ },
+ "src/luxpower/forecast_plane_probe.py": {
+  "role": "library",
+  "owner": "optimizer",
+  "reason": "per-plane Forecast.Solar accuracy probe (P-43)"
+ },
+ "src/luxpower/ha.py": {
+  "role": "library",
+  "owner": "optimizer",
+  "reason": "Home Assistant env loading and publishing primitives"
+ },
+ "src/luxpower/ha_sync.py": {
+  "role": "library",
+  "owner": "optimizer",
+  "reason": "2-minute telemetry sync into Home Assistant"
+ },
+ "src/luxpower/optimizer.py": {
+  "role": "library",
+  "owner": "optimizer",
+  "reason": "the planner; run by bin/optimizer.py and imported by optimizer tools"
+ },
+ "src/luxpower/shadow_forecast.py": {
+  "role": "library",
+  "owner": "optimizer",
+  "reason": "daily shadow forecast capture then score"
+ },
+ "src/luxpower/trial_heartbeat.py": {
+  "role": "library",
+  "owner": "optimizer",
+  "reason": "hourly trial watchdog"
+ },
+ "src/luxpower/trial_log.py": {
+  "role": "library",
+  "owner": "optimizer",
+  "reason": "trial harness; run by bin/trial_log.py"
+ },
+ "src/luxpower/verify_daily_catchup.py": {
+  "role": "library",
+  "owner": "optimizer",
+  "reason": "P-64 close-out checker"
+ },
+ "src/luxpower/watch.py": {
+  "role": "library",
+  "owner": "optimizer",
+  "reason": "hourly inverter active-event watcher"
  },
  "tests/backtest_twin_accuracy.py": {
   "role": "test",
@@ -270,16 +346,6 @@
   "owner": "optimizer",
   "reason": "TASK-40: the operating-day pass_missing state machine (8a-8o) - 00:05 must not announce a recovery, the 02:00 rollover must not clear a miss, an aged-out row is reported unresolved, never recovered"
  },
- "tools/forecast_daily_review.py": {
-  "role": "cli_tool",
-  "owner": "optimizer",
-  "reason": "daily forecast performance review + Open-Meteo alternative side-by-side (P-41)"
- },
- "tools/forecast_plane_probe.py": {
-  "role": "cli_tool",
-  "owner": "optimizer",
-  "reason": "per-plane Forecast.Solar accuracy probe (P-43)"
- },
  "tools/probe_write_path.py": {
   "role": "cli_tool",
   "owner": "optimizer",
@@ -294,11 +360,6 @@
   "role": "cli_tool",
   "owner": "optimizer",
   "reason": "cloud write propagation test"
- },
- "tools/verify_daily_catchup.py": {
-  "role": "cli_tool",
-  "owner": "optimizer",
-  "reason": "P-64 close-out: confirms the three daily jobs ran clean against logs/luxpower.db, the store still holds every frozen flat-file row, and no flat file was rewritten; one-shot cron 2026-11-12"
  },
  "tests/test_generate_solar_charts.py": {
   "role": "test",

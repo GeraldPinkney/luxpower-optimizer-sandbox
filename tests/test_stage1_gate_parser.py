@@ -14,10 +14,10 @@ constant swap became monkeypatch so it cannot leak into another case.
 """
 import pytest
 
-import luxpower_common as lpc
-import luxpower_db as ldb
-import luxpower_optimizer as opt
-import luxpower_optimizer_trial_log as tl
+from luxpower import common as lpc
+from luxpower import db as ldb
+from luxpower import optimizer as opt
+from luxpower import trial_log as tl
 
 pytestmark = pytest.mark.usefixtures("isolated_state")
 

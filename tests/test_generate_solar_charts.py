@@ -20,8 +20,8 @@ import urllib.error
 
 import pytest
 
-import generate_solar_charts as gsc
-import luxpower_db as ldb
+from luxpower import charts as gsc
+from luxpower import db as ldb
 
 SOLAR = "sensor.luxpower_solar_power"
 USAGE = "sensor.luxpower_home_consumption"
@@ -384,7 +384,7 @@ def test_twin_series_is_empty_when_the_store_returns_a_non_mapping(monkeypatch, 
 
 def test_fetch_data_solar_forecast_integration(monkeypatch, tmp_path):
     """Ensure get_hourly_solar_forecast runs end-to-end without an asyncio.run wrapper."""
-    import luxpower_optimizer as lpo
+    from luxpower import optimizer as lpo
     
     # Keep the real imported function
     real_get_hourly_solar_forecast = gsc.get_hourly_solar_forecast

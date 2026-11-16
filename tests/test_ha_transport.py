@@ -5,7 +5,7 @@ import urllib.error
 import urllib.request
 from unittest.mock import MagicMock
 
-import ha
+from luxpower import ha
 
 @pytest.fixture(autouse=True)
 def hermetic_ha_env(monkeypatch, tmp_path):

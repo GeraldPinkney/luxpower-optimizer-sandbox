@@ -9,7 +9,7 @@ verbatim as assertion messages so a failure still reads the same.
 """
 import datetime
 
-import luxpower_optimizer_trial_log as tl
+from luxpower import trial_log as tl
 
 CUR = str(tl.lpc.FORECAST_PARSER_VERSION)  # P-57: gate counts the current stamp
 DAY = datetime.date(2026, 10, 18)

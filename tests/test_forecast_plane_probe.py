@@ -7,23 +7,13 @@ case now takes `tmp_path`, and the runner is gone: `pytest tests/test_forecast_p
 """
 
 import datetime
-import importlib.util
 import json
-import os
 
 import pytest
-import sys
 
 pytestmark = pytest.mark.usefixtures("isolated_state")
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(HERE)
-sys.path.insert(0, ROOT)
-sys.path.insert(0, os.path.join(ROOT, "tools"))
-
-spec = importlib.util.spec_from_file_location("probe", os.path.join(ROOT, "tools", "forecast_plane_probe.py"))
-probe = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(probe)
+from luxpower import forecast_plane_probe as probe  # noqa: E402
 
 TZ = datetime.timezone(datetime.timedelta(hours=1))
 DAY = datetime.date(2026, 10, 20)
@@ -186,7 +176,7 @@ def test_hourly_kwh_splits_across_hour_boundary():
 def test_report_summarises_bias_by_plane():
     # TASK-54: the score rows live in the store, not a CSV. The key is
     # (scored_at, entry_id), so the two days need distinct stamps.
-    import luxpower_db as ldb
+    from luxpower import db as ldb
     ldb.write("forecast_planes_scores", {
         "scored_at": "t1", "operating_day": "2026-10-20", "entry_id": "E1", "label": "az180",
         "forecast_kwh": 4.0, "actual_kwh": 2.0, "error_pct": 100.0, "bias_ratio": 2.0,

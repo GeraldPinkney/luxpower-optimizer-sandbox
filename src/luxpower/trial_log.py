@@ -23,11 +23,7 @@ import sys
 import urllib.parse
 import urllib.request
 
-# Relative, not the live path: a hardcoded /opt/data/scripts made a worktree test
-# import the live tree's luxpower_common, so a library change could not be tested
-# from a feature branch.
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import luxpower_common as lpc  # noqa: E402
+from luxpower import common as lpc  # noqa: E402
 
 HA_ENV_FILE = "/opt/data/.homeassistant.env"
 OPT_HISTORY_CSV = "/opt/data/scripts/logs/luxpower_optimizer_history.csv"
@@ -442,13 +438,8 @@ def report(row, day, actual_cons=None):
         print(f"Notes: {row['notes']}")
 
 
-def main():
-    args = [a for a in sys.argv[1:]]
-    force = "--force" in args
-    days = [a for a in args if not a.startswith("--")]
-    if days:
-        day = datetime.date.fromisoformat(days[0])
-    else:
+def main(day=None, force=False):
+    if day is None:
         day = default_operating_day()
     env = load_ha_env()
     if not env.get("HA_URL") or not env.get("HA_TOKEN"):
@@ -466,6 +457,3 @@ def main():
         lpc.log_event("ERROR", "trial_log_failed", day=str(day), error=str(e))
         return 1
 
-
-if __name__ == "__main__":
-    sys.exit(main())

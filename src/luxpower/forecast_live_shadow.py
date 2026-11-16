@@ -22,10 +22,10 @@ import urllib.request
 from collections import Counter
 from zoneinfo import ZoneInfo
 
-import luxpower_common as lpc
-import luxpower_optimizer as opt
+from luxpower import common as lpc
+from luxpower import optimizer as opt
 
-ROOT = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 LOGS = os.path.join(ROOT, 'logs')
 CAPTURE_CSV = os.path.join(LOGS, 'forecast_live_shadow_capture.csv')
 SCORE_CSV = os.path.join(LOGS, 'forecast_live_shadow_score.csv')
@@ -393,14 +393,14 @@ _TABLES = {
 
 
 def _table(path):
-    import luxpower_db as ldb
+    from luxpower import db as ldb
     return _TABLES.get(os.path.abspath(path))
 
 
 def _read(path):
     table = _table(path)
     if table:
-        import luxpower_db as ldb
+        from luxpower import db as ldb
         rows = ldb.phase2_rows_safe(table)
         if rows is not None:
             return rows
@@ -422,7 +422,7 @@ def _append(path, row, dry_run=False):
     table = _table(path)
     if table is None:
         raise ValueError(f"no store table for {path!r}; the CSV fallback is gone (TASK-54)")
-    import luxpower_db as ldb
+    from luxpower import db as ldb
     ldb.write(table, row)
 
 
@@ -639,11 +639,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--now', help='ISO timestamp (test only)')
     parser.add_argument('--dry-run', action='store_true', help='fetch and report; append nothing')
-    args = parser.parse_args(argv)
+    args = parser.parse_args([] if argv is None else argv)
     now = dt.datetime.fromisoformat(args.now) if args.now else None
     print(run(now=now, dry_run=args.dry_run))
     return 0
 
-
-if __name__ == '__main__':
-    sys.exit(main())

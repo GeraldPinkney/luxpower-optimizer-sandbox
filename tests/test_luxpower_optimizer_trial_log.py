@@ -19,7 +19,7 @@ import datetime
 
 import pytest
 
-import luxpower_optimizer_trial_log as t
+from luxpower import trial_log as t
 
 pytestmark = pytest.mark.usefixtures("isolated_state")
 
@@ -58,7 +58,7 @@ def history_csv():
     TASK-55: the parser reads the store, so the rows are seeded there. The name is
     kept so the cases below read the same.
     """
-    import luxpower_db as ldb
+    from luxpower import db as ldb
     rows = [
         {"timestamp": "2026-10-15T01:00:46+00:00", "execution_pass": "PASS_1_MORNING",
          "physical_soc": 41, "virtual_soc": 36.0, "solar_forecast_today_kwh": 8.66,
@@ -272,7 +272,7 @@ def _seed_soc_series(day, values_by_hm):
 
 
 def test_evaluate_reads_expected_soc_1530_instead_of_virtual_soc(trial_csv, monkeypatch):
-    import luxpower_db as ldb
+    from luxpower import db as ldb
 
     day = datetime.date(2026, 10, 20)
     local = datetime.datetime.now().astimezone().tzinfo
@@ -305,7 +305,7 @@ def test_evaluate_reads_expected_soc_1530_instead_of_virtual_soc(trial_csv, monk
 
 
 def test_evaluate_with_null_expected_soc_1530_yields_no_error_or_gate(trial_csv, monkeypatch):
-    import luxpower_db as ldb
+    from luxpower import db as ldb
 
     day = datetime.date(2026, 10, 21)
     local = datetime.datetime.now().astimezone().tzinfo
@@ -342,7 +342,7 @@ def test_evaluate_with_null_expected_soc_1530_yields_no_error_or_gate(trial_csv,
 
 
 def test_planner_record_carries_expected_soc_1530(tmp_path, monkeypatch):
-    import luxpower_optimizer as lpo
+    from luxpower import optimizer as lpo
 
     today = datetime.datetime.now().astimezone().date()
     monkeypatch.setattr(lpo, "PLAN_FILE", str(tmp_path / "plan.json"))

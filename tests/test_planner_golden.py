@@ -34,8 +34,12 @@ import pytest
 # git worktree the live tree holds a different revision, and importing it would
 # silently verify the wrong code (and make this harness useless for refactors).
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, REPO_ROOT)
-import luxpower_optimizer as lpo  # noqa: E402
+# pytest supplies src/ through `pythonpath = src` in pytest.ini; a direct
+# `python3 tests/test_planner_golden.py --update` does not, and would otherwise
+# fail on `from luxpower import ...` before it can re-capture anything.
+if os.path.join(REPO_ROOT, "src") not in sys.path:
+    sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
+from luxpower import optimizer as lpo  # noqa: E402
 
 FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "planner_golden.json")
 

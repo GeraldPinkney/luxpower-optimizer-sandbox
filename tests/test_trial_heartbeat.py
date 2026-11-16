@@ -14,8 +14,8 @@ import sqlite3
 
 import pytest
 
-import luxpower_db as ldb
-import luxpower_trial_heartbeat as hb
+from luxpower import db as ldb
+from luxpower import trial_heartbeat as hb
 from heartbeat_harness import (DAY, DAY1, EVENING, HEALTHY_JOBS, NOON, PAUSED_JOBS,
                                at, both, morning, stale_soc)
 

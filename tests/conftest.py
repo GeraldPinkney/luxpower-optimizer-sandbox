@@ -15,6 +15,11 @@ import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TESTS = os.path.join(ROOT, "tests")
+# pytest.ini declares `pythonpath = src`; this keeps the suites importable even if
+# that declaration is lost, and matches what the bin/ shims do at runtime.
+_SRC = os.path.join(ROOT, "src")
+if _SRC not in sys.path:
+    sys.path.insert(0, _SRC)
 
 
 @pytest.fixture(scope="session")
@@ -45,7 +50,7 @@ def pinned_run_log(tmp_path, monkeypatch):
 @pytest.fixture
 def sample_db(tmp_path, monkeypatch):
     """A fresh v-current DB with no rows, and LUXPOWER_DB pointed at it."""
-    import luxpower_db as ldb
+    from luxpower import db as ldb
     path = str(tmp_path / "luxpower.db")
     con = ldb.connect(path)
     ldb.ensure_schema(con)
@@ -57,7 +62,7 @@ def sample_db(tmp_path, monkeypatch):
 @pytest.fixture
 def seeded_sample_db(sample_db, store_sample):
     """The same, with every sample source imported: 6 phase-1 sources + 7 phase-2 tables."""
-    import luxpower_db as ldb
+    from luxpower import db as ldb
     report, problems = ldb.import_all(sample_db, store_sample,
                                       os.path.join(store_sample, "logs"), "unassigned")
     sample_db.commit()
@@ -110,15 +115,15 @@ def isolated_state(tmp_path, monkeypatch):
     # TASK-54: the store is the only writer, so a suite that exercises a write needs
     # one. It is as ambient as the state paths were - the production code resolves
     # LUXPOWER_DB from the repo root - so it is pinned here for the same reason.
-    import luxpower_db as ldb
+    from luxpower import db as ldb
     db = str(tmp_path / "luxpower.db")
     con = ldb.connect(db)
     ldb.ensure_schema(con)
     con.close()
     monkeypatch.setenv("LUXPOWER_DB", db)
 
-    for module_name, attribute, value in (("luxpower_ha_sync", "STATE_FILE", state),
-                                          ("luxpower_watch", "MUTE_FILE", mute)):
+    for module_name, attribute, value in (("luxpower.ha_sync", "STATE_FILE", state),
+                                          ("luxpower.watch", "MUTE_FILE", mute)):
         module = sys.modules.get(module_name)
         if module is not None:
             monkeypatch.setattr(module, attribute, str(value))
@@ -150,7 +155,7 @@ def pytest_sessionfinish(session, exitstatus):
     counts = {}
     for where, _ in _LEAKS:
         counts[where] = counts.get(where, 0) + 1
-    for where in ("luxpower_db.py:844", "luxpower_db.py:441"):
+    for where in ("db.py:844", "db.py:441"):
         for w, m in _LEAKS:
             if w == where:
                 print(f"  [{where}] {m[:150]}")

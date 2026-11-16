@@ -21,7 +21,7 @@ import urllib.parse
 import urllib.request
 import websockets
 
-import luxpower_common as lpc
+from luxpower import common as lpc
 
 HA_ENV_FILE = "/opt/data/.homeassistant.env"
 TRIAL_CSV = "/opt/data/scripts/logs/luxpower_optimizer_trial.csv"
@@ -43,8 +43,9 @@ FORECAST_PARSER_VERSION = lpc.FORECAST_PARSER_VERSION
 
 # Only this group's entries contribute to the planner's solar forecast.
 FORECAST_GROUP_NAME = "EW"
-FORECAST_GROUPS_JSON = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                    "logs", "forecast_plane_groups.json")
+FORECAST_GROUPS_JSON = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+    "logs", "forecast_plane_groups.json")
 
 # P-65: the forecast group must never fail open. If the config is missing,
 # corrupt or lacks the EW group, the planner narrows to this EW entry list held
@@ -212,7 +213,7 @@ VIRTUAL_STATE_FILE = "/opt/data/scripts/.virtual_battery_state.json"
 BACKUP_DIR = "/opt/data/scripts/backups"
 
 def create_timestamped_backup(dest_dir=None, source=None):
-    """Creates a verified timestamped backup copy of luxpower_optimizer.py in BACKUP_DIR."""
+    """Verified timestamped backup copy of this module (src/luxpower/optimizer.py) in BACKUP_DIR."""
     if dest_dir is None:
         dest_dir = BACKUP_DIR
     if source is None:
@@ -862,10 +863,3 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True):
 
     return record
 
-if __name__ == "__main__":
-    pass_mode = sys.argv[1] if len(sys.argv) > 1 else "PASS_1_MORNING"
-    dry_run_flag = "--execute" not in sys.argv
-
-    print(f"=== LuxPower Optimizer Engine v2.2 ({pass_mode} | Dry Run: {dry_run_flag}) ===")
-    res = run_optimization(mode=pass_mode, dry_run=dry_run_flag)
-    print(json.dumps(res, indent=2))

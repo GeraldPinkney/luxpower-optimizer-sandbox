@@ -19,8 +19,8 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-import luxpower_common as lpc
-import luxpower_db as ldb
+from luxpower import common as lpc
+from luxpower import db as ldb
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LONDON = ZoneInfo("Europe/London")
@@ -30,7 +30,7 @@ LONDON = ZoneInfo("Europe/London")
 _WRITER = r"""
 import json, sys
 sys.path.insert(0, %r)
-import luxpower_db as ldb
+from luxpower import db as ldb
 tag = sys.argv[1]
 for i in range(12):
     ldb.write("history", {
@@ -55,7 +55,7 @@ def test_two_processes_writing_at_once_both_land(tmp_path):
     finally:
         con.close()
 
-    script = _WRITER % ROOT
+    script = _WRITER % os.path.join(ROOT, "src")
     procs = [subprocess.Popen([sys.executable, "-c", script, tag],
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                               env=_child_env(db))

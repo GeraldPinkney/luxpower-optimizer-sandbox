@@ -3,7 +3,7 @@
 
 One implementation of the store contract, shared by:
 
-  * `luxpower_common.db_mirror_*` — the hooks every writer calls.
+  * `common.db_mirror_*` — the hooks every writer calls.
 
 The one-off import and parity tools that performed and checked the migration
 (`tools/migrate_csv_to_sqlite.py`, `tools/verify_db_parity.py`) were retired once it
@@ -30,7 +30,7 @@ import sys
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SCHEMA_PATH = os.path.join(HERE, "docs", "db", "schema_v2.sql")
 PHASE2_SCHEMA_PATH = os.path.join(HERE, "docs", "db", "schema_phase2.sql")
 SCHEMA_V4_PATH = os.path.join(HERE, "docs", "db", "schema_v4.sql")
@@ -59,7 +59,7 @@ def warn_once(message: str) -> None:
         # TASK-32: mirror into the run log. Late import: luxpower_common imports this
         # module at its top, so a module-level import back would be a cycle.
         try:
-            import luxpower_common as _lpc
+            from luxpower import common as _lpc
             _lpc.log_event("WARNING", "store_warning", message=message)
         except Exception:  # noqa: BLE001 - a diagnostic must never break the store
             pass

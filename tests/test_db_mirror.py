@@ -18,9 +18,9 @@ import sqlite3
 
 import pytest
 
-import luxpower_common as lpc
-import luxpower_db as ldb
-import luxpower_optimizer as opt  # noqa: F401  (the flat-write contract case drives it)
+from luxpower import common as lpc
+from luxpower import db as ldb
+from luxpower import optimizer as opt  # noqa: F401  (the flat-write contract case drives it)
 
 pytestmark = pytest.mark.usefixtures("isolated_state")
 

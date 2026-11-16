@@ -19,7 +19,7 @@ from heartbeat_harness import (DAY, DAY1, EVENING, HEALTHY_JOBS, NOON, PAUSED_JO
                                fault_open, fault_other, fault_unreadable, morning,
                                portal, stale_soc)
 
-import luxpower_trial_heartbeat as hb
+from luxpower import trial_heartbeat as hb
 
 pytestmark = pytest.mark.usefixtures("isolated_state")
 

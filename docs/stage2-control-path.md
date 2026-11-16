@@ -52,7 +52,7 @@ dongle path and adds a dependency inside Home Assistant.
 | LuxPower custom component | **none** (device manufacturers list has no integration) |
 | Services matching charge / export / inverter / modbus | **none** |
 | LuxPower device present | `LuxPower Inverter` (Hybrid Solar Inverter), identifiers `[["mqtt","luxpower_inverter_2232005016"]]` |
-| What that device is | the MQTT bridge published by our own `luxpower_ha_sync.py` — **telemetry only, no control** |
+| What that device is | the MQTT bridge published by our own `src/luxpower/ha_sync.py` — **telemetry only, no control** |
 
 Conclusion at the time: there was no working control path in HA. This observation
 is historical and does not describe integrations installed since the probe.

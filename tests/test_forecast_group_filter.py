@@ -18,13 +18,10 @@ no deployment tree.
 import datetime
 import json
 import os
-import sys
 
 import pytest
 
-SCRIPTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, SCRIPTS)
-import luxpower_optimizer as opt  # noqa: E402
+from luxpower import optimizer as opt
 
 DAY = datetime.date(2026, 10, 20)
 

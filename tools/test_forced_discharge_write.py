@@ -35,11 +35,11 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from test_write_propagation import (AUDIT_LOG, LOGS, audit, connect, read_all,  # noqa: E402
                                     write)
-import luxpower_optimizer as lpo  # noqa: E402
+from luxpower import optimizer as lpo  # noqa: E402
 
 TARGET = "HOLD_FORCED_DISCHG_SOC_LIMIT"
 GUARDED = ["FUNC_FORCED_DISCHG_EN",
