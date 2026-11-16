@@ -181,6 +181,11 @@
   "owner": "optimizer",
   "reason": "TASK-70 offline Stage 2 plan -> WManage change-set dry-run executor"
  },
+ "src/luxpower/stage2_interlocks.py": {
+  "role": "library",
+  "owner": "optimizer",
+  "reason": "TASK-71 offline Stage 2 safety interlocks and policy rails"
+ },
  "src/luxpower/trial_heartbeat.py": {
   "role": "library",
   "owner": "optimizer",
@@ -445,5 +450,10 @@
   "role": "test",
   "owner": "optimizer",
   "reason": "TASK-70 offline unit tests for Stage 2 dry-run executor"
+ },
+ "tests/test_stage2_interlocks.py": {
+  "role": "test",
+  "owner": "optimizer",
+  "reason": "TASK-71 offline unit tests for Stage 2 safety interlocks"
  }
 }

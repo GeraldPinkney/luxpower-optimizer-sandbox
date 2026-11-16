@@ -1,0 +1,478 @@
+"""Offline unit tests for Stage 2 interlocks & safety rails (TASK-71).
+
+All tests run 100% offline using ``tests/fixtures/planner_golden.json``,
+``tests/fixtures/wmanage_event_list.json``, ``tests/fixtures/wmanage_remote_read_*.json``,
+and ``stage2_executor.py`` change-sets.
+"""
+
+from __future__ import annotations
+
+import copy
+import datetime
+import json
+import pathlib
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from luxpower import optimizer as lpo
+from luxpower import stage2_executor as s2
+from luxpower import stage2_interlocks as s2i
+from luxpower import watch as lpw
+
+LONDON = ZoneInfo("Europe/London")
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+FIXTURES_DIR = pathlib.Path(__file__).resolve().parent / "fixtures"
+MODULE_PATH = REPO_ROOT / "src" / "luxpower" / "stage2_interlocks.py"
+
+# Midday winter London time: outside 02:00-05:00 AC charge & 16:00-19:00 forced discharge.
+SAFE_NOW = datetime.datetime(2026, 11, 16, 11, 25, tzinfo=LONDON)
+
+
+def load_fixture(name: str) -> dict:
+    return json.loads((FIXTURES_DIR / name).read_text(encoding="utf-8"))
+
+
+def fresh_plan(
+    scenario_name: str = "pass1_dry_run_typical",
+    *,
+    now: datetime.datetime = SAFE_NOW,
+    age_minutes: float = 10.0,
+) -> dict:
+    golden = load_fixture("planner_golden.json")
+    plan = copy.deepcopy(golden[scenario_name]["plan"])
+    generated_at = (now - datetime.timedelta(minutes=age_minutes)).astimezone(datetime.timezone.utc)
+    now_london = now.astimezone(LONDON)
+    op_day = (
+        now_london.date()
+        if now_london.hour >= 2
+        else (now_london - datetime.timedelta(days=1)).date()
+    ).isoformat()
+    plan["generated_at"] = generated_at.isoformat()
+    plan["operating_day"] = op_day
+    return plan
+
+
+def closed_only_events() -> dict:
+    events = load_fixture("wmanage_event_list.json")
+    return {
+        "success": True,
+        "total": 1,
+        "rows": [row for row in events["rows"] if row.get("status") == "CLOSE"],
+    }
+
+
+# --- Happy path / full golden integration -----------------------------------------
+
+def test_valid_pass1_and_pass2_plans_and_changesets_pass_all_interlocks():
+    snapshot = load_fixture("wmanage_remote_read_0_127.json")
+
+    p1 = fresh_plan("pass1_dry_run_typical")
+    cs1 = s2.build_change_set(p1, snapshot)
+    res1 = s2i.check_interlocks(p1, cs1, active_events=closed_only_events(), now=SAFE_NOW)
+    assert res1.allowed is True
+    assert res1.reasons == []
+    assert all(res1.checks.values())
+
+    p2 = fresh_plan("pass2_execute")
+    p2["exportable_surplus_kwh"] = 2.4
+    p2["forced_discharge_reserve_soc"] = 55.0
+    cs2 = s2.build_change_set(p2, snapshot)
+    res2 = s2i.check_interlocks(p2, cs2, active_events=[], now=SAFE_NOW)
+    assert res2.allowed is True
+    assert res2.reasons == []
+
+    # Dict representation from dry_run_plan() is accepted as well.
+    res2_dict = s2i.enforce_interlocks(p2, cs2.to_dict(), active_events=[], now=SAFE_NOW)
+    assert res2_dict.allowed is True
+
+
+def test_all_golden_scenarios_pass_when_stamped_fresh_and_outside_windows():
+    golden = load_fixture("planner_golden.json")
+    snapshot = load_fixture("wmanage_remote_read_0_127.json")
+    snapshot.update(load_fixture("wmanage_remote_read_127_127.json"))
+
+    for name in golden:
+        plan = fresh_plan(name)
+        cs = s2.build_change_set(plan, snapshot)
+        res = s2i.check_interlocks(plan, cs, active_events=[], now=SAFE_NOW)
+        assert res.allowed is True, f"{name}: {res.reasons}"
+
+
+# --- Interlock 1: Allowlist enforcement -------------------------------------------
+
+def test_allowlist_explicitly_refuses_hold_ac_charge_start_battery_soc():
+    plan = fresh_plan("pass1_dry_run_typical")
+    snapshot = load_fixture("wmanage_remote_read_0_127.json")
+    cs = s2.build_change_set(plan, snapshot)
+
+    tampered = s2.ChangeSet(
+        dry_run=True,
+        mode=cs.mode,
+        operating_day=cs.operating_day,
+        inverter_sn=cs.inverter_sn,
+        changes=[
+            *cs.changes,
+            s2.ParameterChange(
+                param="HOLD_AC_CHARGE_START_BATTERY_SOC",
+                current_value=0,
+                target_value=20,
+                category="ac_charge_soc_limit",
+                changed=True,
+            ),
+        ],
+        unchanged=cs.unchanged,
+        noop=False,
+    )
+
+    res = s2i.check_interlocks(plan, tampered, active_events=[], now=SAFE_NOW)
+    assert res.allowed is False
+    assert res.checks["allowlist"] is False
+    assert any("HOLD_AC_CHARGE_START_BATTERY_SOC" in r and "0-127" in r for r in res.reasons)
+
+
+@pytest.mark.parametrize(
+    "bad_param,bad_cat",
+    [
+        ("HOLD_AC_CHARGE_POWER_CMD", "ac_charge_soc_limit"),
+        ("HOLD_DISCHG_CUT_OFF_SOC_EOD", "forced_discharge_soc_limit"),
+        ("FUNC_FEED_IN_GRID_EN", "grid_export_enable"),
+    ],
+)
+def test_allowlist_refuses_unapproved_parameters(bad_param, bad_cat):
+    plan = fresh_plan("pass1_dry_run_typical")
+    bad_cs = {
+        "dry_run": True,
+        "mode": "PASS_1_MORNING",
+        "operating_day": plan["operating_day"],
+        "changes": [
+            {
+                "param": bad_param,
+                "current_value": 100,
+                "target_value": 50,
+                "category": bad_cat,
+                "changed": True,
+            }
+        ],
+        "unchanged": [],
+    }
+
+    res = s2i.check_interlocks(plan, bad_cs, active_events=[], now=SAFE_NOW)
+    assert res.allowed is False
+    assert res.checks["allowlist"] is False
+    assert any(bad_param in r for r in res.reasons)
+
+
+def test_allowlist_refuses_unapproved_category_in_plan_and_restricted_override():
+    snapshot = load_fixture("wmanage_remote_read_0_127.json")
+    plan = fresh_plan("pass1_dry_run_typical")
+    cs = s2.build_change_set(plan, snapshot)
+
+    plan_extra = copy.deepcopy(plan)
+    plan_extra["allowlist"] = [*plan_extra["allowlist"], "grid_export_power"]
+    res_extra = s2i.check_interlocks(plan_extra, cs, active_events=[], now=SAFE_NOW)
+    assert res_extra.allowed is False
+    assert res_extra.checks["allowlist"] is False
+    assert any("grid_export_power" in r for r in res_extra.reasons)
+
+    plan_restricted = copy.deepcopy(plan)
+    plan_restricted["allowlist"] = ["ac_charge_enable", "ac_charge_window"]
+    res_restricted = s2i.check_interlocks(plan_restricted, cs, active_events=[], now=SAFE_NOW)
+    assert res_restricted.allowed is False
+    assert res_restricted.checks["allowlist"] is False
+    assert any("HOLD_AC_CHARGE_SOC_LIMIT" in r for r in res_restricted.reasons)
+
+
+# --- Interlock 2: Stale plan rejection --------------------------------------------
+
+def test_stale_plan_passes_at_max_age_boundary_and_supports_timestamp_key():
+    snapshot = load_fixture("wmanage_remote_read_0_127.json")
+    plan = fresh_plan("pass1_dry_run_typical", age_minutes=120.0)
+    cs = s2.build_change_set(plan, snapshot)
+
+    res_exact = s2i.check_interlocks(plan, cs, active_events=[], now=SAFE_NOW)
+    assert res_exact.allowed is True
+
+    # Fallback to 'timestamp' when 'generated_at' is absent.
+    plan_ts = copy.deepcopy(plan)
+    plan_ts["timestamp"] = plan_ts.pop("generated_at")
+    res_ts = s2i.check_interlocks(plan_ts, cs, active_events=[], now=SAFE_NOW)
+    assert res_ts.allowed is True
+
+
+def test_stale_plan_refuses_aged_plan_and_custom_max_age():
+    snapshot = load_fixture("wmanage_remote_read_0_127.json")
+    plan_old = fresh_plan("pass1_dry_run_typical", age_minutes=121.0)
+    cs = s2.build_change_set(plan_old, snapshot)
+
+    res = s2i.check_interlocks(plan_old, cs, active_events=[], now=SAFE_NOW)
+    assert res.allowed is False
+    assert res.checks["plan_freshness"] is False
+    assert any("stale plan" in r and "121.0 min" in r for r in res.reasons)
+
+    plan_45m = fresh_plan("pass1_dry_run_typical", age_minutes=45.0)
+    res_custom = s2i.check_interlocks(
+        plan_45m, cs, active_events=[], now=SAFE_NOW, max_plan_age_minutes=30
+    )
+    assert res_custom.allowed is False
+    assert res_custom.checks["plan_freshness"] is False
+
+
+def test_stale_plan_refuses_missing_timestamp_placeholder_and_wrong_operating_day():
+    snapshot = load_fixture("wmanage_remote_read_0_127.json")
+    golden = load_fixture("planner_golden.json")
+
+    # Raw golden plan still has '<variable>' placeholders -> must be rejected.
+    raw_plan = golden["pass1_dry_run_typical"]["plan"]
+    raw_cs = s2.build_change_set(raw_plan, snapshot)
+    res_raw = s2i.check_interlocks(raw_plan, raw_cs, active_events=[], now=SAFE_NOW)
+    assert res_raw.allowed is False
+    assert res_raw.checks["plan_freshness"] is False
+
+    # Missing both generated_at and timestamp.
+    plan_no_ts = fresh_plan("pass1_dry_run_typical")
+    plan_no_ts.pop("generated_at")
+    cs_no_ts = s2.build_change_set(plan_no_ts, snapshot)
+    res_no_ts = s2i.check_interlocks(plan_no_ts, cs_no_ts, active_events=[], now=SAFE_NOW)
+    assert res_no_ts.allowed is False
+    assert any("missing generated_at/timestamp" in r for r in res_no_ts.reasons)
+
+    # Wrong operating_day.
+    plan_wrong_day = fresh_plan("pass1_dry_run_typical")
+    plan_wrong_day["operating_day"] = "2026-11-15"
+    cs_wrong_day = s2.build_change_set(plan_wrong_day, snapshot)
+    res_day = s2i.check_interlocks(plan_wrong_day, cs_wrong_day, active_events=[], now=SAFE_NOW)
+    assert res_day.allowed is False
+    assert res_day.checks["plan_freshness"] is False
+    assert any("operating_day" in r for r in res_day.reasons)
+
+
+def test_operating_day_uses_0200_london_boundary():
+    snapshot = load_fixture("wmanage_remote_read_0_127.json")
+    at_0130 = datetime.datetime(2026, 11, 16, 1, 30, tzinfo=LONDON)
+    plan_prev_op_day = fresh_plan("pass1_dry_run_typical", now=at_0130, age_minutes=15.0)
+    assert plan_prev_op_day["operating_day"] == "2026-11-15"
+    cs = s2.build_change_set(plan_prev_op_day, snapshot)
+
+    res_ok = s2i.check_interlocks(plan_prev_op_day, cs, active_events=[], now=at_0130)
+    assert res_ok.allowed is True
+
+    plan_calendar_day = copy.deepcopy(plan_prev_op_day)
+    plan_calendar_day["operating_day"] = "2026-11-16"
+    cs_bad = s2.build_change_set(plan_calendar_day, snapshot)
+    res_bad = s2i.check_interlocks(plan_calendar_day, cs_bad, active_events=[], now=at_0130)
+    assert res_bad.allowed is False
+    assert res_bad.checks["plan_freshness"] is False
+
+
+# --- Interlock 3: Active fault rejection ------------------------------------------
+
+def test_active_fault_rejects_wmanage_event_list_fixture_and_normalized_events():
+    snapshot = load_fixture("wmanage_remote_read_0_127.json")
+    plan = fresh_plan("pass1_dry_run_typical")
+    cs = s2.build_change_set(plan, snapshot)
+    event_payload = load_fixture("wmanage_event_list.json")
+
+    # Raw wmanage_event_list.json contains OPEN W000 and unrecovered W005.
+    res_raw = s2i.check_interlocks(plan, cs, active_events=event_payload, now=SAFE_NOW)
+    assert res_raw.allowed is False
+    assert res_raw.checks["active_faults"] is False
+    assert any("W000" in r and "W005" in r for r in res_raw.reasons)
+
+    # Normalized watch.active_events() list is also rejected.
+    normalized = lpw.active_events(event_payload["rows"])
+    res_norm = s2i.check_interlocks(plan, cs, active_events=normalized, now=SAFE_NOW)
+    assert res_norm.allowed is False
+    assert res_norm.checks["active_faults"] is False
+    assert any("W000" in r for r in res_norm.reasons)
+
+    # Only the CLOSE event (W004) passes.
+    res_closed = s2i.check_interlocks(plan, cs, active_events=closed_only_events(), now=SAFE_NOW)
+    assert res_closed.allowed is True
+    assert res_closed.checks["active_faults"] is True
+
+
+def test_active_fault_fails_closed_when_events_omitted_or_failed():
+    snapshot = load_fixture("wmanage_remote_read_0_127.json")
+    plan = fresh_plan("pass1_dry_run_typical")
+    cs = s2.build_change_set(plan, snapshot)
+
+    res_none = s2i.check_interlocks(plan, cs, active_events=None, now=SAFE_NOW)
+    assert res_none.allowed is False
+    assert res_none.checks["active_faults"] is False
+
+    res_fail = s2i.check_interlocks(plan, cs, active_events={"success": False}, now=SAFE_NOW)
+    assert res_fail.allowed is False
+    assert res_fail.checks["active_faults"] is False
+
+
+# --- Interlock 4: 25% forced-discharge floor --------------------------------------
+
+def test_forced_discharge_floor_allows_25_and_refuses_below_25():
+    snapshot = load_fixture("wmanage_remote_read_0_127.json")
+    plan_25 = fresh_plan("pass2_execute")
+    plan_25["exportable_surplus_kwh"] = 2.0
+    plan_25["forced_discharge_reserve_soc"] = lpo.FORCED_DISCHARGE_MIN_SOC_PERCENT
+    cs_25 = s2.build_change_set(plan_25, snapshot)
+
+    res_25 = s2i.check_interlocks(plan_25, cs_25, active_events=[], now=SAFE_NOW)
+    assert res_25.allowed is True
+    assert res_25.checks["forced_discharge_floor"] is True
+
+    # Hand-crafted ChangeSet attempting 24% or hardware EOD 10% must be refused.
+    for low_soc in (24, 10):
+        plan_low = copy.deepcopy(plan_25)
+        plan_low["forced_discharge_reserve_soc"] = float(low_soc)
+        cs_low = {
+            "dry_run": True,
+            "mode": "PASS_2_EVENING",
+            "operating_day": plan_low["operating_day"],
+            "changes": [
+                {
+                    "param": "HOLD_FORCED_DISCHG_SOC_LIMIT",
+                    "current_value": 70,
+                    "target_value": low_soc,
+                    "category": "forced_discharge_soc_limit",
+                    "changed": True,
+                }
+            ],
+            "unchanged": [],
+        }
+        res_low = s2i.check_interlocks(plan_low, cs_low, active_events=[], now=SAFE_NOW)
+        assert res_low.allowed is False
+        assert res_low.checks["forced_discharge_floor"] is False
+        assert any("25%" in r and "10%" in r for r in res_low.reasons)
+
+
+# --- Interlock 5: Window-internal write block -------------------------------------
+
+@pytest.mark.parametrize(
+    "when,expected_allowed",
+    [
+        (datetime.datetime(2026, 11, 16, 1, 59, tzinfo=LONDON), True),
+        (datetime.datetime(2026, 11, 16, 2, 0, tzinfo=LONDON), False),
+        (datetime.datetime(2026, 11, 16, 3, 30, tzinfo=LONDON), False),
+        (datetime.datetime(2026, 11, 16, 4, 59, tzinfo=LONDON), False),
+        (datetime.datetime(2026, 11, 16, 5, 0, tzinfo=LONDON), True),
+        (datetime.datetime(2026, 11, 16, 15, 59, tzinfo=LONDON), True),
+        (datetime.datetime(2026, 11, 16, 16, 0, tzinfo=LONDON), False),
+        (datetime.datetime(2026, 11, 16, 17, 30, tzinfo=LONDON), False),
+        (datetime.datetime(2026, 11, 16, 18, 59, tzinfo=LONDON), False),
+        (datetime.datetime(2026, 11, 16, 19, 0, tzinfo=LONDON), True),
+    ],
+)
+def test_window_block_enforces_ac_charge_and_forced_discharge_boundaries(when, expected_allowed):
+    snapshot = load_fixture("wmanage_remote_read_0_127.json")
+    plan = fresh_plan("pass1_dry_run_typical", now=when, age_minutes=5.0)
+    cs = s2.build_change_set(plan, snapshot)
+
+    res = s2i.check_interlocks(plan, cs, active_events=[], now=when)
+    assert res.allowed is expected_allowed
+    assert res.checks["window_block"] is expected_allowed
+
+
+def test_window_block_converts_utc_to_europe_london_during_bst():
+    snapshot = load_fixture("wmanage_remote_read_0_127.json")
+    # 15:30 UTC on 1 July is 16:30 BST (inside 16:00-19:00 forced-discharge window).
+    bst_utc = datetime.datetime(2026, 7, 1, 15, 30, tzinfo=datetime.timezone.utc)
+    plan = fresh_plan("pass2_execute", now=bst_utc, age_minutes=5.0)
+    plan["exportable_surplus_kwh"] = 2.0
+    plan["forced_discharge_reserve_soc"] = 50.0
+    cs = s2.build_change_set(plan, snapshot)
+
+    res = s2i.check_interlocks(plan, cs, active_events=[], now=bst_utc)
+    assert res.allowed is False
+    assert res.checks["window_block"] is False
+    assert any("forced-discharge window 16:00-19:00" in r for r in res.reasons)
+
+
+def test_window_block_honors_custom_plan_and_snapshot_windows():
+    snapshot = load_fixture("wmanage_remote_read_0_127.json")
+    when = datetime.datetime(2026, 11, 16, 10, 30, tzinfo=LONDON)
+    plan = fresh_plan("pass1_dry_run_typical", now=when, age_minutes=5.0)
+    plan["charge_window"] = {"start": "10:00", "end": "12:00"}
+    cs = s2.build_change_set(plan, snapshot)
+
+    res_plan_win = s2i.check_interlocks(plan, cs, active_events=[], now=when)
+    assert res_plan_win.allowed is False
+    assert res_plan_win.checks["window_block"] is False
+    assert any("10:00-12:00" in r for r in res_plan_win.reasons)
+
+    # Snapshot with disabled FUNC_AC_CHARGE at 10:00-12:00 does NOT block 10:30 when plan is 02:00-05:00.
+    plan_std = fresh_plan("pass1_dry_run_typical", now=when, age_minutes=5.0)
+    snap_custom = copy.deepcopy(snapshot)
+    snap_custom["FUNC_AC_CHARGE"] = False
+    snap_custom["HOLD_AC_CHARGE_START_HOUR"] = "10"
+    snap_custom["HOLD_AC_CHARGE_END_HOUR"] = "12"
+    cs_std = s2.build_change_set(plan_std, snapshot)
+    res_disabled_snap = s2i.check_interlocks(
+        plan_std, cs_std, active_events=[], now=when, snapshot=snap_custom
+    )
+    assert res_disabled_snap.allowed is True
+
+    # Enabling FUNC_AC_CHARGE on that snapshot window DOES block 10:30.
+    snap_custom["FUNC_AC_CHARGE"] = True
+    res_enabled_snap = s2i.check_interlocks(
+        plan_std, cs_std, active_events=[], now=when, snapshot=snap_custom
+    )
+    assert res_enabled_snap.allowed is False
+    assert res_enabled_snap.checks["window_block"] is False
+
+
+# --- Error raising, aggregation, and offline invariants ---------------------------
+
+def test_enforce_interlocks_raises_interlock_error_with_all_reasons():
+    golden = load_fixture("planner_golden.json")
+    snapshot = load_fixture("wmanage_remote_read_0_127.json")
+    event_payload = load_fixture("wmanage_event_list.json")
+
+    bad_now = datetime.datetime(2026, 11, 16, 17, 0, tzinfo=LONDON)
+    bad_plan = copy.deepcopy(golden["pass2_execute"]["plan"])  # <variable> stamps
+    bad_plan["forced_discharge_reserve_soc"] = 10.0
+    bad_cs = {
+        "dry_run": True,
+        "mode": "PASS_2_EVENING",
+        "operating_day": "2026-11-16",
+        "changes": [
+            {
+                "param": "HOLD_AC_CHARGE_START_BATTERY_SOC",
+                "current_value": 0,
+                "target_value": 10,
+                "category": "ac_charge_soc_limit",
+                "changed": True,
+            },
+            {
+                "param": "HOLD_FORCED_DISCHG_SOC_LIMIT",
+                "current_value": 70,
+                "target_value": 10,
+                "category": "forced_discharge_soc_limit",
+                "changed": True,
+            },
+        ],
+        "unchanged": [],
+    }
+
+    with pytest.raises(s2i.InterlockError) as exc_info:
+        s2i.enforce_interlocks(bad_plan, bad_cs, active_events=event_payload, now=bad_now)
+
+    err = exc_info.value
+    assert err.result is not None
+    assert err.result.allowed is False
+    assert all(passed is False for passed in err.result.checks.values())
+    assert len(err.reasons) >= 5
+    assert "HOLD_AC_CHARGE_START_BATTERY_SOC" in str(err)
+
+
+def test_module_contains_no_write_endpoints_or_network_clients():
+    source = MODULE_PATH.read_text(encoding="utf-8")
+    for forbidden in (
+        "remoteSet",
+        "functionControl",
+        "bitParamControl",
+        "writeTime",
+        "urllib",
+        "http.client",
+        "socket",
+        "websockets",
+    ):
+        assert forbidden not in source, f"unexpected token {forbidden!r} in {MODULE_PATH}"
