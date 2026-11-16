@@ -186,6 +186,11 @@
   "owner": "optimizer",
   "reason": "TASK-71 offline Stage 2 safety interlocks and policy rails"
  },
+ "src/luxpower/stage2_rollback.py": {
+  "role": "library",
+  "owner": "optimizer",
+  "reason": "TASK-72 offline Stage 2 snapshot, read-back verify, and auto-revert drill"
+ },
  "src/luxpower/trial_heartbeat.py": {
   "role": "library",
   "owner": "optimizer",
@@ -455,5 +460,10 @@
   "role": "test",
   "owner": "optimizer",
   "reason": "TASK-71 offline unit tests for Stage 2 safety interlocks"
+ },
+ "tests/test_stage2_rollback.py": {
+  "role": "test",
+  "owner": "optimizer",
+  "reason": "TASK-72 offline unit tests for Stage 2 snapshot, read-back verify, and auto-revert drill"
  }
 }

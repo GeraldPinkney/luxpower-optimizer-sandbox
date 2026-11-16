@@ -380,3 +380,59 @@ Two facts this established that the design must respect:
    the trial's 20% floor. Nothing in the hardware enforces the reserve: the 25% command floor is a
    planner guarantee. A bad write is therefore unprotected, which is why the floor is enforced in
    code before the value is ever addressed.
+
+---
+
+## Offline Stage 2 rollback drill (TASK-69–72)
+
+No live Stage 2 write executor is deployed. The offline Stage 2 stack builds and verifies the
+control pipeline against recorded snapshots (`tests/fixtures/wmanage_remote_read_*.json`) and
+in-memory mock inverter state with zero live writes:
+
+- `src/luxpower/wmanage_readonly.py` (`WManageReadOnlyClient`): read-only WManage client and
+  `VOLATILE_PARAM_FIELDS`.
+- `src/luxpower/stage2_executor.py` (`build_change_set`, `ChangeSet`): diffs a planner `plan`
+  against a snapshot within `optimizer.WRITE_ALLOWLIST` and `FORCED_DISCHARGE_MIN_SOC_PERCENT`.
+- `src/luxpower/stage2_interlocks.py` (`check_interlocks`, `enforce_interlocks`): enforces
+  allowlist, plan freshness, active portal faults, the 25% forced-discharge floor, and
+  window-internal write blocks.
+- `src/luxpower/stage2_rollback.py` (`run_rollback_drill`, `DrillReport`): executes the
+  transactional `try ... finally` drill using a read-only snapshot source (`WManageReadOnlyClient`,
+  snapshot callable, or snapshot dict), a `ChangeSet`, `stage2_interlocks.check_interlocks`, and
+  an injected `writer(param, value)` callback:
+  1. Capture `pre_snapshot`.
+  2. Run `check_interlocks` and abort before any `writer` call if blocked (`aborted=True`).
+  3. Apply each entry in `changeset.changes` via `writer`.
+  4. Read back the post-write snapshot and compute `post_write_diff` against expected state
+     (target writes plus all unchanged collateral registers).
+  5. In `finally:`, unconditionally auto-revert attempted writes in reverse order when
+     `auto_revert=True` (drill mode) or on any write exception or non-empty `post_write_diff`,
+     then read back and compute `post_revert_diff` against `pre_snapshot`.
+  6. Return a structured `DrillReport(pre_snapshot, post_write_diff, reverted, post_revert_diff, verified_clean, ...)`.
+
+### Volatile-key ignore list
+
+The following keys are non-byte-stable between reads of an unchanged inverter (defined in
+`wmanage_readonly.VOLATILE_PARAM_FIELDS` and aliased as `stage2_rollback.VOLATILE_KEYS`) and are
+excluded from `post_write_diff` and `post_revert_diff` while being recorded in
+`DrillReport.volatile_ignored` when seen changing:
+
+- `HOLD_TIME` — inverter hold-register clock timestamp
+- `inverterRuntimeDeviceTime` — inverter runtime clock timestamp
+- `valueFrame` — opaque packed register block embedding the ticking device clock
+
+### Running the offline drill tests
+
+```bash
+/opt/data/venvs/luxpower-tests/bin/python -m pytest -q tests/test_stage2_rollback.py
+```
+
+Run the full Stage 2 offline unit suite together with:
+
+```bash
+/opt/data/venvs/luxpower-tests/bin/python -m pytest -q \
+  tests/test_wmanage_readonly.py \
+  tests/test_stage2_executor.py \
+  tests/test_stage2_interlocks.py \
+  tests/test_stage2_rollback.py
+```
