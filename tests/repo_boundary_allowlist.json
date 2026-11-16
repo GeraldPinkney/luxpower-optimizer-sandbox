@@ -176,6 +176,11 @@
   "owner": "optimizer",
   "reason": "daily shadow forecast capture then score"
  },
+ "src/luxpower/stage2_executor.py": {
+  "role": "library",
+  "owner": "optimizer",
+  "reason": "TASK-70 offline Stage 2 plan -> WManage change-set dry-run executor"
+ },
  "src/luxpower/trial_heartbeat.py": {
   "role": "library",
   "owner": "optimizer",
@@ -435,5 +440,10 @@
   "role": "test",
   "owner": "optimizer",
   "reason": "TASK-69 offline unit tests for read-only WManage client and fixtures"
+ },
+ "tests/test_stage2_executor.py": {
+  "role": "test",
+  "owner": "optimizer",
+  "reason": "TASK-70 offline unit tests for Stage 2 dry-run executor"
  }
 }
