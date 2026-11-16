@@ -43,7 +43,7 @@ from luxpower import optimizer as lpo  # noqa: E402
 
 FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "planner_golden.json")
 
-NORMALISE_KEYS = {"timestamp", "generated_at", "operating_day", "last_update"}
+NORMALISE_KEYS = {"timestamp", "generated_at", "operating_day", "last_update", "code_version"}
 
 HA_ENV = {"HA_URL": "http://ha.invalid:8123", "HA_TOKEN": "test-token"}
 TARIFFS = {"import_offpeak_p": 14.608, "import_peak_p": 34.08, "export_peak_p": 29.005,

@@ -13,6 +13,7 @@ import fcntl
 import json
 import math
 import os
+import subprocess
 import sys
 import urllib.parse
 import urllib.request
@@ -20,6 +21,21 @@ import urllib.request
 from luxpower import db as _ldb
 
 HA_ENV_FILE = "/opt/data/.homeassistant.env"
+DAV_ENV_FILE = "/opt/data/.nextcloud_dav.env"
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def code_version(repo_dir=None):
+    """Short commit of the code that produced the row (R7: every row names its code)."""
+    target = repo_dir or REPO_ROOT
+    try:
+        out = subprocess.run(["git", "-C", target, "rev-parse", "--short", "HEAD"],
+                             capture_output=True, text=True, timeout=10)
+        if out.returncode != 0:
+            return "unknown"
+        return out.stdout.strip() or "unknown"
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
 
 # --- structured run log (TASK-32) -------------------------------------------------
 #
@@ -215,6 +231,47 @@ def load_ha_env(path=HA_ENV_FILE):
     except OSError:
         pass
     return env
+
+
+def publish_nextcloud_file(remote_rel_path, content, content_type="text/html; charset=utf-8",
+                           dav_env_file=DAV_ENV_FILE) -> bool:
+    """PUT *content* to Nextcloud WebDAV at *remote_rel_path*. Returns True on HTTP 2xx."""
+    dav_env = {}
+    if dav_env_file and os.path.exists(dav_env_file):
+        with open(dav_env_file) as f:
+            for line in f:
+                if "=" in line and not line.startswith("#"):
+                    k, v = line.split("=", 1)
+                    dav_env[k.strip()] = v.strip().strip("\"'\t ")
+
+    user = dav_env.get("NEXTCLOUD_USER")
+    pw = dav_env.get("NEXTCLOUD_APP_PASSWORD")
+    base = dav_env.get("NEXTCLOUD_WEBDAV_URL")
+    if not (user and pw and base):
+        return False
+    rel_path = remote_rel_path.lstrip("/")
+    remote_url = f"{base.rstrip('/')}/{rel_path}"
+    payload = content.encode("utf-8") if isinstance(content, str) else content
+    try:
+        password_mgr = urllib.request.HTTPPasswordMgrWithDefaultRealm()
+        password_mgr.add_password(None, remote_url, user, pw)
+        handler = urllib.request.HTTPBasicAuthHandler(password_mgr)
+        opener = urllib.request.build_opener(handler)
+        req = urllib.request.Request(
+            remote_url,
+            data=payload,
+            headers={"Content-Type": content_type},
+            method="PUT",
+        )
+        with opener.open(req, timeout=15) as res:
+            if res.status in (200, 201, 204):
+                print(f"✅ Nextcloud WebDAV Sync Successful: {rel_path}")
+                log_event("INFO", "nextcloud_published", target=rel_path, bytes=len(payload))
+                return True
+    except Exception as e:
+        print(f"Warning: Nextcloud WebDAV auto-upload failed ({e})", file=sys.stderr)
+        log_event("ERROR", "nextcloud_publish_failed", target=rel_path, error=str(e))
+    return False
 
 
 def ha_get(env, path, timeout=25):

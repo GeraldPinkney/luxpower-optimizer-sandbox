@@ -18,6 +18,9 @@ import urllib.request
 HA_ENV_FILE = "/opt/data/.homeassistant.env"
 HTML_OUTPUT_FILE = "/opt/data/scripts/logs/luxpower_dashboard.html"
 DAV_ENV_FILE = "/opt/data/.nextcloud_dav.env"
+DASHBOARD_TEMPLATE_FILE = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "templates", "dashboard.html"
+)
 
 def load_ha_env():
     """HA_URL/HA_TOKEN from the env file, defaulting the URL as before."""
@@ -188,13 +191,51 @@ def generated_at_label(now=None):
     return now.strftime("%Y-%m-%d %H:%M:%S %Z")
 
 
+def _render_svg_series(hours, forecast, actual, soc, *, x_for_hour, bar_width,
+                       bar2_offset, text_x_offset, label_fmt, soc_x_offset,
+                       circle_r, forecast_class, actual_class):
+    """Render SVG bar pairs and an overlaid SoC polyline for one chart."""
+    max_val = max(max(forecast.values() or [1]), max(actual.values() or [1]), 1.0)
+    lines = []
+    soc_points = []
+    for h in hours:
+        x = x_for_hour(h)
+        f_h = (forecast.get(h, 0.0) / max_val) * 160
+        a_h = (actual.get(h, 0.0) / max_val) * 160
+        label = label_fmt(h)
+        lines.append(
+            f'            <rect x="{x}" y="{180 - f_h}" width="{bar_width}" height="{f_h}" '
+            f'class="{forecast_class}"><title>Hour {h:02d}:00 Forecast: {forecast.get(h, 0.0):.2f} kWh</title></rect>\n'
+        )
+        lines.append(
+            f'            <rect x="{x + bar2_offset}" y="{180 - a_h}" width="{bar_width}" height="{a_h}" '
+            f'class="{actual_class}"><title>Hour {h:02d}:00 Actual: {actual.get(h, 0.0):.2f} kWh</title></rect>\n'
+        )
+        lines.append(
+            f'            <text x="{x + text_x_offset}" y="200" text-anchor="middle">{label}</text>\n'
+        )
+
+        s_val = soc.get(h)
+        if s_val is not None:
+            s_y = 180 - (s_val / 100.0) * 160
+            soc_points.append(f"{x + soc_x_offset},{s_y:.1f}")
+
+    if soc_points:
+        polyline_pts = " ".join(soc_points)
+        lines.append(f'            <polyline points="{polyline_pts}" class="line-soc" />\n')
+        for pt in soc_points:
+            px, py = pt.split(",")
+            lines.append(f'            <circle cx="{px}" cy="{py}" r="{circle_r}" fill="#10b981" />\n')
+
+    return "".join(lines)
+
+
 def generate_html_dashboard(data):
-    """Render the standalone HTML dashboard (template with embedded CSS/JS).
-    """
+    """Render the standalone HTML dashboard from templates/dashboard.html."""
     os.makedirs(os.path.dirname(HTML_OUTPUT_FILE), exist_ok=True)
     sf, sa = data["solar_forecast"], data["actual_solar"]
     lf, la = data["load_forecast"], data["actual_usage"]
-    soc, vsoc = data["actual_soc"], data["virtual_soc"]
+    soc = data["actual_soc"]
 
     tot_f_solar = sum(sf.get(h, 0.0) for h in range(24))
     tot_a_solar = sum(sa.get(h, 0.0) for h in range(24))
@@ -206,197 +247,48 @@ def generate_html_dashboard(data):
     latest_soc = curr_soc[-1] if curr_soc else None
     latest_soc_text = f"{latest_soc:.1f}%" if latest_soc is not None else "N/A"
 
-    html_content = f"""<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <title>LuxPower & Home Assistant Forecast vs. Actual Dashboard</title>
-    <style>
-        body {{
-            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-            background-color: #0f172a;
-            color: #f8fafc;
-            margin: 0;
-            padding: 2rem;
-        }}
-        .header {{
-            margin-bottom: 2rem;
-            border-bottom: 1px solid #334155;
-            padding-bottom: 1rem;
-        }}
-        .grid {{
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-            gap: 1.5rem;
-            margin-bottom: 2rem;
-        }}
-        .card {{
-            background-color: #1e293b;
-            border-radius: 0.75rem;
-            padding: 1.5rem;
-            border: 1px solid #334155;
-        }}
-        .card-title {{
-            font-size: 0.875rem;
-            color: #94a3b8;
-            text-transform: uppercase;
-            letter-spacing: 0.05em;
-        }}
-        .card-value {{
-            font-size: 1.875rem;
-            font-weight: 700;
-            margin-top: 0.5rem;
-        }}
-        .chart-container {{
-            background-color: #1e293b;
-            border-radius: 0.75rem;
-            padding: 1.5rem;
-            border: 1px solid #334155;
-            margin-bottom: 2rem;
-        }}
-        .chart-title {{
-            font-size: 1.25rem;
-            font-weight: 600;
-            margin-bottom: 1.5rem;
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-        }}
-        .legend {{
-            display: flex;
-            gap: 1.5rem;
-            font-size: 0.875rem;
-        }}
-        .legend-item {{
-            display: flex;
-            align-items: center;
-            gap: 0.5rem;
-        }}
-        .legend-color {{
-            width: 12px;
-            height: 12px;
-            border-radius: 3px;
-        }}
-        svg {{
-            width: 100%;
-            height: 280px;
-            overflow: visible;
-        }}
-        .bar-forecast {{ fill: #38bdf8; opacity: 0.5; }}
-        .bar-actual {{ fill: #f59e0b; }}
-        .bar-usage-forecast {{ fill: #818cf8; opacity: 0.5; }}
-        .bar-usage-actual {{ fill: #ec4899; }}
-        .line-soc {{ fill: none; stroke: #10b981; stroke-width: 3; stroke-dasharray: 0; }}
-        .line-vsoc {{ fill: none; stroke: #34d399; stroke-width: 2; stroke-dasharray: 4 4; }}
-        text {{ fill: #94a3b8; font-size: 10px; }}
-    </style>
-</head>
-<body>
-    <div class="header">
-        <h1>LuxPower & Solar Energy Optimization Dashboard</h1>
-        <p style="color: #94a3b8;">Forecast vs. Actual Performance Comparison | Generated: {generated_at_label()}</p>
-    </div>
+    solar_svg = _render_svg_series(
+        range(6, 21), sf, sa, soc,
+        x_for_hour=lambda h: (h - 6) * 50 + 40,
+        bar_width=18,
+        bar2_offset=20,
+        text_x_offset=10,
+        label_fmt=lambda h: f"{h:02d}:00",
+        soc_x_offset=19,
+        circle_r="4",
+        forecast_class="bar-forecast",
+        actual_class="bar-actual",
+    )
+    usage_svg = _render_svg_series(
+        range(0, 24), lf, la, soc,
+        x_for_hour=lambda h: h * 40 + 20,
+        bar_width=14,
+        bar2_offset=16,
+        text_x_offset=12,
+        label_fmt=lambda h: f"{h:02d}",
+        soc_x_offset=15,
+        circle_r="3.5",
+        forecast_class="bar-usage-forecast",
+        actual_class="bar-usage-actual",
+    )
 
-    <div class="grid">
-        <div class="card">
-            <div class="card-title">Forecast Solar Today</div>
-            <div class="card-value" style="color: #38bdf8;">{tot_f_solar:.2f} kWh</div>
-        </div>
-        <div class="card">
-            <div class="card-title">Actual Solar Today</div>
-            <div class="card-value" style="color: #f59e0b;">{tot_a_solar:.2f} kWh</div>
-        </div>
-        <div class="card">
-            <div class="card-title">Forecast Usage (7D Rolling)</div>
-            <div class="card-value" style="color: #818cf8;">{tot_f_usage:.2f} kWh</div>
-        </div>
-        <div class="card">
-            <div class="card-title">Actual Usage Today</div>
-            <div class="card-value" style="color: #ec4899;">{tot_a_usage:.2f} kWh</div>
-        </div>
-        <div class="card">
-            <div class="card-title">Battery SoC Current</div>
-            <div class="card-value" style="color: #10b981;">{latest_soc_text}</div>
-        </div>
-    </div>
+    with open(DASHBOARD_TEMPLATE_FILE, encoding="utf-8") as f:
+        html_content = f.read()
 
-    <div class="chart-container">
-        <div class="chart-title">
-            <span>☀️ Solar Generation vs. Battery SoC Overlay</span>
-            <div class="legend">
-                <div class="legend-item"><div class="legend-color" style="background: #38bdf8; opacity: 0.6;"></div> Forecast Solar</div>
-                <div class="legend-item"><div class="legend-color" style="background: #f59e0b;"></div> Actual Solar</div>
-                <div class="legend-item"><div class="legend-color" style="background: #10b981;"></div> Battery SoC %</div>
-            </div>
-        </div>
-        <svg viewBox="0 0 800 220">
-"""
-    # SVG Bars for Solar + Overlaid SoC Line
-    max_solar = max(max(sf.values() or [1]), max(sa.values() or [1]), 1.0)
-    soc_points = []
-    for h in range(6, 21):
-        x = (h - 6) * 50 + 40
-        f_h = (sf.get(h, 0.0) / max_solar) * 160
-        a_h = (sa.get(h, 0.0) / max_solar) * 160
-        html_content += f'            <rect x="{x}" y="{180 - f_h}" width="18" height="{f_h}" class="bar-forecast"><title>Hour {h:02d}:00 Forecast: {sf.get(h, 0.0):.2f} kWh</title></rect>\n'
-        html_content += f'            <rect x="{x+20}" y="{180 - a_h}" width="18" height="{a_h}" class="bar-actual"><title>Hour {h:02d}:00 Actual: {sa.get(h, 0.0):.2f} kWh</title></rect>\n'
-        html_content += f'            <text x="{x+10}" y="200" text-anchor="middle">{h:02d}:00</text>\n'
+    replacements = {
+        "{{generated_at}}": generated_at_label(),
+        "{{tot_f_solar}}": f"{tot_f_solar:.2f}",
+        "{{tot_a_solar}}": f"{tot_a_solar:.2f}",
+        "{{tot_f_usage}}": f"{tot_f_usage:.2f}",
+        "{{tot_a_usage}}": f"{tot_a_usage:.2f}",
+        "{{latest_soc_text}}": latest_soc_text,
+        "{{solar_svg_content}}": solar_svg,
+        "{{usage_svg_content}}": usage_svg,
+    }
+    for placeholder, value in replacements.items():
+        html_content = html_content.replace(placeholder, value)
 
-        s_val = soc.get(h)
-        if s_val is not None:
-            s_y = 180 - (s_val / 100.0) * 160
-            soc_points.append(f"{x+19},{s_y:.1f}")
-
-    if soc_points:
-        polyline_pts = " ".join(soc_points)
-        html_content += f'            <polyline points="{polyline_pts}" class="line-soc" />\n'
-        for pt in soc_points:
-            px, py = pt.split(",")
-            html_content += f'            <circle cx="{px}" cy="{py}" r="4" fill="#10b981" />\n'
-
-    html_content += """        </svg>
-    </div>
-
-    <div class="chart-container">
-        <div class="chart-title">
-            <span>🏠 Household Consumption vs. Battery SoC Overlay</span>
-            <div class="legend">
-                <div class="legend-item"><div class="legend-color" style="background: #818cf8; opacity: 0.6;"></div> Forecast Usage</div>
-                <div class="legend-item"><div class="legend-color" style="background: #ec4899;"></div> Actual Usage</div>
-                <div class="legend-item"><div class="legend-color" style="background: #10b981;"></div> Battery SoC %</div>
-            </div>
-        </div>
-        <svg viewBox="0 0 1000 220">
-"""
-    # SVG Bars for Usage + Overlaid SoC Line
-    max_usage = max(max(lf.values() or [1]), max(la.values() or [1]), 1.0)
-    usage_soc_points = []
-    for h in range(0, 24):
-        x = h * 40 + 20
-        f_h = (lf.get(h, 0.0) / max_usage) * 160
-        a_h = (la.get(h, 0.0) / max_usage) * 160
-        html_content += f'            <rect x="{x}" y="{180 - f_h}" width="14" height="{f_h}" class="bar-usage-forecast"><title>Hour {h:02d}:00 Forecast: {lf.get(h, 0.0):.2f} kWh</title></rect>\n'
-        html_content += f'            <rect x="{x+16}" y="{180 - a_h}" width="14" height="{a_h}" class="bar-usage-actual"><title>Hour {h:02d}:00 Actual: {la.get(h, 0.0):.2f} kWh</title></rect>\n'
-        html_content += f'            <text x="{x+12}" y="200" text-anchor="middle">{h:02d}</text>\n'
-
-        s_val = soc.get(h)
-        if s_val is not None:
-            s_y = 180 - (s_val / 100.0) * 160
-            usage_soc_points.append(f"{x+15},{s_y:.1f}")
-
-    if usage_soc_points:
-        polyline_pts = " ".join(usage_soc_points)
-        html_content += f'            <polyline points="{polyline_pts}" class="line-soc" />\n'
-        for pt in usage_soc_points:
-            px, py = pt.split(",")
-            html_content += f'            <circle cx="{px}" cy="{py}" r="3.5" fill="#10b981" />\n'
-
-    html_content += """        </svg>
-    </div>
-</body>
-</html>
-"""
-    with open(HTML_OUTPUT_FILE, "w") as f:
+    with open(HTML_OUTPUT_FILE, "w", encoding="utf-8") as f:
         f.write(html_content)
     print(f"\n✅ Standalone Dark-Themed HTML Dashboard generated: {HTML_OUTPUT_FILE}")
     return html_content
@@ -410,33 +302,11 @@ def publish_dashboard(html_content):
     existed, which made "write to a temp dir" impossible to test honestly.
     Returns True when the PUT succeeded.
     """
-    dav_env = {}
-    if os.path.exists(DAV_ENV_FILE):
-        with open(DAV_ENV_FILE) as f:
-            for line in f:
-                if "=" in line and not line.startswith("#"):
-                    k, v = line.split("=", 1)
-                    dav_env[k.strip()] = v.strip().strip("\"'\t ")
-
-    user, pw, base = dav_env.get("NEXTCLOUD_USER"), dav_env.get("NEXTCLOUD_APP_PASSWORD"), dav_env.get("NEXTCLOUD_WEBDAV_URL")
-    if not (user and pw and base):
-        return False
-    remote_url = base.rstrip("/") + "/Documents/hermes_dir/luxpower_dashboard.html"
-    try:
-        password_mgr = urllib.request.HTTPPasswordMgrWithDefaultRealm()
-        password_mgr.add_password(None, remote_url, user, pw)
-        handler = urllib.request.HTTPBasicAuthHandler(password_mgr)
-        opener = urllib.request.build_opener(handler)
-        req = urllib.request.Request(remote_url, data=html_content.encode("utf-8"), headers={"Content-Type": "text/html; charset=utf-8"}, method="PUT")
-        with opener.open(req, timeout=15) as res:
-            if res.status in (200, 201, 204):
-                print(f"✅ Nextcloud WebDAV Sync Successful: Documents/hermes_dir/luxpower_dashboard.html")
-                lpc.log_event("INFO", "dashboard_published", target="Documents/hermes_dir/luxpower_dashboard.html", bytes=len(html_content))
-                return True
-    except Exception as e:
-        print(f"Warning: Nextcloud WebDAV auto-upload failed ({e})", file=sys.stderr)
-        lpc.log_event("ERROR", "dashboard_publish_failed", error=str(e))
-    return False
+    return lpc.publish_nextcloud_file(
+        "Documents/hermes_dir/luxpower_dashboard.html",
+        html_content,
+        dav_env_file=DAV_ENV_FILE,
+    )
 
 def main():
     print("Fetching live Home Assistant forecast & historical actuals...")

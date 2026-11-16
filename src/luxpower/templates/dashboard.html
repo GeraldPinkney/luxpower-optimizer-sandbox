@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>LuxPower & Home Assistant Forecast vs. Actual Dashboard</title>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            background-color: #0f172a;
+            color: #f8fafc;
+            margin: 0;
+            padding: 2rem;
+        }
+        .header {
+            margin-bottom: 2rem;
+            border-bottom: 1px solid #334155;
+            padding-bottom: 1rem;
+        }
+        .grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 1.5rem;
+            margin-bottom: 2rem;
+        }
+        .card {
+            background-color: #1e293b;
+            border-radius: 0.75rem;
+            padding: 1.5rem;
+            border: 1px solid #334155;
+        }
+        .card-title {
+            font-size: 0.875rem;
+            color: #94a3b8;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+        }
+        .card-value {
+            font-size: 1.875rem;
+            font-weight: 700;
+            margin-top: 0.5rem;
+        }
+        .chart-container {
+            background-color: #1e293b;
+            border-radius: 0.75rem;
+            padding: 1.5rem;
+            border: 1px solid #334155;
+            margin-bottom: 2rem;
+        }
+        .chart-title {
+            font-size: 1.25rem;
+            font-weight: 600;
+            margin-bottom: 1.5rem;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        }
+        .legend {
+            display: flex;
+            gap: 1.5rem;
+            font-size: 0.875rem;
+        }
+        .legend-item {
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+        }
+        .legend-color {
+            width: 12px;
+            height: 12px;
+            border-radius: 3px;
+        }
+        svg {
+            width: 100%;
+            height: 280px;
+            overflow: visible;
+        }
+        .bar-forecast { fill: #38bdf8; opacity: 0.5; }
+        .bar-actual { fill: #f59e0b; }
+        .bar-usage-forecast { fill: #818cf8; opacity: 0.5; }
+        .bar-usage-actual { fill: #ec4899; }
+        .line-soc { fill: none; stroke: #10b981; stroke-width: 3; stroke-dasharray: 0; }
+        .line-vsoc { fill: none; stroke: #34d399; stroke-width: 2; stroke-dasharray: 4 4; }
+        text { fill: #94a3b8; font-size: 10px; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>LuxPower & Solar Energy Optimization Dashboard</h1>
+        <p style="color: #94a3b8;">Forecast vs. Actual Performance Comparison | Generated: {{generated_at}}</p>
+    </div>
+
+    <div class="grid">
+        <div class="card">
+            <div class="card-title">Forecast Solar Today</div>
+            <div class="card-value" style="color: #38bdf8;">{{tot_f_solar}} kWh</div>
+        </div>
+        <div class="card">
+            <div class="card-title">Actual Solar Today</div>
+            <div class="card-value" style="color: #f59e0b;">{{tot_a_solar}} kWh</div>
+        </div>
+        <div class="card">
+            <div class="card-title">Forecast Usage (7D Rolling)</div>
+            <div class="card-value" style="color: #818cf8;">{{tot_f_usage}} kWh</div>
+        </div>
+        <div class="card">
+            <div class="card-title">Actual Usage Today</div>
+            <div class="card-value" style="color: #ec4899;">{{tot_a_usage}} kWh</div>
+        </div>
+        <div class="card">
+            <div class="card-title">Battery SoC Current</div>
+            <div class="card-value" style="color: #10b981;">{{latest_soc_text}}</div>
+        </div>
+    </div>
+
+    <div class="chart-container">
+        <div class="chart-title">
+            <span>☀️ Solar Generation vs. Battery SoC Overlay</span>
+            <div class="legend">
+                <div class="legend-item"><div class="legend-color" style="background: #38bdf8; opacity: 0.6;"></div> Forecast Solar</div>
+                <div class="legend-item"><div class="legend-color" style="background: #f59e0b;"></div> Actual Solar</div>
+                <div class="legend-item"><div class="legend-color" style="background: #10b981;"></div> Battery SoC %</div>
+            </div>
+        </div>
+        <svg viewBox="0 0 800 220">
+{{solar_svg_content}}        </svg>
+    </div>
+
+    <div class="chart-container">
+        <div class="chart-title">
+            <span>🏠 Household Consumption vs. Battery SoC Overlay</span>
+            <div class="legend">
+                <div class="legend-item"><div class="legend-color" style="background: #818cf8; opacity: 0.6;"></div> Forecast Usage</div>
+                <div class="legend-item"><div class="legend-color" style="background: #ec4899;"></div> Actual Usage</div>
+                <div class="legend-item"><div class="legend-color" style="background: #10b981;"></div> Battery SoC %</div>
+            </div>
+        </div>
+        <svg viewBox="0 0 1000 220">
+{{usage_svg_content}}        </svg>
+    </div>
+</body>
+</html>

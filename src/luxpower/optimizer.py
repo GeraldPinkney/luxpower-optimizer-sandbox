@@ -615,6 +615,266 @@ def required_grid_charge_for(start_soc, solar_forecast, load_profile, solar_fact
     return None
 
 
+def _record_soc_fallback(ha_env, mode, timestamp, exc):
+    """Persist and publish the emergency fallback record when physical SoC cannot be read."""
+    print(f"API TIMEOUT / FALLBACK TRIGGERED: Failed to fetch physical SoC ({exc})", file=sys.stderr)
+    fallback_record = {
+        "timestamp": timestamp, "execution_pass": mode, "physical_soc": 10.0,
+        "virtual_soc": 10.0, "solar_forecast_today_kwh": 0.0,
+        "target_cutoff_soc": 50.0, "ac_charge_action": "FALLBACK_ENABLED",
+        "exportable_surplus_kwh": 0.0, "export_target_watts": 0,
+        "arbitrage_viable": False, "estimated_savings_gbp": 0.0,
+        "status": "API_TIMEOUT_FALLBACK",
+    }
+    log_execution_csv(fallback_record)
+    update_ha_sensor(ha_env, "sensor.luxpower_optimizer_status", "API_TIMEOUT_FALLBACK", {
+        "friendly_name": "LuxPower Optimizer Status", "fallback_target_soc": 50.0,
+    })
+    return fallback_record
+
+
+def _simulate_morning_to_1530(target_cutoff_soc, solar_forecast, load_profile,
+                              solar_factor, min_buffer_kwh):
+    """Simulate the virtual battery trajectory from 05:00 to the 15:30 checkpoint."""
+    v_bat = (target_cutoff_soc / 100.0) * BATTERY_CAPACITY_KWH
+    for h in range(5, SIM_MORNING_END_HOUR):
+        solar_kwh = solar_forecast.get(h, 0.0) * solar_factor
+        load_kwh = load_profile.get(h, DEFAULT_HOURLY_LOAD_KWH)
+        net = solar_kwh - load_kwh
+        if net >= 0:
+            v_bat = min(BATTERY_CAPACITY_KWH, v_bat + (net * ETA_CHARGE))
+        else:
+            v_bat = max(min_buffer_kwh, v_bat + (net / ETA_DISCHARGE))
+    return round((v_bat / BATTERY_CAPACITY_KWH) * 100.0, 1)
+
+
+def _build_plan_artifact(ctx, *, anchor_soc, target_cutoff_soc, charge_window,
+                         expected_soc_1530, exportable_surplus_kwh, export_window,
+                         feasible, status, extra=None):
+    """Construct the machine-readable plan artifact shared across Pass 1 and Pass 2."""
+    plan = {
+        "operating_day": datetime.datetime.now().astimezone().date().isoformat(),
+        "generated_at": ctx["timestamp"],
+        "mode": ctx["mode"],
+        "dry_run": ctx["dry_run"],
+        "anchor_soc": anchor_soc,
+        "anchor_source": ANCHOR_SOURCE_PHYSICAL,
+        "solar_forecast_kwh_raw": ctx["raw_forecast_kwh"],
+        "solar_calibration_factor": ctx["solar_factor"],
+        "solar_calibration_days": ctx["calibration_days"],
+        "solar_calibration_source": ctx["calibration_source"],
+        "solar_forecast_kwh_calibrated": ctx["total_solar_today"],
+        "forecast_entries": ctx["forecast_detail"]["entries"],
+        "target_cutoff_soc": target_cutoff_soc,
+        "charge_window": charge_window,
+        "expected_soc_1530": expected_soc_1530,
+        "exportable_surplus_kwh": exportable_surplus_kwh,
+        "export_window": export_window,
+        "safety_floor_percent": MIN_BUFFER_PERCENT,
+        "feasible": feasible,
+        "forced_discharge_reserve_soc": ctx["forced_discharge_reserve"],
+        "allowlist": WRITE_ALLOWLIST,
+        "status": status,
+        "code_version": ctx["code_version"],
+    }
+    if extra:
+        plan.update(extra)
+    return plan
+
+
+def _run_pass1(ctx):
+    """Run PASS_1_MORNING charge planning, 15:30 simulation, and state persistence."""
+    physical_soc = ctx["physical_soc"]
+    solar_forecast = ctx["solar_forecast"]
+    load_profile = ctx["load_profile"]
+    solar_factor = ctx["solar_factor"]
+    min_buffer_kwh = ctx["min_buffer_kwh"]
+    dry_run = ctx["dry_run"]
+    mode = ctx["mode"]
+    timestamp = ctx["timestamp"]
+
+    # Anchor on the observed physical SoC in both modes. Dry-run previously
+    # re-anchored each morning to the previous evening's *simulation*, so the
+    # drift metric measured compounded state error instead of forecast skill.
+    start_soc = physical_soc
+    required_grid_charge = required_grid_charge_for(
+        start_soc, solar_forecast, load_profile, solar_factor, min_buffer_kwh)
+    feasible = required_grid_charge is not None
+
+    if feasible:
+        target_cutoff_soc = min(100.0, round(
+            start_soc + (required_grid_charge * ETA_CHARGE / BATTERY_CAPACITY_KWH) * 100.0, 1))
+        ac_action = "ENABLED" if target_cutoff_soc > start_soc else "DISABLED"
+        pass_status = "DRY_RUN_SUCCESS" if dry_run else "EXECUTED_SUCCESS"
+    else:
+        # No charge level kept the reserve intact through the day, so the forecast
+        # cannot support any plan. Required_grid_charge must not stay 0.0 here:
+        # that silently planned to do nothing, which in live mode means no
+        # off-peak charge and peak-rate evening import.
+        required_grid_charge = max(
+            0.0, (BATTERY_CAPACITY_KWH - (start_soc / 100.0) * BATTERY_CAPACITY_KWH) / ETA_CHARGE)
+        target_cutoff_soc = 100.0
+        ac_action = "ENABLED"
+        pass_status = "INFEASIBLE_FORECAST_DRY_RUN" if dry_run else "INFEASIBLE_FORECAST"
+        print(f"INFEASIBLE FORECAST: no charge target kept {min_buffer_kwh} kWh reserve. "
+              f"Requesting full charge to {target_cutoff_soc}%.", file=sys.stderr)
+
+    virtual_soc_1530 = _simulate_morning_to_1530(
+        target_cutoff_soc, solar_forecast, load_profile, solar_factor, min_buffer_kwh)
+
+    save_virtual_state({
+        "last_update": timestamp,
+        "pass": mode,
+        "target_cutoff_soc": target_cutoff_soc,
+        "virtual_soc_1530": virtual_soc_1530,
+    })
+
+    est_savings = round(
+        (required_grid_charge * (ctx["export_peak_p"] - ctx["import_offpeak_p"])) / 100.0, 2)
+
+    record = {
+        "timestamp": timestamp, "execution_pass": mode, "physical_soc": physical_soc,
+        "virtual_soc": target_cutoff_soc if dry_run else physical_soc,
+        "solar_forecast_today_kwh": ctx["total_solar_today"],
+        "target_cutoff_soc": target_cutoff_soc, "ac_charge_action": ac_action,
+        "exportable_surplus_kwh": 0.0, "export_target_watts": 0,
+        "arbitrage_viable": True, "estimated_savings_gbp": est_savings,
+        "status": pass_status,
+        "forecast_parser_version": FORECAST_PARSER_VERSION,
+        "anchor_soc": start_soc, "anchor_source": ANCHOR_SOURCE_PHYSICAL,
+        "solar_calibration_factor": solar_factor, "calibration_days": ctx["calibration_days"],
+        "feasible": feasible,
+        "expected_soc_1530": virtual_soc_1530,
+        "code_version": ctx["code_version"],
+    }
+    plan = _build_plan_artifact(
+        ctx,
+        anchor_soc=start_soc,
+        target_cutoff_soc=target_cutoff_soc,
+        charge_window={"start": f"{lpc.OFFPEAK_WINDOW[0]:02d}:00",
+                       "end": f"{lpc.OFFPEAK_WINDOW[1]:02d}:00"},
+        expected_soc_1530=virtual_soc_1530,
+        exportable_surplus_kwh=None,
+        export_window=None,
+        feasible=feasible,
+        status=pass_status,
+        extra={"previous_virtual_end_of_day": ctx["previous_virtual_end_of_day"]},
+    )
+    return plan, record
+
+
+def _run_pass2(ctx):
+    """Run PASS_2_EVENING drift calibration, export sizing, and state persistence."""
+    physical_soc = ctx["physical_soc"]
+    solar_forecast = ctx["solar_forecast"]
+    load_profile = ctx["load_profile"]
+    solar_factor = ctx["solar_factor"]
+    min_buffer_kwh = ctx["min_buffer_kwh"]
+    dry_run = ctx["dry_run"]
+    mode = ctx["mode"]
+    timestamp = ctx["timestamp"]
+
+    virtual_soc_1530 = ctx["virtual_state"].get("virtual_soc_1530", physical_soc)
+    drift_percent = round(abs(physical_soc - virtual_soc_1530), 1)
+    calibration_event = False
+
+    if drift_percent > DRIFT_THRESHOLD_PCT:
+        calibration_event = True
+        print(f"CALIBRATION LOOP TRIGGERED: Virtual SoC ({virtual_soc_1530}%) vs Physical SoC "
+              f"({physical_soc}%) drift is {drift_percent}% (> {DRIFT_THRESHOLD_PCT}%). "
+              f"Recalibrating to Physical SoC.", file=sys.stderr)
+        eval_soc = physical_soc
+    else:
+        eval_soc = virtual_soc_1530 if dry_run else physical_soc
+
+    is_profitable = (ctx["export_peak_p"] * ETA_RTL) > ctx["import_offpeak_p"]
+
+    net_demand_16_to_02 = sum(
+        max(0.0, load_profile.get(h, DEFAULT_HOURLY_LOAD_KWH)
+            - (solar_forecast.get(h, 0.0) * solar_factor))
+        for h in list(range(16, 24)) + [0, 1])
+    virtual_bat_kwh = (eval_soc / 100.0) * BATTERY_CAPACITY_KWH
+
+    exportable_kwh = max(0.0, virtual_bat_kwh
+                         - (net_demand_16_to_02 / ETA_DISCHARGE) - min_buffer_kwh)
+    worth_exporting = exportable_kwh > MIN_EXPORTABLE_KWH and is_profitable
+    export_watts = (min(int(INVERTER_MAX_POWER_W),
+                        int((exportable_kwh / EXPORT_SPREAD_HOURS) * 1000.0))
+                    if worth_exporting else 0)
+
+    remaining_kwh = max(min_buffer_kwh, virtual_bat_kwh - exportable_kwh
+                        - (net_demand_16_to_02 / ETA_DISCHARGE))
+    save_virtual_state({
+        "last_update": timestamp,
+        "pass": mode,
+        "virtual_soc_end_of_day": round((remaining_kwh / BATTERY_CAPACITY_KWH) * 100.0, 1),
+        "last_calibration_drift_percent": drift_percent,
+        "last_calibration_event": calibration_event,
+    })
+
+    status = ("CALIBRATED_DRY_RUN_SUCCESS" if (dry_run and calibration_event)
+              else ("DRY_RUN_SUCCESS" if dry_run else "EXECUTED_SUCCESS"))
+
+    record = {
+        "timestamp": timestamp, "execution_pass": mode, "physical_soc": physical_soc,
+        "virtual_soc": round(eval_soc, 1),
+        "solar_forecast_today_kwh": round(ctx["total_solar_today"], 2),
+        "target_cutoff_soc": eval_soc, "ac_charge_action": "DISABLED",
+        "exportable_surplus_kwh": round(exportable_kwh, 2),
+        "export_target_watts": export_watts, "arbitrage_viable": is_profitable,
+        "estimated_savings_gbp": round(
+            (exportable_kwh * (ctx["export_peak_p"] * ETA_RTL - ctx["import_offpeak_p"])) / 100.0, 2),
+        "status": status,
+        "soc_drift_percent": drift_percent,
+        "calibration_event": calibration_event,
+        "forecast_parser_version": FORECAST_PARSER_VERSION,
+        "anchor_soc": physical_soc, "anchor_source": ANCHOR_SOURCE_PHYSICAL,
+        "solar_calibration_factor": solar_factor, "calibration_days": ctx["calibration_days"],
+        "feasible": True,
+        "code_version": ctx["code_version"],
+    }
+    plan = _build_plan_artifact(
+        ctx,
+        anchor_soc=physical_soc,
+        target_cutoff_soc=eval_soc,
+        charge_window=None,
+        expected_soc_1530=virtual_soc_1530,
+        exportable_surplus_kwh=round(exportable_kwh, 2),
+        export_window={"start": f"{lpc.PEAK_WINDOW[0]:02d}:00",
+                       "end": f"{lpc.PEAK_WINDOW[1]:02d}:00"},
+        feasible=True,
+        status=record["status"],
+        extra={"observed_soc_1530": physical_soc},
+    )
+    return plan, record
+
+
+def _persist_and_publish(ha_env, mode, dry_run, plan, record):
+    """Write the plan artifact, store the execution row, and publish HA sensors."""
+    write_plan_artifact(plan)
+    log_execution_csv(record)
+    update_ha_sensor(ha_env, "sensor.luxpower_optimizer_target_soc", record["target_cutoff_soc"], {
+        "friendly_name": "LuxPower Optimizer Target Cutoff SoC",
+        "unit_of_measurement": "%",
+        "device_class": "battery",
+        "virtual_soc": record["virtual_soc"],
+        "physical_soc": record["physical_soc"],
+    })
+    update_ha_sensor(ha_env, "sensor.luxpower_optimizer_status", record["status"], {
+        "friendly_name": "LuxPower Optimizer Status",
+        "mode": mode,
+        "ac_action": record["ac_charge_action"],
+        "export_watts": record["export_target_watts"],
+        "is_dry_run": dry_run,
+    })
+    update_ha_sensor(ha_env, "sensor.luxpower_optimizer_estimated_savings",
+                     record["estimated_savings_gbp"], {
+        "friendly_name": "LuxPower Optimizer Estimated Savings",
+        "unit_of_measurement": "£",
+        "device_class": "monetary",
+    })
+
+
 def run_optimization(mode="PASS_1_MORNING", dry_run=True):
     """Plan one pass and record what it decided.
 
@@ -633,233 +893,44 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True):
     timestamp = datetime.datetime.now(datetime.timezone.utc).isoformat()
     virtual_state = load_virtual_state()
 
-
     try:
         physical_soc = fetch_physical_soc(ha_env)
     except Exception as e:
-        print(f"API TIMEOUT / FALLBACK TRIGGERED: Failed to fetch physical SoC ({e})", file=sys.stderr)
-        fallback_record = {
-            "timestamp": timestamp, "execution_pass": mode, "physical_soc": 10.0,
-            "virtual_soc": 10.0, "solar_forecast_today_kwh": 0.0,
-            "target_cutoff_soc": 50.0, "ac_charge_action": "FALLBACK_ENABLED",
-            "exportable_surplus_kwh": 0.0, "export_target_watts": 0,
-            "arbitrage_viable": False, "estimated_savings_gbp": 0.0,
-            "status": "API_TIMEOUT_FALLBACK"
-        }
-        log_execution_csv(fallback_record)
-        update_ha_sensor(ha_env, "sensor.luxpower_optimizer_status", "API_TIMEOUT_FALLBACK", {
-            "friendly_name": "LuxPower Optimizer Status", "fallback_target_soc": 50.0
-        })
-        return fallback_record
+        return _record_soc_fallback(ha_env, mode, timestamp, e)
 
     tariffs = get_live_tariffs()
-    import_offpeak_p = tariffs["import_offpeak_p"]
-    export_peak_p = tariffs["export_peak_p"]
-
     load_profile = get_historical_load_profile(ha_env)
     solar_forecast, forecast_detail = get_hourly_solar_forecast(ha_env, return_detail=True)
     raw_forecast_kwh = round(sum(solar_forecast.values()), 2)
     solar_factor, calibration_days, calibration_source = solar_calibration_factor()
-    total_solar_today = round(raw_forecast_kwh * solar_factor, 2)
-    min_buffer_kwh = (MIN_BUFFER_PERCENT / 100.0) * BATTERY_CAPACITY_KWH
-    previous_virtual_end_of_day = virtual_state.get("virtual_soc_end_of_day")
 
-    # TASK-30: the evening reserve floor, computed from this pass's own forecast.
-    # Stored in the plan artifact; the executor writes it to the inverter later,
-    # behind the interlocks, once the Stage 1 gate passes.
-    forced_discharge_reserve = forced_discharge_reserve_soc(
-        load_profile, solar_forecast, solar_factor)
-
-    if mode == "PASS_1_MORNING":
-        # Anchor on the observed physical SoC in both modes. Dry-run previously
-        # re-anchored each morning to the previous evening's *simulation*, so the
-        # drift metric measured compounded state error instead of forecast skill.
-        start_soc = physical_soc
-        required_grid_charge = required_grid_charge_for(
-            start_soc, solar_forecast, load_profile, solar_factor, min_buffer_kwh)
-        feasible = required_grid_charge is not None
-
-        if feasible:
-            target_cutoff_soc = min(100.0, round(
-                start_soc + (required_grid_charge * ETA_CHARGE / BATTERY_CAPACITY_KWH) * 100.0, 1))
-            ac_action = "ENABLED" if target_cutoff_soc > start_soc else "DISABLED"
-            pass_status = "DRY_RUN_SUCCESS" if dry_run else "EXECUTED_SUCCESS"
-        else:
-            # No charge level kept the reserve intact through the day, so the forecast
-            # cannot support any plan. Required_grid_charge must not stay 0.0 here:
-            # that silently planned to do nothing, which in live mode means no
-            # off-peak charge and peak-rate evening import.
-            required_grid_charge = max(
-                0.0, (BATTERY_CAPACITY_KWH - (start_soc / 100.0) * BATTERY_CAPACITY_KWH) / ETA_CHARGE)
-            target_cutoff_soc = 100.0
-            ac_action = "ENABLED"
-            pass_status = "INFEASIBLE_FORECAST_DRY_RUN" if dry_run else "INFEASIBLE_FORECAST"
-            print(f"INFEASIBLE FORECAST: no charge target kept {min_buffer_kwh} kWh reserve. "
-                  f"Requesting full charge to {target_cutoff_soc}%.", file=sys.stderr)
-
-        # Simulate Virtual Battery Trajectory forward to 15:30 PM (Hour 15)
-        v_bat = (target_cutoff_soc / 100.0) * BATTERY_CAPACITY_KWH
-        for h in range(5, SIM_MORNING_END_HOUR):
-            solar_kwh = solar_forecast.get(h, 0.0) * solar_factor
-            load_kwh = load_profile.get(h, DEFAULT_HOURLY_LOAD_KWH)
-            net = solar_kwh - load_kwh
-            if net >= 0:
-                v_bat = min(BATTERY_CAPACITY_KWH, v_bat + (net * ETA_CHARGE))
-            else:
-                v_bat = max(min_buffer_kwh, v_bat + (net / ETA_DISCHARGE))
-        virtual_soc_1530 = round((v_bat / BATTERY_CAPACITY_KWH) * 100.0, 1)
-
-        # Save Digital Twin Virtual SoC state
-        save_virtual_state({
-            "last_update": timestamp,
-            "pass": mode,
-            "target_cutoff_soc": target_cutoff_soc,
-            "virtual_soc_1530": virtual_soc_1530
-        })
-
-        est_savings = round((required_grid_charge * (export_peak_p - import_offpeak_p)) / 100.0, 2)
-
-        record = {
-            "timestamp": timestamp, "execution_pass": mode, "physical_soc": physical_soc,
-            "virtual_soc": target_cutoff_soc if dry_run else physical_soc,
-            "solar_forecast_today_kwh": total_solar_today,
-            "target_cutoff_soc": target_cutoff_soc, "ac_charge_action": ac_action,
-            "exportable_surplus_kwh": 0.0, "export_target_watts": 0,
-            "arbitrage_viable": True, "estimated_savings_gbp": est_savings,
-            "status": pass_status,
-            "forecast_parser_version": FORECAST_PARSER_VERSION,
-            "anchor_soc": start_soc, "anchor_source": ANCHOR_SOURCE_PHYSICAL,
-            "solar_calibration_factor": solar_factor, "calibration_days": calibration_days,
-            "feasible": feasible,
-            "expected_soc_1530": virtual_soc_1530,
-        }
-        plan = {
-            "operating_day": datetime.datetime.now().astimezone().date().isoformat(),
-            "generated_at": timestamp, "mode": mode, "dry_run": dry_run,
-            "anchor_soc": start_soc, "anchor_source": ANCHOR_SOURCE_PHYSICAL,
-            "previous_virtual_end_of_day": previous_virtual_end_of_day,
-            "solar_forecast_kwh_raw": raw_forecast_kwh,
-            "solar_calibration_factor": solar_factor,
-            "solar_calibration_days": calibration_days,
-            "solar_calibration_source": calibration_source,
-            "solar_forecast_kwh_calibrated": total_solar_today,
-            "forecast_entries": forecast_detail["entries"],
-            "target_cutoff_soc": target_cutoff_soc,
-            "charge_window": {"start": f"{lpc.OFFPEAK_WINDOW[0]:02d}:00",
-                              "end": f"{lpc.OFFPEAK_WINDOW[1]:02d}:00"},
-            "expected_soc_1530": virtual_soc_1530,
-            "exportable_surplus_kwh": None, "export_window": None,
-            "safety_floor_percent": MIN_BUFFER_PERCENT, "feasible": feasible,
-            "forced_discharge_reserve_soc": forced_discharge_reserve,
-            "allowlist": WRITE_ALLOWLIST,
-            "status": pass_status,
-        }
-
-    else: # PASS_2_EVENING
-        # Compare Digital Twin Virtual SoC at 15:30 with Live Physical SoC
-        virtual_soc_1530 = virtual_state.get("virtual_soc_1530", physical_soc)
-        drift_percent = round(abs(physical_soc - virtual_soc_1530), 1)
-        calibration_event = False
-
-        if drift_percent > DRIFT_THRESHOLD_PCT:
-            calibration_event = True
-            print(f"CALIBRATION LOOP TRIGGERED: Virtual SoC ({virtual_soc_1530}%) vs Physical SoC "
-                  f"({physical_soc}%) drift is {drift_percent}% (> {DRIFT_THRESHOLD_PCT}%). "
-                  f"Recalibrating to Physical SoC.", file=sys.stderr)
-            eval_soc = physical_soc
-        else:
-            eval_soc = virtual_soc_1530 if dry_run else physical_soc
-
-        is_profitable = (export_peak_p * ETA_RTL) > import_offpeak_p
-
-        net_demand_16_to_02 = sum(
-            max(0.0, load_profile.get(h, DEFAULT_HOURLY_LOAD_KWH)
-                - (solar_forecast.get(h, 0.0) * solar_factor))
-            for h in list(range(16, 24)) + [0, 1])
-        virtual_bat_kwh = (eval_soc / 100.0) * BATTERY_CAPACITY_KWH
-
-        exportable_kwh = max(0.0, virtual_bat_kwh
-                             - (net_demand_16_to_02 / ETA_DISCHARGE) - min_buffer_kwh)
-        worth_exporting = exportable_kwh > MIN_EXPORTABLE_KWH and is_profitable
-        export_watts = (min(int(INVERTER_MAX_POWER_W),
-                            int((exportable_kwh / EXPORT_SPREAD_HOURS) * 1000.0))
-                        if worth_exporting else 0)
-
-        # Simulate end of day Virtual SoC
-        remaining_kwh = max(min_buffer_kwh, virtual_bat_kwh - exportable_kwh
-                            - (net_demand_16_to_02 / ETA_DISCHARGE))
-        save_virtual_state({
-            "last_update": timestamp,
-            "pass": mode,
-            "virtual_soc_end_of_day": round((remaining_kwh / BATTERY_CAPACITY_KWH) * 100.0, 1),
-            "last_calibration_drift_percent": drift_percent,
-            "last_calibration_event": calibration_event
-        })
-
-        record = {
-            "timestamp": timestamp, "execution_pass": mode, "physical_soc": physical_soc,
-            "virtual_soc": round(eval_soc, 1),
-            "solar_forecast_today_kwh": round(total_solar_today, 2),
-            "target_cutoff_soc": eval_soc, "ac_charge_action": "DISABLED",
-            "exportable_surplus_kwh": round(exportable_kwh, 2),
-            "export_target_watts": export_watts, "arbitrage_viable": is_profitable,
-            "estimated_savings_gbp": round(
-                (exportable_kwh * (export_peak_p * ETA_RTL - import_offpeak_p)) / 100.0, 2),
-            "status": ("CALIBRATED_DRY_RUN_SUCCESS" if (dry_run and calibration_event)
-                       else ("DRY_RUN_SUCCESS" if dry_run else "EXECUTED_SUCCESS")),
-            "soc_drift_percent": drift_percent,
-            "calibration_event": calibration_event,
-            "forecast_parser_version": FORECAST_PARSER_VERSION,
-            "anchor_soc": physical_soc, "anchor_source": ANCHOR_SOURCE_PHYSICAL,
-            "solar_calibration_factor": solar_factor, "calibration_days": calibration_days,
-            "feasible": True,
-        }
-        plan = {
-            "operating_day": datetime.datetime.now().astimezone().date().isoformat(),
-            "generated_at": timestamp, "mode": mode, "dry_run": dry_run,
-            "anchor_soc": physical_soc, "anchor_source": ANCHOR_SOURCE_PHYSICAL,
-            "solar_forecast_kwh_raw": raw_forecast_kwh,
-            "solar_calibration_factor": solar_factor,
-            "solar_calibration_days": calibration_days,
-            "solar_calibration_source": calibration_source,
-            "solar_forecast_kwh_calibrated": total_solar_today,
-            "forecast_entries": forecast_detail["entries"],
-            "target_cutoff_soc": eval_soc,
-            "charge_window": None,
-            "expected_soc_1530": virtual_soc_1530,
-            "observed_soc_1530": physical_soc,
-            "exportable_surplus_kwh": round(exportable_kwh, 2),
-            "export_window": {"start": f"{lpc.PEAK_WINDOW[0]:02d}:00",
-                              "end": f"{lpc.PEAK_WINDOW[1]:02d}:00"},
-            "safety_floor_percent": MIN_BUFFER_PERCENT, "feasible": True,
-            "forced_discharge_reserve_soc": forced_discharge_reserve,
-            "allowlist": WRITE_ALLOWLIST,
-            "status": record["status"],
-        }
-
-
-    write_plan_artifact(plan)
-    log_execution_csv(record)
-    update_ha_sensor(ha_env, "sensor.luxpower_optimizer_target_soc", record["target_cutoff_soc"], {
-        "friendly_name": "LuxPower Optimizer Target Cutoff SoC",
-        "unit_of_measurement": "%",
-        "device_class": "battery",
-        "virtual_soc": record["virtual_soc"],
-        "physical_soc": record["physical_soc"]
-    })
-    update_ha_sensor(ha_env, "sensor.luxpower_optimizer_status", record["status"], {
-        "friendly_name": "LuxPower Optimizer Status",
+    ctx = {
         "mode": mode,
-        "ac_action": record["ac_charge_action"],
-        "export_watts": record["export_target_watts"],
-        "is_dry_run": dry_run
-    })
-    update_ha_sensor(ha_env, "sensor.luxpower_optimizer_estimated_savings",
-                     record["estimated_savings_gbp"], {
-        "friendly_name": "LuxPower Optimizer Estimated Savings",
-        "unit_of_measurement": "£",
-        "device_class": "monetary"
-    })
+        "dry_run": dry_run,
+        "timestamp": timestamp,
+        "code_version": lpc.code_version(),
+        "physical_soc": physical_soc,
+        "virtual_state": virtual_state,
+        "previous_virtual_end_of_day": virtual_state.get("virtual_soc_end_of_day"),
+        "import_offpeak_p": tariffs["import_offpeak_p"],
+        "export_peak_p": tariffs["export_peak_p"],
+        "load_profile": load_profile,
+        "solar_forecast": solar_forecast,
+        "forecast_detail": forecast_detail,
+        "raw_forecast_kwh": raw_forecast_kwh,
+        "solar_factor": solar_factor,
+        "calibration_days": calibration_days,
+        "calibration_source": calibration_source,
+        "total_solar_today": round(raw_forecast_kwh * solar_factor, 2),
+        "min_buffer_kwh": (MIN_BUFFER_PERCENT / 100.0) * BATTERY_CAPACITY_KWH,
+        # TASK-30: the evening reserve floor, computed from this pass's own forecast.
+        # Stored in the plan artifact; the executor writes it to the inverter later,
+        # behind the interlocks, once the Stage 1 gate passes.
+        "forced_discharge_reserve": forced_discharge_reserve_soc(
+            load_profile, solar_forecast, solar_factor),
+    }
 
+    plan, record = _run_pass1(ctx) if mode == "PASS_1_MORNING" else _run_pass2(ctx)
+    _persist_and_publish(ha_env, mode, dry_run, plan, record)
     return record
 

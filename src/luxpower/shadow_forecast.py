@@ -53,7 +53,6 @@ import argparse
 import csv
 import datetime
 import os
-import subprocess
 import sys
 
 from luxpower import common as lpc  # noqa: E402
@@ -75,16 +74,6 @@ SCORE_FIELDS = [
     "held_sample_seconds", "soc_at_1530", "expected_export_kwh", "realised_cash_gbp",
     "notes",
 ]
-
-
-def code_version():
-    """Short commit of the code that produced the row (R7: every row names its code)."""
-    try:
-        out = subprocess.run(["git", "-C", SCRIPTS_DIR, "rev-parse", "--short", "HEAD"],
-                             capture_output=True, text=True, timeout=10)
-        return out.stdout.strip() or "unknown"
-    except (OSError, subprocess.SubprocessError):
-        return "unknown"
 
 
 _TABLES = {
@@ -149,7 +138,7 @@ def capture(day=None, env=None, forecast_fn=None, dry_run=False, version=None):
         "operating_day": day.isoformat(),
         "data_quality": "SHADOW_CAPTURE",
         "forecast_parser_version": opt.FORECAST_PARSER_VERSION,
-        "code_version": version or code_version(),
+        "code_version": version or lpc.code_version(),
         "solar_forecast_kwh": total,
         "forecast_hours": len(hourly),
         "notes": ";".join(notes),
@@ -187,7 +176,7 @@ def build_score_row(day, forecast_kwh, parser_version, env, history_fn=None,
         "operating_day": day.isoformat(),
         "data_quality": "SHADOW",
         "forecast_parser_version": parser_version,
-        "code_version": version or code_version(),
+        "code_version": version or lpc.code_version(),
         "solar_forecast_kwh": round(float(forecast_kwh or 0), 3),
         "solar_actual_kwh": actual,
         "solar_error_pct": "" if error_pct is None else error_pct,

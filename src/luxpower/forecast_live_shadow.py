@@ -15,7 +15,6 @@ import json
 import math
 import os
 import statistics
-import subprocess
 import sys
 import urllib.parse
 import urllib.request
@@ -426,15 +425,6 @@ def _append(path, row, dry_run=False):
     ldb.write(table, row)
 
 
-def _code_version():
-    try:
-        result = subprocess.run(['git', '-C', ROOT, 'rev-parse', '--short', 'HEAD'],
-                                 capture_output=True, text=True, timeout=5, check=True)
-        return result.stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        return 'unknown'
-
-
 def capture_day(day, env, captures=None, scores=None, openmeteo_fn=None, solar_fn=None,
                 dry_run=False):
     captures = _read(CAPTURE_CSV) if captures is None else captures
@@ -474,7 +464,7 @@ def capture_day(day, env, captures=None, scores=None, openmeteo_fn=None, solar_f
         'captured_at': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'),
         'operating_day': day.isoformat(), 'model_version': MODEL_VERSION,
         'forecast_parser_version': opt.FORECAST_PARSER_VERSION,
-        'code_version': _code_version(), 'forecast_group_name': group_name,
+        'code_version': lpc.code_version(), 'forecast_group_name': group_name,
         'forecast_group_scale': group['forecast_scale'], 'forecast_group_cap_w': group['cap_w'],
         'forecast_group_entries_json': json.dumps(group['entries']),
         'v3_calibration_factor': factor, 'v3_calibration_days': factor_days,
@@ -538,7 +528,7 @@ def score_day(day, env, captures=None, scores=None, history_fn=None, dry_run=Fal
         'operating_day': day.isoformat(), 'data_quality': 'SHADOW' if coverage else 'MISSING_ACTUAL',
         'model_version': cap.get('model_version', ''),
         'forecast_parser_version': cap.get('forecast_parser_version', ''),
-        'code_version': _code_version(),
+        'code_version': lpc.code_version(),
         'actual_kwh': round(sum(actual.values()), 3), 'actual_coverage_hours': coverage,
         'max_sample_gap_seconds': '' if max_gap is None else round(max_gap, 1),
         'ghi_kwh_m2': cap.get('ghi_kwh_m2', ''), 'openmeteo_valid': str(valid).lower(),
