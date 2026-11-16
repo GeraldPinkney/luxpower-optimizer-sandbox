@@ -57,6 +57,11 @@
   "cron_job": "7ffcd69b9010",
   "reason": "entry point: daily shadow forecast capture then score"
  },
+ "bin/solar_page.py": {
+  "role": "cli_tool",
+  "owner": "optimizer",
+  "reason": "entry point: renders and publishes the kitchen-display solar page (cron registration follows in a separate change)"
+ },
  "bin/sync_nextcloud_log.py": {
   "role": "shim_external",
   "owner": "home-infra",
@@ -175,6 +180,11 @@
   "role": "library",
   "owner": "optimizer",
   "reason": "daily shadow forecast capture then score"
+ },
+ "src/luxpower/solar_page.py": {
+  "role": "library",
+  "owner": "optimizer",
+  "reason": "renders the 1280x800 kitchen-display solar page and publishes it to the Pi over ssh"
  },
  "src/luxpower/stage2_executor.py": {
   "role": "library",
@@ -465,5 +475,10 @@
   "role": "test",
   "owner": "optimizer",
   "reason": "TASK-72 offline unit tests for Stage 2 snapshot, read-back verify, and auto-revert drill"
+ },
+ "tests/test_solar_page.py": {
+  "role": "test",
+  "owner": "optimizer",
+  "reason": "coverage for the kiosk solar page render, live tiles and atomic ssh publish"
  }
 }

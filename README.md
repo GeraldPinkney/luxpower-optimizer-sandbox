@@ -155,8 +155,8 @@ reminders) carry no script and are not listed here.
 
 | Path | What lives there |
 |---|---|
-| `bin/` | thin cron entry points (`watch.py`, `ha_sync.py`, `optimizer.py`, `trial_log.py`, `trial_heartbeat.py`, `shadow_forecast.py`, `charts.py`, `sync_nextcloud_log.py`, `verify_daily_catchup.py`, `forecast_plane_probe.py`, `forecast_daily_review.py`) |
-| `src/luxpower/` | importable library package (`optimizer.py`, `common.py`, `db.py`, `trial_log.py`, `ha_sync.py`, `watch.py`, `trial_heartbeat.py`, `shadow_forecast.py`, `forecast_live_shadow.py`, `forecast_plane_probe.py`, `forecast_daily_review.py`, `charts.py`, `verify_daily_catchup.py`, `ha.py`) |
+| `bin/` | thin cron entry points (`watch.py`, `ha_sync.py`, `optimizer.py`, `trial_log.py`, `trial_heartbeat.py`, `shadow_forecast.py`, `charts.py`, `solar_page.py`, `sync_nextcloud_log.py`, `verify_daily_catchup.py`, `forecast_plane_probe.py`, `forecast_daily_review.py`) |
+| `src/luxpower/` | importable library package (`optimizer.py`, `common.py`, `db.py`, `trial_log.py`, `ha_sync.py`, `watch.py`, `trial_heartbeat.py`, `shadow_forecast.py`, `forecast_live_shadow.py`, `forecast_plane_probe.py`, `forecast_daily_review.py`, `charts.py`, `solar_page.py`, `verify_daily_catchup.py`, `ha.py`) |
 | `*.sh` | cron shell wrappers calling `bin/optimizer.py`, `bin/trial_log.py`, `bin/forecast_plane_probe.py`, `bin/forecast_daily_review.py` |
 | `*_watchdog.py`, `container_update_check.py`, `github_device_auth_poll.py` | five-line `/opt/data/ops/` compatibility shims at repo root; `bin/sync_nextcloud_log.py` delegates to `/opt/data/nextcloud-tools/` |
 | `tools/` | human-run write-path probes (`probe_write_path.py`, `test_write_propagation.py`, `test_forced_discharge_write.py`) |
