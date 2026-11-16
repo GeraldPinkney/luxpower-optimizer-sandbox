@@ -1,0 +1,28 @@
+{
+  "success": true,
+  "needReloginCluster": true,
+  "reloginClusterUrl": "https://server.luxpowertek.com/WManage/api/login",
+  "userId": 90001,
+  "username": "demo_viewer",
+  "role": "VIEWER",
+  "plants": [
+    {
+      "plantId": 23681,
+      "name": "Home",
+      "timezone": "Europe/London",
+      "inverters": [
+        {
+          "serialNum": "2232005016",
+          "datalogSn": "BA12232354",
+          "plantId": 23681,
+          "plantName": "Home",
+          "deviceTypeText": "LXP 3.6K",
+          "allowExport2Grid": true,
+          "batParallelNum": 3,
+          "fwCode": "FAAB-2024",
+          "status": 1
+        }
+      ]
+    }
+  ]
+}

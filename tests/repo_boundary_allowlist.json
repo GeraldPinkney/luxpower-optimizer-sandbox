@@ -196,6 +196,11 @@
   "owner": "optimizer",
   "reason": "hourly inverter active-event watcher"
  },
+ "src/luxpower/wmanage_readonly.py": {
+  "role": "library",
+  "owner": "optimizer",
+  "reason": "TASK-69 read-only WManage cloud client"
+ },
  "tests/backtest_twin_accuracy.py": {
   "role": "test",
   "owner": "optimizer",
@@ -425,5 +430,10 @@
   "role": "test",
   "owner": "optimizer",
   "reason": "TASK-32 structured run log contract"
+ },
+ "tests/test_wmanage_readonly.py": {
+  "role": "test",
+  "owner": "optimizer",
+  "reason": "TASK-69 offline unit tests for read-only WManage client and fixtures"
  }
 }

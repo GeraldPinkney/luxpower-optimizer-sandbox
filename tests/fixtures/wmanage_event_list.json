@@ -1,0 +1,36 @@
+{
+  "success": true,
+  "total": 3,
+  "rows": [
+    {
+      "event": "W000",
+      "eventText": "Communication failure with battery",
+      "status": "OPEN",
+      "renormalTime": "",
+      "startTime": "2026-11-01 13:18:23",
+      "eventTypeText": "Notice",
+      "plantName": "Home",
+      "serialNum": "2232005016"
+    },
+    {
+      "event": "W004",
+      "eventText": "Mains failure",
+      "status": "CLOSE",
+      "renormalTime": "2026-11-01 13:14:00",
+      "startTime": "2026-11-01 13:13:00",
+      "eventTypeText": "Fault",
+      "plantName": "Home",
+      "serialNum": "2232005016"
+    },
+    {
+      "event": "W005",
+      "eventText": "Grid lost",
+      "status": "",
+      "renormalTime": "",
+      "startTime": "2026-11-09 02:00:00",
+      "eventTypeText": "Fault",
+      "plantName": "Home",
+      "serialNum": "2232005016"
+    }
+  ]
+}
