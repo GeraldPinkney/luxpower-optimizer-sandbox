@@ -86,6 +86,33 @@ charts `generate_solar_charts.py`; gates `tools/verify_daily_catchup.py`.
 The kanban board is a **separate repository** (`/opt/data/scripts-board`). Do not
 edit board data or tooling from here.
 
+## Delegation record
+
+If agy/Antigravity/Codex produced the change, record it in the commit so the
+delegated share is measurable:
+
+```
+Delegated-by: agy/<conversation-id>
+```
+
+The id is in the run envelope, in `/opt/data/logs/agy-runs.jsonl`, and in the
+NDJSON run log under `/opt/data/logs/agy/`. Hermes writes the commit; the agent
+never does. A commit without the trailer reads as hand-written work, and the
+share report then counts it as 0 % — the report is
+`scripts/delegation_share.py` in the `coding-agent-delegation` skill
+(`/opt/data/skills/autonomous-ai-agents/coding-agent-delegation/`); it is not in
+this repo:
+
+```bash
+python3 /opt/data/skills/autonomous-ai-agents/coding-agent-delegation/scripts/delegation_share.py \
+  trailers --repo . --since 7.day
+```
+
+`.agents/rules/` and `.agents/skills/` are **tracked** for that reason: `agy`
+loads them from the checkout it runs in, and a worktree only carries what is
+committed, so an untracked copy silently disappears on the next `git worktree
+add`. They are the harness's rules and procedures, not this repo's code.
+
 ## Scope
 
 Change only the files the task names. If the work needs a new file, a new
