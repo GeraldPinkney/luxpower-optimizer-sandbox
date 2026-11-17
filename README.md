@@ -165,9 +165,11 @@ reminders) carry no script and are not listed here.
 | `logs/` | runtime store and logs (gitignored) |
 | `backups/` | timestamped backups and pre-deploy tarballs (gitignored) |
 
-The board of record is a separate repository, `GeraldPinkney/scripts-board`, checked out at
-`/opt/data/scripts-board`. It holds the kanban board, the card detail, the board history and
-the renderer; nothing board-related lives here any more (TASK-59).
+The board of record is **GitHub Project #4 `OptimusPrime`** (owner `GeraldPinkney`) with its
+issues in `GeraldPinkney/luxpower-optimizer` — card IDs are the `[TASK-n]`/`[P-n]` prefix of the
+issue title. Nothing board-related lives in this repo. The former CSV board repository,
+`GeraldPinkney/scripts-board`, was archived on 17 Nov 2026 and is read-only: do not add cards to
+it, quote it as current, or reintroduce CSV board tooling here (TASK-59, board migration).
 
 ### The run log (TASK-32)
 
@@ -201,9 +203,9 @@ jq -r 'select(.level!="INFO") | "\(.ts) \(.level) \(.script) \(.event)"' logs/lu
 - `src/luxpower/ha_sync.py`, `src/luxpower/watch.py` — HA telemetry and event alerts.
 - `tools/` — diagnostics and manual probes; some probes can write.
 - `tests/` — standalone test scripts and golden planner fixture.
-- The board is **not here.** It is its own repository, `GeraldPinkney/scripts-board`, checked
-  out at `/opt/data/scripts-board`. The board tooling, its tests and the daily review brief
-  moved there in TASK-59; this repo keeps only the code the board talks about.
+- The board is **not here.** It is GitHub Project #4 `OptimusPrime` plus the issues in this
+  repository. The CSV board repository, `GeraldPinkney/scripts-board`, was archived on
+  17 Nov 2026 and is read-only; this repo keeps only the code the board talks about.
 - [Script inventory](docs/script-inventory.md) — deployment boundary. Non-solar implementations
   and their tests live outside this repo: `/opt/data/ops/` (backup/container/GitHub tools) and
   `/opt/data/nextcloud-tools/` (Nextcloud tooling and the manual restore drill). The four five-line
@@ -293,7 +295,8 @@ board in TASK-59. Three things changed beyond the mechanics:
 - **The board of record is no longer in this repo.** `board/` was a stale copy (62 cards
   against 78) and `test_board_render` was asserting that a stale copy was
   self-consistent. The board then left entirely in TASK-59: it is its own repository,
-  `GeraldPinkney/scripts-board`, and this repo no longer carries the renderer or its tests.
+  `GeraldPinkney/scripts-board` (archived 17 Nov 2026 — the board is now GitHub Project #4
+  `OptimusPrime`), and this repo no longer carries the renderer or its tests.
 - **`test_p64_catchup` no longer writes to the live tree.** It used to append a byte to
   the live `logs/luxpower_optimizer_trial.csv`, bump its mtime and rewrite the live
   baseline, restoring in a `finally` — a crash there left the live trial CSV modified.

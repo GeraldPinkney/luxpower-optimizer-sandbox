@@ -1,9 +1,9 @@
 # Battery outage, monitoring and return-to-service boundaries
 
 This is an operational description, not permission to resume a trial or change
-inverter settings. The authoritative task card is P-42 in the board repository
-(`GeraldPinkney/scripts-board`, `board/tasks.csv`); its historical runbook prose is in
-that repository's `docs/cards/P-42.md`. A licensed
+inverter settings. The authoritative task card is `[P-42]`, issue #91 in
+`GeraldPinkney/luxpower-optimizer` (on GitHub Project #4 `OptimusPrime`); the runbook prose is
+the embedded P-42 card spec in that issue body. A licensed
 installer must handle physical work. Current equipment state must be verified,
 not inferred from this document or an expired maintenance date.
 

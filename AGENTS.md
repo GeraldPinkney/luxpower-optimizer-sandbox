@@ -95,8 +95,9 @@ makes it a contract). Roughly:
 - `tools/` — manual write-path probes (`probe_write_path.py`,
   `test_write_propagation.py`, `test_forced_discharge_write.py`).
 
-The kanban board is a **separate repository** (`/opt/data/scripts-board`). Do not
-edit board data or tooling from here.
+The kanban board is **GitHub Project #4 `OptimusPrime`** (issues in
+`GeraldPinkney/luxpower-optimizer`). Do not edit board data or tooling from here; the old CSV
+board repository `/opt/data/scripts-board` is archived and read-only.
 
 ## Delegation record
 
