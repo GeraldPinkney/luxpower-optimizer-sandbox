@@ -16,8 +16,11 @@ The HA reads are the same series `charts.fetch_data()` already assembles, plus a
 handful of live states; a single unavailable entity must not blank the page.
 """
 import json
+import os
+import pathlib
 import re
 import subprocess
+import sys
 
 import pytest
 
@@ -26,6 +29,16 @@ from luxpower import common as lpc
 from luxpower import solar_page as sp
 
 SOLAR = "sensor.luxpower_solar_power"
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture(autouse=True)
+def _isolate_solar_page(tmp_path, monkeypatch):
+    """Keep every solar_page test isolated from live state, kiosk env, and HA env."""
+    monkeypatch.setenv("LUXPOWER_SOLAR_PUBLISH_STATE", str(tmp_path / "solar_publish_state.json"))
+    monkeypatch.setattr(sp, "KIOSK_ENV_FILE", str(tmp_path / "absent_kiosk.env"))
+    monkeypatch.setattr(gsc, "HA_ENV_FILE", str(tmp_path / "absent_ha.env"))
+    monkeypatch.setattr(sp, "SOLAR_PAGE_FILE", str(tmp_path / "solar_kiosk.html"))
 
 
 def _data(**overrides):
@@ -367,3 +380,295 @@ def test_main_survives_a_failed_publish(tmp_path, monkeypatch):
 
     assert sp.main() == 0, "the local render still happened; a cron run must not fail on it"
     assert out.exists()
+
+
+# --- edge-triggered alerting & state machine (P-69) -------------------------
+
+def _setup_main_ssh(tmp_path, monkeypatch, *, returncode=0, stderr=""):
+    """Configure main() offline with real publish_solar_page() and a stubbed ssh call."""
+    out = tmp_path / "solar_kiosk.html"
+    env_path, _ = _kiosk_env(tmp_path)
+    state_file = tmp_path / "publish_state.json"
+    monkeypatch.setenv("LUXPOWER_SOLAR_PUBLISH_STATE", str(state_file))
+    monkeypatch.setattr(sp, "SOLAR_PAGE_FILE", str(out))
+    monkeypatch.setattr(sp, "KIOSK_ENV_FILE", str(env_path))
+    for name in ("KIOSK_SSH_HOST", "KIOSK_SSH_KEY", "KIOSK_REMOTE_PATH"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(sp, "fetch_data", lambda: _data())
+    monkeypatch.setattr(sp, "fetch_live_states", lambda env: _live())
+    _capture_ssh(monkeypatch, returncode=returncode, stderr=stderr)
+    return state_file
+
+
+def _read_json(path):
+    return json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+
+
+def _read_log_events():
+    path = pathlib.Path(lpc.log_path())
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def test_healthy_run_with_no_prior_alert_is_byte_silent_on_both_streams(tmp_path, monkeypatch, capsys):
+    state_file = _setup_main_ssh(tmp_path, monkeypatch, returncode=0)
+
+    rc = sp.main(["--now", "2026-11-16T20:05:00Z"])
+    captured = capsys.readouterr()
+
+    assert rc == 0
+    assert captured.out == ""
+    assert captured.err == ""
+    state = _read_json(state_file)
+    assert state == {
+        "consecutive_failures": 0,
+        "alerted": False,
+        "first_failure_at": None,
+        "last_detail": None,
+        "last_success_at": "2026-11-16T20:05:00Z",
+    }
+
+
+def test_outage_alerts_once_at_threshold_stays_quiet_and_announces_recovery_once(tmp_path, monkeypatch, capsys):
+    ssh_err = "ssh: connect to host 192.168.178.56 port 22: Connection refused"
+    state_file = _setup_main_ssh(tmp_path, monkeypatch, returncode=255, stderr=ssh_err)
+
+    # 1 & 2: silent, exit 0, growing streak in state file
+    assert sp.main(["--now", "2026-11-16T20:20:00Z"]) == 0
+    assert capsys.readouterr().out == ""
+    st1 = _read_json(state_file)
+    assert st1["consecutive_failures"] == 1
+    assert st1["alerted"] is False
+    assert st1["first_failure_at"] == "2026-11-16T20:20:00Z"
+    assert ssh_err in st1["last_detail"]
+
+    assert sp.main(["--now", "2026-11-16T20:35:00Z"]) == 0
+    assert capsys.readouterr().out == ""
+    st2 = _read_json(state_file)
+    assert st2["consecutive_failures"] == 2
+    assert st2["alerted"] is False
+    assert st2["first_failure_at"] == "2026-11-16T20:20:00Z"
+
+    # 3: prints exactly one alert line with host, streak and first failure time, exits 0
+    assert sp.main(["--now", "2026-11-16T20:50:00Z"]) == 0
+    out3 = capsys.readouterr().out
+    lines3 = out3.splitlines()
+    assert len(lines3) == 1
+    assert "hermes@192.168.178.56" in lines3[0]
+    assert "3x" in lines3[0]
+    assert "2026-11-16T20:20:00Z" in lines3[0]
+    assert ssh_err in lines3[0]
+    st3 = _read_json(state_file)
+    assert st3["consecutive_failures"] == 3
+    assert st3["alerted"] is True
+
+    # 4..8: same outage prints nothing on stdout, persists growing streak
+    for step in range(4, 9):
+        total_min = 20 + (step - 1) * 15
+        hour, minute = 20 + total_min // 60, total_min % 60
+        ts = f"2026-11-16T{hour:02d}:{minute:02d}:00Z"
+        assert sp.main(["--now", ts]) == 0
+        assert capsys.readouterr().out == ""
+        st = _read_json(state_file)
+        assert st["consecutive_failures"] == step
+        assert st["alerted"] is True
+        assert st["first_failure_at"] == "2026-11-16T20:20:00Z"
+
+    # Recovery after alerted outage: prints exactly one recovery line, clears state
+    _capture_ssh(monkeypatch, returncode=0, stderr="")
+    capsys.readouterr()
+    assert sp.main(["--now", "2026-11-17T09:32:00Z"]) == 0
+    rec = capsys.readouterr()
+    rec_lines = rec.out.splitlines()
+    assert len(rec_lines) == 1
+    assert "recovered" in rec_lines[0].lower()
+    assert "8 failed runs" in rec_lines[0]
+    assert "13.2h" in rec_lines[0]
+    assert "hermes@192.168.178.56" in rec_lines[0]
+    assert rec.err == ""
+
+    cleared = _read_json(state_file)
+    assert cleared == {
+        "consecutive_failures": 0,
+        "alerted": False,
+        "first_failure_at": None,
+        "last_detail": None,
+        "last_success_at": "2026-11-17T09:32:00Z",
+    }
+
+    # Immediate subsequent success is byte-silent on both streams (no second recovery line)
+    assert sp.main(["--now", "2026-11-17T09:47:00Z"]) == 0
+    after = capsys.readouterr()
+    assert after.out == ""
+    assert after.err == ""
+
+
+def test_subthreshold_transient_recovery_stays_silent(tmp_path, monkeypatch, capsys):
+    state_file = _setup_main_ssh(tmp_path, monkeypatch, returncode=255, stderr="timed out")
+
+    assert sp.main(["--now", "2026-11-16T20:20:00Z"]) == 0
+    assert sp.main(["--now", "2026-11-16T20:35:00Z"]) == 0
+    capsys.readouterr()
+
+    _capture_ssh(monkeypatch, returncode=0, stderr="")
+    assert sp.main(["--now", "2026-11-16T20:50:00Z"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == ""
+    assert _read_json(state_file)["consecutive_failures"] == 0
+
+
+def test_failed_run_logs_solar_page_publish_failed_exactly_once(tmp_path, monkeypatch):
+    _setup_main_ssh(tmp_path, monkeypatch, returncode=255, stderr="no route to host")
+
+    assert sp.main(["--now", "2026-11-16T20:20:00Z"]) == 0
+
+    failed_events = [r for r in _read_log_events() if r["event"] == "solar_page_publish_failed"]
+    assert len(failed_events) == 1, failed_events
+
+
+def test_corrupt_state_file_warns_and_starts_fresh_at_one(tmp_path, monkeypatch, capsys):
+    state_file = _setup_main_ssh(tmp_path, monkeypatch, returncode=255, stderr="Connection refused")
+    state_file.write_text("{corrupt json", encoding="utf-8")
+
+    assert sp.main(["--now", "2026-11-16T20:20:00Z"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == ""
+
+    state = _read_json(state_file)
+    assert state["consecutive_failures"] == 1
+    assert state["alerted"] is False
+    assert state["first_failure_at"] == "2026-11-16T20:20:00Z"
+
+    warnings = [
+        r for r in _read_log_events()
+        if r["level"] == "WARNING" and r["event"] == "solar_publish_state_unreadable"
+    ]
+    assert len(warnings) == 1
+    assert warnings[0]["error"]
+
+
+def test_alert_after_env_override_alerts_at_five_not_three(tmp_path, monkeypatch, capsys):
+    state_file = _setup_main_ssh(tmp_path, monkeypatch, returncode=255, stderr="Connection refused")
+    monkeypatch.setenv("LUXPOWER_SOLAR_PUBLISH_ALERT_AFTER", "5")
+
+    for step in range(1, 5):
+        assert sp.main(["--now", f"2026-11-16T20:{step * 10:02d}:00Z"]) == 0
+        assert capsys.readouterr().out == "", f"run {step} must stay silent when threshold is 5"
+        assert _read_json(state_file)["alerted"] is False
+
+    assert sp.main(["--now", "2026-11-16T20:50:00Z"]) == 0
+    out5 = capsys.readouterr().out
+    assert "5x" in out5
+    assert _read_json(state_file)["alerted"] is True
+
+
+def test_no_state_alerts_on_single_failure_and_writes_no_state_file(tmp_path, monkeypatch, capsys):
+    state_file = _setup_main_ssh(tmp_path, monkeypatch, returncode=255, stderr="Connection refused")
+
+    assert sp.main(["--no-state", "--now", "2026-11-16T20:20:00Z"]) == 0
+    out = capsys.readouterr().out.splitlines()
+
+    assert len(out) == 1
+    assert "FAILED 1x" in out[0]
+    assert "hermes@192.168.178.56" in out[0]
+    assert not state_file.exists(), "--no-state must not create or write the state file"
+
+
+def test_unknown_flag_exits_2(capsys):
+    assert sp.main(["--bogus"]) == 2
+    assert "unknown" in capsys.readouterr().err.lower()
+
+
+def test_state_path_uses_data_dir_independently_of_luxpower_log(tmp_path, monkeypatch):
+    monkeypatch.delenv("LUXPOWER_SOLAR_PUBLISH_STATE", raising=False)
+    monkeypatch.setenv("LUXPOWER_LOG", str(tmp_path / "elsewhere" / "luxpower.log"))
+    monkeypatch.setenv("LUXPOWER_DATA_DIR", str(tmp_path / "data_root"))
+    assert sp.state_path() == str(tmp_path / "data_root" / "solar_publish_state.json")
+
+    monkeypatch.delenv("LUXPOWER_DATA_DIR", raising=False)
+    assert sp.state_path() == "/opt/data/scripts/logs/solar_publish_state.json"
+
+
+def test_subprocess_exit_codes_for_publish_failure_vs_unable_to_run(tmp_path):
+    src_dir = str(REPO_ROOT / "src")
+    state_file = tmp_path / "state.json"
+    page_file = tmp_path / "solar_kiosk.html"
+    log_file = tmp_path / "luxpower.log"
+    key_file = tmp_path / "id_ed25519"
+    key_file.write_text("KEY\n", encoding="utf-8")
+
+    env = dict(
+        os.environ,
+        PYTHONPATH=src_dir,
+        LUXPOWER_LOG=str(log_file),
+        LUXPOWER_SOLAR_PUBLISH_STATE=str(state_file),
+        KIOSK_SSH_HOST="hermes@192.168.178.56",
+        KIOSK_SSH_KEY=str(key_file),
+        KIOSK_REMOTE_PATH=".local/share/kitchen-display/solar.html",
+    )
+
+    fail_publish_code = f"""
+import sys, types
+from luxpower import charts as gsc, solar_page as sp
+sp.SOLAR_PAGE_FILE = {str(page_file)!r}
+sp.KIOSK_ENV_FILE = {str(tmp_path / 'absent_kiosk.env')!r}
+gsc.HA_ENV_FILE = {str(tmp_path / 'absent_ha.env')!r}
+sp.fetch_data = lambda: {{
+    "solar_forecast": {{h: 0.5 for h in range(24)}},
+    "actual_solar": {{h: 0.25 for h in range(24)}},
+    "actual_soc": {{h: 60.0 for h in range(24)}},
+    "current_hour": 10,
+}}
+sp.fetch_live_states = lambda env: {{
+    "solar_now_w": 100.0, "load_now_w": 50.0,
+    "grid_import_w": 0.0, "grid_export_w": 50.0, "soc_now": 60.0,
+}}
+sp.subprocess.run = lambda *a, **k: types.SimpleNamespace(
+    returncode=255, stdout=b"", stderr=b"ssh: connect to host 192.168.178.56 port 22: Connection refused"
+)
+sys.exit(sp.main())
+"""
+    res_fail = subprocess.run(
+        [sys.executable, "-c", fail_publish_code],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert res_fail.returncode == 0, res_fail.stderr
+
+    fetch_boom_code = """
+import sys
+from luxpower import solar_page as sp
+def boom():
+    raise RuntimeError("HA down")
+sp.fetch_data = boom
+sys.exit(sp.main())
+"""
+    res_boom = subprocess.run(
+        [sys.executable, "-c", fetch_boom_code],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert res_boom.returncode != 0
+    assert _read_json(state_file)["consecutive_failures"] == 1, \
+        "a check failure (fetch_data raising) must not fold into publish failure state"
+
+    res_cli_bad = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "bin" / "solar_page.py"), "--bogus"],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert res_cli_bad.returncode == 2
+
+
+def test_kitchen_solar_publish_wrapper_delegation_contract():
+    wrapper = REPO_ROOT / "kitchen_solar_publish.sh"
+    text = wrapper.read_text(encoding="utf-8")
+    assert text.startswith("#!/usr/bin/env bash\n")
+    assert "set -euo pipefail\n" in text
+    assert "cd /opt/data/scripts\n" in text
+    assert "exec /opt/data/venvs/luxpower-tests/bin/python bin/solar_page.py\n" in text

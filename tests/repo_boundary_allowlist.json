@@ -108,6 +108,12 @@
   "owner": "dev-tooling",
   "reason": "manual compatibility shim only; device-flow helper lives in /opt/data/ops"
  },
+ "kitchen_solar_publish.sh": {
+  "role": "cron_entry",
+  "owner": "kiosk",
+  "cron_job": "89853d99b294",
+  "reason": "kitchen panel solar page render + SSH publish (P-69); tracked so a 15-minute cron does not depend on an untracked file"
+ },
  "luxpower_sim_pass1.sh": {
   "role": "cron_entry",
   "owner": "optimizer",

@@ -62,13 +62,17 @@ LOG_BACKUPS = 3
 LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
 
 
+def data_dir():
+    """The runtime logs/state directory, resolved per call so LUXPOWER_DATA_DIR wins."""
+    return os.environ.get("LUXPOWER_DATA_DIR") or LOG_CANONICAL_DIR
+
+
 def log_path():
     """The log file, resolved per call so LUXPOWER_DATA_DIR/LUXPOWER_LOG win."""
     explicit = os.environ.get(LOG_FILE_ENV)
     if explicit:
         return explicit
-    return os.path.join(os.environ.get("LUXPOWER_DATA_DIR") or LOG_CANONICAL_DIR,
-                        LOG_FILENAME)
+    return os.path.join(data_dir(), LOG_FILENAME)
 
 
 def log_level():

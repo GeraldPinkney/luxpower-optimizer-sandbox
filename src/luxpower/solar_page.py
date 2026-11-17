@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """1280x800 kitchen-display solar page renderer and atomic SSH publisher."""
 
+import contextlib
+import datetime
+import io
+import json
 import math
 import os
 import posixpath
@@ -21,6 +25,10 @@ SOLAR_TEMPLATE_FILE = os.path.join(
 DEFAULT_KIOSK_SSH_HOST = "hermes@192.168.178.56"
 DEFAULT_KIOSK_SSH_KEY = "/opt/data/home/.ssh/id_ed25519"
 DEFAULT_KIOSK_REMOTE_PATH = ".local/share/kitchen-display/solar.html"
+STATE_FILENAME = "solar_publish_state.json"
+STATE_PATH_ENV = "LUXPOWER_SOLAR_PUBLISH_STATE"
+ALERT_AFTER_ENV = "LUXPOWER_SOLAR_PUBLISH_ALERT_AFTER"
+DEFAULT_ALERT_AFTER = 3
 
 LIVE_ENTITIES = (
     ("solar_now_w", "sensor.luxpower_solar_power"),
@@ -344,12 +352,251 @@ def publish_solar_page(html, env=None) -> bool:
     return True
 
 
-def main() -> int:
+def state_path():
+    """Resolved alert-state file path (LUXPOWER_SOLAR_PUBLISH_STATE, else <data dir>/solar_publish_state.json)."""
+    explicit = os.environ.get(STATE_PATH_ENV)
+    if explicit:
+        return explicit
+    return os.path.join(lpc.data_dir(), STATE_FILENAME)
+
+
+def _alert_after():
+    """Consecutive-failure threshold before printing an outage alert (default 3)."""
+    raw = os.environ.get(ALERT_AFTER_ENV)
+    if not raw:
+        return DEFAULT_ALERT_AFTER
+    try:
+        return max(1, int(raw))
+    except ValueError as exc:
+        print(
+            f"Warning: invalid {ALERT_AFTER_ENV}={raw!r} ({exc}); using {DEFAULT_ALERT_AFTER}",
+            file=sys.stderr,
+        )
+        lpc.log_event("WARNING", "solar_publish_invalid_threshold", value=raw, error=str(exc))
+        return DEFAULT_ALERT_AFTER
+
+
+def _parse_iso_utc(raw):
+    """Parse an ISO8601 timestamp string into an aware UTC datetime."""
+    text = str(raw).strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    dt = datetime.datetime.fromisoformat(text)
+    if dt.tzinfo is None or dt.utcoffset() is None:
+        return dt.replace(tzinfo=datetime.timezone.utc)
+    return dt.astimezone(datetime.timezone.utc)
+
+
+def _format_utc_iso(dt):
+    """Format an aware UTC datetime as ISO8601 UTC with Z suffix."""
+    return dt.astimezone(datetime.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _fresh_state():
+    return {
+        "consecutive_failures": 0,
+        "alerted": False,
+        "first_failure_at": None,
+        "last_detail": None,
+        "last_success_at": None,
+    }
+
+
+def _warn_unreadable_state(path, err):
+    print(f"Warning: solar publish state unreadable ({err})", file=sys.stderr)
+    lpc.log_event("WARNING", "solar_publish_state_unreadable", path=path, error=str(err))
+    return _fresh_state()
+
+
+def _load_state(path):
+    """Load persisted publish state; start fresh on missing or unreadable/corrupt file."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            raw = json.load(handle)
+    except FileNotFoundError:
+        return _fresh_state()
+    except (OSError, ValueError, TypeError) as exc:
+        return _warn_unreadable_state(path, exc)
+
+    if not isinstance(raw, dict):
+        return _warn_unreadable_state(path, f"expected JSON object, got {type(raw).__name__}")
+
+    try:
+        consecutive = int(raw.get("consecutive_failures") or 0)
+    except (TypeError, ValueError) as exc:
+        return _warn_unreadable_state(path, exc)
+
+    return {
+        "consecutive_failures": max(0, consecutive),
+        "alerted": bool(raw.get("alerted", False)),
+        "first_failure_at": raw.get("first_failure_at") if isinstance(raw.get("first_failure_at"), str) else None,
+        "last_detail": raw.get("last_detail") if isinstance(raw.get("last_detail"), str) else None,
+        "last_success_at": raw.get("last_success_at") if isinstance(raw.get("last_success_at"), str) else None,
+    }
+
+
+def _extract_publish_detail(stderr_text):
+    """Extract the failure detail from publish_solar_page's stderr warning."""
+    text = (stderr_text or "").strip()
+    prefix = "Warning: solar page publish failed ("
+    if text.startswith(prefix) and text.endswith(")"):
+        text = text[len(prefix):-1]
+    single_line = " ".join(text.splitlines()).strip()
+    return single_line or "publish failed"
+
+
+def _format_alert_line(streak, first_failure_at, host, remote_path, detail):
+    target = f"{host}:{remote_path}"
+    head = f"solar page publish FAILED {streak}x since {first_failure_at} ({target})"
+    return f"{head}: {detail}" if detail else head
+
+
+def _format_recovery_line(failed_runs, first_failure_at, now_dt, host):
+    run_word = "failed run" if failed_runs == 1 else "failed runs"
+    duration_part = ""
+    if first_failure_at:
+        try:
+            elapsed_s = (now_dt - _parse_iso_utc(first_failure_at)).total_seconds()
+            if elapsed_s >= 0:
+                duration_part = f" over {elapsed_s / 3600.0:.1f}h"
+        except (ValueError, TypeError):
+            pass
+    return f"solar page publish recovered after {failed_runs} {run_word}{duration_part} (host {host})"
+
+
+def _advance_state(state, ok, now_dt, detail, host, remote_path, alert_after):
+    """Advance the edge-triggered alert state -> (new_state, stdout_line_or_None, edge_event)."""
+    now_iso = _format_utc_iso(now_dt)
+    prev_streak = int(state.get("consecutive_failures") or 0)
+    prev_alerted = bool(state.get("alerted", False))
+    prev_first = state.get("first_failure_at")
+
+    if ok:
+        new_state = {
+            "consecutive_failures": 0,
+            "alerted": False,
+            "first_failure_at": None,
+            "last_detail": None,
+            "last_success_at": now_iso,
+        }
+        if prev_alerted:
+            return new_state, _format_recovery_line(prev_streak, prev_first, now_dt, host), "recovered"
+        return new_state, None, None
+
+    streak = prev_streak + 1
+    first_at = prev_first if (prev_streak > 0 and prev_first) else now_iso
+    should_alert = (not prev_alerted) and (streak >= alert_after)
+    new_state = {
+        "consecutive_failures": streak,
+        "alerted": prev_alerted or should_alert,
+        "first_failure_at": first_at,
+        "last_detail": detail,
+        "last_success_at": state.get("last_success_at"),
+    }
+    if should_alert:
+        return new_state, _format_alert_line(streak, first_at, host, remote_path, detail), "alert"
+    return new_state, None, None
+
+
+def _parse_args(argv):
+    """Parse [--no-state] [--now ISO8601]; return (no_state, parsed_now_or_None)."""
+    args = [] if argv is None else list(argv)
+    no_state = False
+    parsed_now = None
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--no-state":
+            no_state = True
+            i += 1
+        elif arg == "--now":
+            if i + 1 >= len(args):
+                raise ValueError("--now requires an ISO8601 timestamp")
+            parsed_now = _parse_iso_utc(args[i + 1])
+            i += 2
+        elif arg.startswith("--now="):
+            parsed_now = _parse_iso_utc(arg.split("=", 1)[1])
+            i += 1
+        else:
+            raise ValueError(f"unknown argument: {arg}")
+    return no_state, parsed_now
+
+
+def main(argv=None) -> int:
     """Fetch data and live states, render the kiosk page, and attempt SSH publish."""
+    try:
+        no_state, parsed_now = _parse_args(argv)
+    except ValueError as exc:
+        print(f"Usage error: {exc}", file=sys.stderr)
+        return 2
+
+    now_dt = parsed_now if parsed_now is not None else datetime.datetime.now(datetime.timezone.utc)
+    render_now = parsed_now.astimezone(lpc.LONDON_TZ) if parsed_now is not None else None
+
     lpc.log_event("INFO", "solar_page_run_start")
-    data = fetch_data()
-    env = gsc.load_ha_env()
-    live = fetch_live_states(env)
-    html = render_solar_page(data, live=live)
-    publish_solar_page(html)
+    try:
+        data = fetch_data()
+        env = gsc.load_ha_env()
+        live = fetch_live_states(env)
+        html = render_solar_page(data, live=live, now=render_now)
+    except Exception as exc:
+        print(f"Error: solar page check failed ({exc})", file=sys.stderr)
+        lpc.log_event("ERROR", "solar_page_run_failed", error=str(exc))
+        return 1
+
+    with io.StringIO() as stderr_buf:
+        with contextlib.redirect_stderr(stderr_buf):
+            ok = bool(publish_solar_page(html))
+        captured_err = stderr_buf.getvalue()
+    if captured_err:
+        sys.stderr.write(captured_err)
+    detail = None if ok else _extract_publish_detail(captured_err)
+
+    cfg = load_kiosk_env()
+    host = cfg["KIOSK_SSH_HOST"]
+    remote_path = cfg["KIOSK_REMOTE_PATH"]
+
+    if no_state:
+        state = _fresh_state()
+        threshold = 1
+        path = None
+    else:
+        path = state_path()
+        state = _load_state(path)
+        threshold = _alert_after()
+
+    new_state, message, edge_event = _advance_state(
+        state, ok, now_dt, detail, host, remote_path, threshold
+    )
+
+    if not no_state:
+        try:
+            lpc.atomic_write_json(os.path.abspath(path), new_state)
+        except OSError as exc:
+            print(f"Error: solar publish state unwritable ({exc})", file=sys.stderr)
+            lpc.log_event("ERROR", "solar_publish_state_unwritable", path=path, error=str(exc))
+            return 1
+
+    if message:
+        print(message)
+        if edge_event == "alert":
+            lpc.log_event(
+                "WARNING",
+                "solar_publish_alert",
+                consecutive_failures=new_state["consecutive_failures"],
+                first_failure_at=new_state["first_failure_at"],
+                host=host,
+                path=remote_path,
+                detail=detail,
+            )
+        elif edge_event == "recovered":
+            lpc.log_event(
+                "INFO",
+                "solar_publish_recovered",
+                failed_runs=state.get("consecutive_failures"),
+                first_failure_at=state.get("first_failure_at"),
+                host=host,
+                path=remote_path,
+            )
+
     return 0
