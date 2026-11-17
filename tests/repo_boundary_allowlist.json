@@ -181,6 +181,11 @@
   "owner": "optimizer",
   "reason": "daily shadow forecast capture then score"
  },
+ "src/luxpower/solar_history.py": {
+  "role": "library",
+  "owner": "optimizer",
+  "reason": "TASK-73 hourly solar forecast and PV yield history builders and store persistence"
+ },
  "src/luxpower/solar_page.py": {
   "role": "library",
   "owner": "optimizer",
@@ -381,6 +386,11 @@
   "owner": "optimizer",
   "reason": "TASK-40: the operating-day pass_missing state machine (8a-8o) - 00:05 must not announce a recovery, the 02:00 rollover must not clear a miss, an aged-out row is reported unresolved, never recovered"
  },
+ "tools/backfill_solar_history.py": {
+  "role": "cli_tool",
+  "owner": "optimizer",
+  "reason": "TASK-73 dry-run/apply backfill CLI for solar_forecast_history and solar_yield_history"
+ },
  "tools/probe_write_path.py": {
   "role": "cli_tool",
   "owner": "optimizer",
@@ -485,5 +495,10 @@
   "role": "test",
   "owner": "optimizer",
   "reason": "coverage for the kiosk solar page render, live tiles and atomic ssh publish"
+ },
+ "tests/test_solar_history.py": {
+  "role": "test",
+  "owner": "optimizer",
+  "reason": "TASK-73 offline unit and store tests for solar_history, live wiring and backfill"
  }
 }

@@ -139,9 +139,9 @@ def _append(path, row):
     ldb.write(table, row)
 
 
-def capture(day=None, env=None, fetch_fn=None, planes_fn=None):
+def capture(day=None, env=None, fetch_fn=None, planes_fn=None, dry_run=False):
     """Snapshot each entry's curve for `day`. Skips entries already captured."""
-    env = env or load_env()
+    env = env if env is not None else load_env()
     day = day or datetime.datetime.now().astimezone().date()
     planes = (planes_fn or entry_planes)(env)
     existing = {(r["operating_day"], r["entry_id"]) for r in _read(CAPTURE_CSV)}
@@ -167,12 +167,17 @@ def capture(day=None, env=None, fetch_fn=None, planes_fn=None):
             "hours": len(curve),
             "hourly_wh_json": json.dumps({str(k): round(v, 1) for k, v in sorted(curve.items())}),
         }
-        _append(CAPTURE_CSV, row)
+        if not dry_run:
+            _append(CAPTURE_CSV, row)
         rows.append(row)
+    if rows and not dry_run:
+        from luxpower import solar_history as sh
+        ew_entries = (load_groups().get("EW") or {}).get("entries", [])
+        sh.persist_plane_capture(rows, group_name="EW", entries=ew_entries)
     return rows
 
 
-def load_groups(path=GROUPS_JSON):
+def load_groups(path=None):
     """Group definitions: planes scored as one forecast, at one or more scales.
 
     An east-west array is physically two planes and the planner consumes their
@@ -185,6 +190,7 @@ def load_groups(path=GROUPS_JSON):
         {"EW": ["id1", "id2"]}
         {"EW": {"entries": ["id1", "id2"], "scales": [1.0, 2.0], "cap_w": 3600}}
     """
+    path = GROUPS_JSON if path is None else path
     if not os.path.exists(path):
         return {}
     try:
@@ -203,7 +209,7 @@ def load_groups(path=GROUPS_JSON):
     return out
 
 
-def _score_curve(curve_kwh, actual_by_hour, day, entry_id, label, done):
+def _score_curve(curve_kwh, actual_by_hour, day, entry_id, label, done, dry_run=False):
     """Score one forecast curve against the measured hourly PV."""
     if (day.isoformat(), entry_id) in done:
         return None
@@ -226,13 +232,14 @@ def _score_curve(curve_kwh, actual_by_hour, day, entry_id, label, done):
         "mae_w": round(mae_w, 1) if mae_w is not None else "",
         "hours_scored": len(pairs),
     }
-    _append(SCORE_CSV, row)
+    if not dry_run:
+        _append(SCORE_CSV, row)
     return row
 
 
-def score_day(day, env=None, history_fn=None, groups=None, tz=None):
+def score_day(day, env=None, history_fn=None, groups=None, tz=None, dry_run=False):
     """Score every captured plane curve, plus every configured group, for `day`."""
-    env = env or load_env()
+    env = env if env is not None else load_env()
     history_fn = history_fn or lpc.fetch_history
     groups = load_groups() if groups is None else groups
     start, end = lpc.window_bounds(day, lpc.DAY_START_HOUR, lpc.DAY_START_HOUR + 24)
@@ -246,7 +253,7 @@ def score_day(day, env=None, history_fn=None, groups=None, tz=None):
         curve = {int(k): float(v) / 1000.0 for k, v in json.loads(r["hourly_wh_json"]).items()}
         per_entry[r["entry_id"]] = curve
         row = _score_curve(curve, actual_by_hour, day, r["entry_id"], r.get("label", ""),
-                           done)
+                           done, dry_run=dry_run)
         if row:
             rows.append(row)
     for name, spec in groups.items():
@@ -265,9 +272,18 @@ def score_day(day, env=None, history_fn=None, groups=None, tz=None):
             cap = f"/cap{int(spec['cap_w'])}" if spec["cap_w"] else ""
             row = _score_curve(merged, actual_by_hour, day, f"group:{name}{tag}{cap}",
                                f"group:{name}({len(spec['entries'])} planes){tag}{cap}",
-                               done)
+                               done, dry_run=dry_run)
             if row:
                 rows.append(row)
+    if not dry_run:
+        from luxpower import solar_history as sh
+        has_ha = bool(env.get("HA_URL") and env.get("HA_TOKEN"))
+        sh.persist_yield_for_day(
+            day,
+            source="auto" if has_ha else "ha_history",
+            samples=samples,
+            env=env,
+        )
     return rows
 
 

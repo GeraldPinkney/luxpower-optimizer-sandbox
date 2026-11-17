@@ -566,6 +566,77 @@ def phase2_available(table, path=None):
     return bool(_query(run, path))
 
 
+def upsert_solar_forecast_rows(con, rows):
+    """Upsert a batch of solar_forecast_history rows in one transaction."""
+    rows = list(rows or ())
+    if not rows:
+        return 0
+    sql = (
+        "insert into solar_forecast_history "
+        "(generated_at, operating_day, target_ts, plane_group, model_source, "
+        "model_version, parser_version, curve_kind, forecast_kwh) "
+        "values (?,?,?,?,?,?,?,?,?) "
+        "on conflict(generated_at, operating_day, target_ts, plane_group, model_source, curve_kind) "
+        "do update set forecast_kwh=excluded.forecast_kwh, "
+        "model_version=excluded.model_version, parser_version=excluded.parser_version"
+    )
+    con.executemany(
+        sql,
+        [
+            (
+                r["generated_at"],
+                r["operating_day"],
+                r["target_ts"],
+                r["plane_group"],
+                r["model_source"],
+                r.get("model_version"),
+                None if r.get("parser_version") in (None, "") else str(r["parser_version"]),
+                r.get("curve_kind", "calibrated"),
+                float(r["forecast_kwh"]),
+            )
+            for r in rows
+        ],
+    )
+    return len(rows)
+
+
+def upsert_solar_yield_rows(con, rows):
+    """Upsert a batch of solar_yield_history rows in one transaction."""
+    rows = list(rows or ())
+    if not rows:
+        return 0
+    sql = (
+        "insert into solar_yield_history "
+        "(timestamp, sample_source, operating_day, inverter_sn, yield_kwh, "
+        "held_sample_seconds, is_held, data_quality) "
+        "values (?,?,?,?,?,?,?,?) "
+        "on conflict(timestamp, sample_source) "
+        "do update set yield_kwh=excluded.yield_kwh, "
+        "held_sample_seconds=excluded.held_sample_seconds, "
+        "data_quality=excluded.data_quality, "
+        "is_held=excluded.is_held, "
+        "operating_day=excluded.operating_day, "
+        "inverter_sn=excluded.inverter_sn"
+    )
+    con.executemany(
+        sql,
+        [
+            (
+                r["timestamp"],
+                r.get("sample_source", "ha_history"),
+                r["operating_day"],
+                r.get("inverter_sn") or "2232005016",
+                float(r["yield_kwh"]),
+                r.get("held_sample_seconds", 0),
+                r.get("is_held"),
+                r.get("data_quality"),
+            )
+            for r in rows
+        ],
+    )
+    return len(rows)
+
+
 _MIRRORS = {
     **{_t: (lambda con, payload, _t=_t: upsert_phase2_row(con, _t, payload)) for _t in PHASE2},
     "history": upsert_history,
@@ -575,6 +646,8 @@ _MIRRORS = {
     "heartbeat": replace_heartbeat,
     "mute": replace_mutes,
     "audit": insert_audit,
+    "solar_forecast": upsert_solar_forecast_rows,
+    "solar_yield": upsert_solar_yield_rows,
 }
 
 
@@ -890,8 +963,8 @@ def parity(con, live_dir, logs_dir, epoch="unassigned"):
 # is one line and an A/B test can compare like with like. The CSV views already
 # render booleans as 'True'/'False' and are ordered by the CSV's own columns.
 
-def _rows(con, sql):
-    cur = con.execute(sql)
+def _rows(con, sql, params=()):
+    cur = con.execute(sql, params)
     cols = [d[0] for d in cur.description]
     return [dict(zip(cols, row)) for row in cur]
 
@@ -984,16 +1057,67 @@ def mutes(path=None):
     return _query(run, path)
 
 
+def forecast_curve(operating_day, plane_group="EW", model_source="forecast.solar",
+                   curve_kind="calibrated", path=None):
+    """Latest generated_at forecast curve for (operating_day, plane_group, model_source, curve_kind)."""
+    day_str = operating_day.isoformat() if hasattr(operating_day, "isoformat") else str(operating_day)
+
+    def run(con):
+        rows = _rows(
+            con,
+            "select forecast_id, generated_at, operating_day, target_ts, plane_group,"
+            " model_source, model_version, parser_version, curve_kind, forecast_kwh"
+            " from solar_forecast_history"
+            " where operating_day = ? and plane_group = ? and model_source = ? and curve_kind = ?"
+            " order by target_ts",
+            (day_str, plane_group, model_source, curve_kind),
+        )
+        if not rows:
+            return []
+        latest = max(
+            {r["generated_at"] for r in rows},
+            key=lambda g: (parse_ts(g) or dt.datetime.min.replace(tzinfo=dt.timezone.utc), g),
+        )
+        return [r for r in rows if r["generated_at"] == latest]
+
+    return _query(run, path)
+
+
+def yield_day(operating_day, path=None):
+    """Hourly solar yield rows for `operating_day`, preferring ha_history over ha_lts per timestamp."""
+    day_str = operating_day.isoformat() if hasattr(operating_day, "isoformat") else str(operating_day)
+
+    def run(con):
+        rows = _rows(
+            con,
+            "select timestamp, sample_source, operating_day, inverter_sn, yield_kwh,"
+            " held_sample_seconds, is_held, data_quality"
+            " from solar_yield_history"
+            " where operating_day = ?"
+            " order by timestamp",
+            (day_str,),
+        )
+        rank = {"ha_history": 0, "ha_lts": 1}
+        best = {}
+        for row in rows:
+            ts = row["timestamp"]
+            if ts not in best or rank.get(row["sample_source"], 2) < rank.get(best[ts]["sample_source"], 2):
+                best[ts] = row
+        return [best[ts] for ts in sorted(best)]
+
+    return _query(run, path)
+
+
 # --- Write paths (stage 4) -------------------------------------------------
 
-def write(kind, payload, raw=None):
+def write(kind, payload, raw=None, path=None):
     """Write one payload to the store, raising if it did not land.
 
     There is no second copy any more (TASK-54), so a failed write must fail the pass
     loudly: losing a history row silently is the one outcome this migration cannot
     accept.
     """
-    ok = mirror(kind, payload, raw=raw)
+    ok = mirror(kind, payload, raw=raw, path=path)
     if not ok:
         raise RuntimeError(f"sqlite write failed for {kind!r}")
     return ok

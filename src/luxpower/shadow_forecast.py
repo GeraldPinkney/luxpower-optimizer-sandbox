@@ -215,12 +215,29 @@ def pending_captures(now=None):
 
 def score_pending(env, history_fn=None, dry_run=False, now=None, version=None):
     rows = []
+    has_ha = bool((env or {}).get("HA_URL") and (env or {}).get("HA_TOKEN"))
+    base_history_fn = history_fn or lpc.fetch_history
     for cap in pending_captures(now):
         day = datetime.date.fromisoformat(cap["operating_day"])
+        captured_samples = []
+
+        def _fetch(e, ent, s, t):
+            res = base_history_fn(e, ent, s, t)
+            captured_samples.extend(res)
+            return res
+
         row = build_score_row(day, cap.get("solar_forecast_kwh"),
                               cap.get("forecast_parser_version"), env,
-                              history_fn=history_fn, version=version)
+                              history_fn=_fetch, version=version)
         append_row(SCORE_CSV, row, dry_run=dry_run)
+        if not dry_run:
+            from luxpower import solar_history as sh
+            sh.persist_yield_for_day(
+                day,
+                source="auto" if has_ha else "ha_history",
+                samples=captured_samples,
+                env=env,
+            )
         rows.append(row)
     return rows
 

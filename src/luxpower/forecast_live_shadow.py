@@ -478,6 +478,9 @@ def capture_day(day, env, captures=None, scores=None, openmeteo_fn=None, solar_f
         'notes': ';'.join(notes),
     }
     _append(CAPTURE_CSV, row, dry_run)
+    if not dry_run:
+        from luxpower import solar_history as sh
+        sh.persist_live_shadow_capture(row)
     return row
 
 
