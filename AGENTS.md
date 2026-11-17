@@ -31,15 +31,13 @@ Read this before touching anything here. It is the brief for any coding agent
 /opt/data/venvs/luxpower-tests/bin/python tests/test_repo_boundary.py
 ```
 
-- Baseline at `ee4471f`, measured 17 Nov 2026: **608 passed, 1 skipped, 1
-  failed** (610 collected). The failure is `tests/test_readme_jobs.py`: cron job
-  `89853d99b294` runs `kitchen_solar_publish.sh`, which is not tracked in the
-  repo (card P-69). In a clean checkout `tests/test_repo_boundary.py` fails on
-  that same missing script; in this tree the untracked copy satisfies it. The
-  skip is the frozen-SoC check parked until the HANCHU bank is replaced. Any
-  other failure, or a new skip, is a regression — a baseline quoted without its
-  commit goes stale, so re-measure, and never adjust the count downwards to
-  match a red run.
+- Baseline at `9c0841f`, measured 17 Nov 2026: **634 passed, 1 skipped, 0
+  failed** (635 collected). The skip is the frozen-SoC check parked until the
+  HANCHU bank is replaced. Any failure, or a new skip, is a regression — a
+  baseline quoted without its commit goes stale, so re-measure, and never
+  adjust the count downwards to match a red run. In a clean checkout the count
+  is identical: `kitchen_solar_publish.sh` is tracked as of `f52fa88` (P-69),
+  so the old "untracked shim" caveat no longer applies.
 - **The planner golden fixture is byte-identical.** Never run
   `tests/test_planner_golden.py --update`. md5 of
   `tests/fixtures/planner_golden.json` is `c0f7943dd7ebd68aa47bb957233e1ab5`,
