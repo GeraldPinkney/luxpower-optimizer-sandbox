@@ -13,9 +13,13 @@ Read this before touching anything here. It is the brief for any coding agent
    reads, and the LuxPower portal read path. `WRITE_ALLOWLIST` in
    `src/luxpower/optimizer.py` names the six approved write categories; exercising
    them is an owner-only, supervised act.
-3. **The trial is paused.** Planner Pass 1/2, the trial log and the trial
-   heartbeat are disabled under P-62 (battery bank awaiting replacement). Do not
-   re-enable, reschedule or "just test" a cron job.
+3. **The trial is read-only until the bank is replaced.** Stage 2 must not write
+   to the inverter: P-62 (HANCHU whole-bank swap) and P-42 gate that, supervised
+   and owner-only. The read-only readers are enabled and running again — Pass 1
+   `0 2 * * *`, Pass 2 `30 15 * * *`, trial log `0 8 * * *` (first resumed Pass 1:
+   17 Nov 2026 02:00) — while the hourly heartbeat stays off until its resume job
+   fires on 19 Nov 08:13. Do not re-enable, reschedule or "just test" a cron job
+   without the owner asking for it.
 4. **Credentials live in env files, never in code:** `/opt/data/.homeassistant.env`,
    `/opt/data/.luxpower.env`, `/opt/data/.nextcloud_dav.env`. Never print a
    value, never add a literal.
@@ -27,15 +31,20 @@ Read this before touching anything here. It is the brief for any coding agent
 /opt/data/venvs/luxpower-tests/bin/python tests/test_repo_boundary.py
 ```
 
-- Baseline: **473 passed, 1 skipped** (474 collected) at `748fec2`, measured
-  15 Nov 2026: `--junitxml` reports `tests=474 failures=0 errors=0 skipped=1`.
-  The skip is the frozen-SoC check parked until the HANCHU bank is replaced. A
-  new skip is a regression unless the card says otherwise, and a baseline
-  quoted without its commit goes stale — re-measure, do not adjust the count
-  downwards to match a red run.
+- Baseline at `b9f5d03`, measured 17 Nov 2026: **607 passed, 1 skipped, 2
+  failed** (610 collected). Both failures share one cause: cron job
+  `89853d99b294` runs `kitchen_solar_publish.sh`, which is not in the tree, so
+  `tests/test_readme_jobs.py` and `tests/test_repo_boundary.py` fail (card
+  P-69). The skip is the frozen-SoC check parked until the HANCHU bank is
+  replaced. Any other failure, or a new skip, is a regression — a baseline
+  quoted without its commit goes stale, so re-measure, and never adjust the
+  count downwards to match a red run.
 - **The planner golden fixture is byte-identical.** Never run
   `tests/test_planner_golden.py --update`. md5 of
-  `tests/fixtures/planner_golden.json` is `03e7a729a124299b325aada73162e5b1`.
+  `tests/fixtures/planner_golden.json` is `c0f7943dd7ebd68aa47bb957233e1ab5`,
+  and every scenario now pins `operating_day` to a literal date (P-70, owner
+  approved 17 Nov 2026 — the diff added the `pass1_pre_0200_boundary` scenario
+  and the day literals, nothing else).
   Only a deliberate, owner-approved behaviour change justifies a new fixture,
   and the diff is reviewed before commit.
 - **Every tracked `.py`/`.sh` needs an entry** in

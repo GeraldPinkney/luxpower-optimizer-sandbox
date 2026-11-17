@@ -6,8 +6,16 @@ description: "Invariants for planner golden fixtures and any other captured-outp
 
 # Golden fixtures are byte-identical, always
 
-`tests/fixtures/planner_golden.json` (md5 `03e7a729a124299b325aada73162e5b1`) is
+`tests/fixtures/planner_golden.json` (md5 `c0f7943dd7ebd68aa47bb957233e1ab5`) is
 a **contract, not an output artefact**.
+
+Approved changes to the hash (each needs its own owner sign-off, recorded here):
+
+- `03e7a729…` → `c0f7943…`, 17 Nov 2026, card P-70: `operating_day` left
+  `NORMALISE_KEYS` so every scenario pins a literal date, plus one new
+  `pass1_pre_0200_boundary` scenario. No plan number, key or rounding moved —
+  if a future diff changes one of those, it is a planner regression, not an
+  approved fixture change.
 
 1. Never run `tests/test_planner_golden.py --update` and never rewrite the
    fixture file, not even to make a red test green. The fixture is the spec; if

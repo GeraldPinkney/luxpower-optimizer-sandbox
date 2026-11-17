@@ -336,6 +336,11 @@
   "owner": "optimizer",
   "reason": "golden output fixture"
  },
+ "tests/test_operating_day.py": {
+  "role": "test",
+  "owner": "optimizer",
+  "reason": "P-70: the four consumers of the operating day (common, store, Stage 2 interlock, trial grading) must agree at the 02:00 London boundary, including BST and naive-datetime handling"
+ },
  "tests/test_portal_credentials.py": {
   "role": "test",
   "owner": "optimizer",
