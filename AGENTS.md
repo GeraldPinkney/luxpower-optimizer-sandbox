@@ -31,13 +31,13 @@ Read this before touching anything here. It is the brief for any coding agent
 /opt/data/venvs/luxpower-tests/bin/python tests/test_repo_boundary.py
 ```
 
-- Baseline at `9c0841f`, measured 17 Nov 2026: **634 passed, 1 skipped, 0
-  failed** (635 collected). The skip is the frozen-SoC check parked until the
-  HANCHU bank is replaced. Any failure, or a new skip, is a regression — a
-  baseline quoted without its commit goes stale, so re-measure, and never
-  adjust the count downwards to match a red run. In a clean checkout the count
-  is identical: `kitchen_solar_publish.sh` is tracked as of `f52fa88` (P-69),
-  so the old "untracked shim" caveat no longer applies.
+- **Baseline is an invariant, not a number.** `0 failed` and exactly `1
+  skipped` (the frozen-SoC check parked until the HANCHU bank is replaced) are
+  the gate; the collected count moves with every card, so compare it against
+  the most recently merged PR rather than trusting a figure written here. A new
+  skip, or any failure, is a regression — never adjust a count downwards to
+  match a red run, and never quote a baseline without the commit it was taken
+  at.
 - **The planner golden fixture is byte-identical.** Never run
   `tests/test_planner_golden.py --update`. md5 of
   `tests/fixtures/planner_golden.json` is `c0f7943dd7ebd68aa47bb957233e1ab5`,
