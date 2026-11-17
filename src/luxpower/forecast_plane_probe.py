@@ -25,13 +25,11 @@ import os
 import sys
 import urllib.request
 
-SCRIPTS_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
 from luxpower import optimizer as opt                      # noqa: E402
 from luxpower import common as lpc                          # noqa: E402
 from luxpower.ha import load_env                           # noqa: E402
 
-LOGS = os.path.join(SCRIPTS_DIR, "logs")
+LOGS = lpc.data_dir()   # env-overridable via LUXPOWER_DATA_DIR; was a private root derivation
 CAPTURE_CSV = os.path.join(LOGS, "forecast_planes_capture.csv")
 SCORE_CSV = os.path.join(LOGS, "forecast_planes_scores.csv")
 GROUPS_JSON = os.path.join(LOGS, "forecast_plane_groups.json")

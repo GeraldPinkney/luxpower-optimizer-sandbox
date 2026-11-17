@@ -58,9 +58,8 @@ import sys
 from luxpower import common as lpc  # noqa: E402
 from luxpower import optimizer as opt  # noqa: E402
 
-SCRIPTS_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-CAPTURE_CSV = os.path.join(SCRIPTS_DIR, "logs", "luxpower_shadow_capture.csv")
-SCORE_CSV = os.path.join(SCRIPTS_DIR, "logs", "luxpower_shadow_score.csv")
+CAPTURE_CSV = os.path.join(lpc.data_dir(), "luxpower_shadow_capture.csv")
+SCORE_CSV = os.path.join(lpc.data_dir(), "luxpower_shadow_score.csv")
 SOLAR_POWER_ENTITY = "sensor.luxpower_solar_power"
 
 CAPTURE_FIELDS = [

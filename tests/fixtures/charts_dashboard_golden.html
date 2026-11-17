@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>LuxPower & Home Assistant Forecast vs. Actual Dashboard</title>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            background-color: #0f172a;
+            color: #f8fafc;
+            margin: 0;
+            padding: 2rem;
+        }
+        .header {
+            margin-bottom: 2rem;
+            border-bottom: 1px solid #334155;
+            padding-bottom: 1rem;
+        }
+        .grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 1.5rem;
+            margin-bottom: 2rem;
+        }
+        .card {
+            background-color: #1e293b;
+            border-radius: 0.75rem;
+            padding: 1.5rem;
+            border: 1px solid #334155;
+        }
+        .card-title {
+            font-size: 0.875rem;
+            color: #94a3b8;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+        }
+        .card-value {
+            font-size: 1.875rem;
+            font-weight: 700;
+            margin-top: 0.5rem;
+        }
+        .chart-container {
+            background-color: #1e293b;
+            border-radius: 0.75rem;
+            padding: 1.5rem;
+            border: 1px solid #334155;
+            margin-bottom: 2rem;
+        }
+        .chart-title {
+            font-size: 1.25rem;
+            font-weight: 600;
+            margin-bottom: 1.5rem;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        }
+        .legend {
+            display: flex;
+            gap: 1.5rem;
+            font-size: 0.875rem;
+        }
+        .legend-item {
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+        }
+        .legend-color {
+            width: 12px;
+            height: 12px;
+            border-radius: 3px;
+        }
+        svg {
+            width: 100%;
+            height: 280px;
+            overflow: visible;
+        }
+        .bar-forecast { fill: #38bdf8; opacity: 0.5; }
+        .bar-actual { fill: #f59e0b; }
+        .bar-usage-forecast { fill: #818cf8; opacity: 0.5; }
+        .bar-usage-actual { fill: #ec4899; }
+        .line-soc { fill: none; stroke: #10b981; stroke-width: 3; stroke-dasharray: 0; }
+        .line-vsoc { fill: none; stroke: #34d399; stroke-width: 2; stroke-dasharray: 4 4; }
+        text { fill: #94a3b8; font-size: 10px; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>LuxPower & Solar Energy Optimization Dashboard</h1>
+        <p style="color: #94a3b8;">Forecast vs. Actual Performance Comparison | Generated: 2026-11-17 12:00:00 GMT</p>
+    </div>
+
+    <div class="grid">
+        <div class="card">
+            <div class="card-title">Forecast Solar Today</div>
+            <div class="card-value" style="color: #38bdf8;">7.35 kWh</div>
+        </div>
+        <div class="card">
+            <div class="card-title">Actual Solar Today</div>
+            <div class="card-value" style="color: #f59e0b;">5.88 kWh</div>
+        </div>
+        <div class="card">
+            <div class="card-title">Forecast Usage (7D Rolling)</div>
+            <div class="card-value" style="color: #818cf8;">9.10 kWh</div>
+        </div>
+        <div class="card">
+            <div class="card-title">Actual Usage Today</div>
+            <div class="card-value" style="color: #ec4899;">7.80 kWh</div>
+        </div>
+        <div class="card">
+            <div class="card-title">Battery SoC Current</div>
+            <div class="card-value" style="color: #10b981;">76.4%</div>
+        </div>
+    </div>
+
+    <div class="chart-container">
+        <div class="chart-title">
+            <span>☀️ Solar Generation vs. Battery SoC Overlay</span>
+            <div class="legend">
+                <div class="legend-item"><div class="legend-color" style="background: #38bdf8; opacity: 0.6;"></div> Forecast Solar</div>
+                <div class="legend-item"><div class="legend-color" style="background: #f59e0b;"></div> Actual Solar</div>
+                <div class="legend-item"><div class="legend-color" style="background: #10b981;"></div> Battery SoC %</div>
+            </div>
+        </div>
+        <svg viewBox="0 0 800 220">
+            <rect x="40" y="180.0" width="18" height="0.0" class="bar-forecast"><title>Hour 06:00 Forecast: 0.00 kWh</title></rect>
+            <rect x="60" y="180.0" width="18" height="0.0" class="bar-actual"><title>Hour 06:00 Actual: 0.00 kWh</title></rect>
+            <text x="50" y="200" text-anchor="middle">06:00</text>
+            <rect x="90" y="157.14285714285714" width="18" height="22.857142857142854" class="bar-forecast"><title>Hour 07:00 Forecast: 0.15 kWh</title></rect>
+            <rect x="110" y="161.71428571428572" width="18" height="18.285714285714285" class="bar-actual"><title>Hour 07:00 Actual: 0.12 kWh</title></rect>
+            <text x="100" y="200" text-anchor="middle">07:00</text>
+            <rect x="140" y="134.28571428571428" width="18" height="45.71428571428571" class="bar-forecast"><title>Hour 08:00 Forecast: 0.30 kWh</title></rect>
+            <rect x="160" y="143.42857142857144" width="18" height="36.57142857142857" class="bar-actual"><title>Hour 08:00 Actual: 0.24 kWh</title></rect>
+            <text x="150" y="200" text-anchor="middle">08:00</text>
+            <rect x="190" y="111.42857142857143" width="18" height="68.57142857142857" class="bar-forecast"><title>Hour 09:00 Forecast: 0.45 kWh</title></rect>
+            <rect x="210" y="125.14285714285715" width="18" height="54.85714285714285" class="bar-actual"><title>Hour 09:00 Actual: 0.36 kWh</title></rect>
+            <text x="200" y="200" text-anchor="middle">09:00</text>
+            <rect x="240" y="88.57142857142858" width="18" height="91.42857142857142" class="bar-forecast"><title>Hour 10:00 Forecast: 0.60 kWh</title></rect>
+            <rect x="260" y="106.85714285714286" width="18" height="73.14285714285714" class="bar-actual"><title>Hour 10:00 Actual: 0.48 kWh</title></rect>
+            <text x="250" y="200" text-anchor="middle">10:00</text>
+            <rect x="290" y="65.71428571428571" width="18" height="114.28571428571429" class="bar-forecast"><title>Hour 11:00 Forecast: 0.75 kWh</title></rect>
+            <rect x="310" y="88.57142857142858" width="18" height="91.42857142857142" class="bar-actual"><title>Hour 11:00 Actual: 0.60 kWh</title></rect>
+            <text x="300" y="200" text-anchor="middle">11:00</text>
+            <rect x="340" y="42.85714285714286" width="18" height="137.14285714285714" class="bar-forecast"><title>Hour 12:00 Forecast: 0.90 kWh</title></rect>
+            <rect x="360" y="70.2857142857143" width="18" height="109.7142857142857" class="bar-actual"><title>Hour 12:00 Actual: 0.72 kWh</title></rect>
+            <text x="350" y="200" text-anchor="middle">12:00</text>
+            <rect x="390" y="20.0" width="18" height="160.0" class="bar-forecast"><title>Hour 13:00 Forecast: 1.05 kWh</title></rect>
+            <rect x="410" y="52.000000000000014" width="18" height="127.99999999999999" class="bar-actual"><title>Hour 13:00 Actual: 0.84 kWh</title></rect>
+            <text x="400" y="200" text-anchor="middle">13:00</text>
+            <rect x="440" y="42.85714285714286" width="18" height="137.14285714285714" class="bar-forecast"><title>Hour 14:00 Forecast: 0.90 kWh</title></rect>
+            <rect x="460" y="70.2857142857143" width="18" height="109.7142857142857" class="bar-actual"><title>Hour 14:00 Actual: 0.72 kWh</title></rect>
+            <text x="450" y="200" text-anchor="middle">14:00</text>
+            <rect x="490" y="65.71428571428571" width="18" height="114.28571428571429" class="bar-forecast"><title>Hour 15:00 Forecast: 0.75 kWh</title></rect>
+            <rect x="510" y="88.57142857142858" width="18" height="91.42857142857142" class="bar-actual"><title>Hour 15:00 Actual: 0.60 kWh</title></rect>
+            <text x="500" y="200" text-anchor="middle">15:00</text>
+            <rect x="540" y="88.57142857142858" width="18" height="91.42857142857142" class="bar-forecast"><title>Hour 16:00 Forecast: 0.60 kWh</title></rect>
+            <rect x="560" y="106.85714285714286" width="18" height="73.14285714285714" class="bar-actual"><title>Hour 16:00 Actual: 0.48 kWh</title></rect>
+            <text x="550" y="200" text-anchor="middle">16:00</text>
+            <rect x="590" y="111.42857142857143" width="18" height="68.57142857142857" class="bar-forecast"><title>Hour 17:00 Forecast: 0.45 kWh</title></rect>
+            <rect x="610" y="125.14285714285715" width="18" height="54.85714285714285" class="bar-actual"><title>Hour 17:00 Actual: 0.36 kWh</title></rect>
+            <text x="600" y="200" text-anchor="middle">17:00</text>
+            <rect x="640" y="134.28571428571428" width="18" height="45.71428571428571" class="bar-forecast"><title>Hour 18:00 Forecast: 0.30 kWh</title></rect>
+            <rect x="660" y="143.42857142857144" width="18" height="36.57142857142857" class="bar-actual"><title>Hour 18:00 Actual: 0.24 kWh</title></rect>
+            <text x="650" y="200" text-anchor="middle">18:00</text>
+            <rect x="690" y="157.14285714285714" width="18" height="22.857142857142854" class="bar-forecast"><title>Hour 19:00 Forecast: 0.15 kWh</title></rect>
+            <rect x="710" y="161.71428571428572" width="18" height="18.285714285714285" class="bar-actual"><title>Hour 19:00 Actual: 0.12 kWh</title></rect>
+            <text x="700" y="200" text-anchor="middle">19:00</text>
+            <rect x="740" y="180.0" width="18" height="0.0" class="bar-forecast"><title>Hour 20:00 Forecast: 0.00 kWh</title></rect>
+            <rect x="760" y="180.0" width="18" height="0.0" class="bar-actual"><title>Hour 20:00 Actual: 0.00 kWh</title></rect>
+            <text x="750" y="200" text-anchor="middle">20:00</text>
+            <polyline points="59,106.7 109,103.8 159,101.0 209,98.1 259,95.2 359,89.4 409,86.6 459,83.7 509,80.8 559,77.9 609,75.0 659,72.2 709,69.3 759,66.4" class="line-soc" />
+            <circle cx="59" cy="106.7" r="4" fill="#10b981" />
+            <circle cx="109" cy="103.8" r="4" fill="#10b981" />
+            <circle cx="159" cy="101.0" r="4" fill="#10b981" />
+            <circle cx="209" cy="98.1" r="4" fill="#10b981" />
+            <circle cx="259" cy="95.2" r="4" fill="#10b981" />
+            <circle cx="359" cy="89.4" r="4" fill="#10b981" />
+            <circle cx="409" cy="86.6" r="4" fill="#10b981" />
+            <circle cx="459" cy="83.7" r="4" fill="#10b981" />
+            <circle cx="509" cy="80.8" r="4" fill="#10b981" />
+            <circle cx="559" cy="77.9" r="4" fill="#10b981" />
+            <circle cx="609" cy="75.0" r="4" fill="#10b981" />
+            <circle cx="659" cy="72.2" r="4" fill="#10b981" />
+            <circle cx="709" cy="69.3" r="4" fill="#10b981" />
+            <circle cx="759" cy="66.4" r="4" fill="#10b981" />
+        </svg>
+    </div>
+
+    <div class="chart-container">
+        <div class="chart-title">
+            <span>🏠 Household Consumption vs. Battery SoC Overlay</span>
+            <div class="legend">
+                <div class="legend-item"><div class="legend-color" style="background: #818cf8; opacity: 0.6;"></div> Forecast Usage</div>
+                <div class="legend-item"><div class="legend-color" style="background: #ec4899;"></div> Actual Usage</div>
+                <div class="legend-item"><div class="legend-color" style="background: #10b981;"></div> Battery SoC %</div>
+            </div>
+        </div>
+        <svg viewBox="0 0 1000 220">
+            <rect x="20" y="132.0" width="14" height="48.0" class="bar-usage-forecast"><title>Hour 00:00 Forecast: 0.30 kWh</title></rect>
+            <rect x="36" y="140.0" width="14" height="40.0" class="bar-usage-actual"><title>Hour 00:00 Actual: 0.25 kWh</title></rect>
+            <text x="32" y="200" text-anchor="middle">00</text>
+            <rect x="60" y="132.0" width="14" height="48.0" class="bar-usage-forecast"><title>Hour 01:00 Forecast: 0.30 kWh</title></rect>
+            <rect x="76" y="140.0" width="14" height="40.0" class="bar-usage-actual"><title>Hour 01:00 Actual: 0.25 kWh</title></rect>
+            <text x="72" y="200" text-anchor="middle">01</text>
+            <rect x="100" y="132.0" width="14" height="48.0" class="bar-usage-forecast"><title>Hour 02:00 Forecast: 0.30 kWh</title></rect>
+            <rect x="116" y="140.0" width="14" height="40.0" class="bar-usage-actual"><title>Hour 02:00 Actual: 0.25 kWh</title></rect>
+            <text x="112" y="200" text-anchor="middle">02</text>
+            <rect x="140" y="132.0" width="14" height="48.0" class="bar-usage-forecast"><title>Hour 03:00 Forecast: 0.30 kWh</title></rect>
+            <rect x="156" y="140.0" width="14" height="40.0" class="bar-usage-actual"><title>Hour 03:00 Actual: 0.25 kWh</title></rect>
+            <text x="152" y="200" text-anchor="middle">03</text>
+            <rect x="180" y="132.0" width="14" height="48.0" class="bar-usage-forecast"><title>Hour 04:00 Forecast: 0.30 kWh</title></rect>
+            <rect x="196" y="140.0" width="14" height="40.0" class="bar-usage-actual"><title>Hour 04:00 Actual: 0.25 kWh</title></rect>
+            <text x="192" y="200" text-anchor="middle">04</text>
+            <rect x="220" y="132.0" width="14" height="48.0" class="bar-usage-forecast"><title>Hour 05:00 Forecast: 0.30 kWh</title></rect>
+            <rect x="236" y="140.0" width="14" height="40.0" class="bar-usage-actual"><title>Hour 05:00 Actual: 0.25 kWh</title></rect>
+            <text x="232" y="200" text-anchor="middle">05</text>
+            <rect x="260" y="132.0" width="14" height="48.0" class="bar-usage-forecast"><title>Hour 06:00 Forecast: 0.30 kWh</title></rect>
+            <rect x="276" y="140.0" width="14" height="40.0" class="bar-usage-actual"><title>Hour 06:00 Actual: 0.25 kWh</title></rect>
+            <text x="272" y="200" text-anchor="middle">06</text>
+            <rect x="300" y="116.0" width="14" height="64.0" class="bar-usage-forecast"><title>Hour 07:00 Forecast: 0.40 kWh</title></rect>
+            <rect x="316" y="140.0" width="14" height="40.0" class="bar-usage-actual"><title>Hour 07:00 Actual: 0.25 kWh</title></rect>
+            <text x="312" y="200" text-anchor="middle">07</text>
+            <rect x="340" y="116.0" width="14" height="64.0" class="bar-usage-forecast"><title>Hour 08:00 Forecast: 0.40 kWh</title></rect>
+            <rect x="356" y="116.0" width="14" height="64.0" class="bar-usage-actual"><title>Hour 08:00 Actual: 0.40 kWh</title></rect>
+            <text x="352" y="200" text-anchor="middle">08</text>
+            <rect x="380" y="116.0" width="14" height="64.0" class="bar-usage-forecast"><title>Hour 09:00 Forecast: 0.40 kWh</title></rect>
+            <rect x="396" y="140.0" width="14" height="40.0" class="bar-usage-actual"><title>Hour 09:00 Actual: 0.25 kWh</title></rect>
+            <text x="392" y="200" text-anchor="middle">09</text>
+            <rect x="420" y="132.0" width="14" height="48.0" class="bar-usage-forecast"><title>Hour 10:00 Forecast: 0.30 kWh</title></rect>
+            <rect x="436" y="140.0" width="14" height="40.0" class="bar-usage-actual"><title>Hour 10:00 Actual: 0.25 kWh</title></rect>
+            <text x="432" y="200" text-anchor="middle">10</text>
+            <rect x="460" y="132.0" width="14" height="48.0" class="bar-usage-forecast"><title>Hour 11:00 Forecast: 0.30 kWh</title></rect>
+            <rect x="476" y="140.0" width="14" height="40.0" class="bar-usage-actual"><title>Hour 11:00 Actual: 0.25 kWh</title></rect>
+            <text x="472" y="200" text-anchor="middle">11</text>
+            <rect x="500" y="132.0" width="14" height="48.0" class="bar-usage-forecast"><title>Hour 12:00 Forecast: 0.30 kWh</title></rect>
+            <rect x="516" y="140.0" width="14" height="40.0" class="bar-usage-actual"><title>Hour 12:00 Actual: 0.25 kWh</title></rect>
+            <text x="512" y="200" text-anchor="middle">12</text>
+            <rect x="540" y="132.0" width="14" height="48.0" class="bar-usage-forecast"><title>Hour 13:00 Forecast: 0.30 kWh</title></rect>
+            <rect x="556" y="140.0" width="14" height="40.0" class="bar-usage-actual"><title>Hour 13:00 Actual: 0.25 kWh</title></rect>
+            <text x="552" y="200" text-anchor="middle">13</text>
+            <rect x="580" y="132.0" width="14" height="48.0" class="bar-usage-forecast"><title>Hour 14:00 Forecast: 0.30 kWh</title></rect>
+            <rect x="596" y="140.0" width="14" height="40.0" class="bar-usage-actual"><title>Hour 14:00 Actual: 0.25 kWh</title></rect>
+            <text x="592" y="200" text-anchor="middle">14</text>
+            <rect x="620" y="132.0" width="14" height="48.0" class="bar-usage-forecast"><title>Hour 15:00 Forecast: 0.30 kWh</title></rect>
+            <rect x="636" y="140.0" width="14" height="40.0" class="bar-usage-actual"><title>Hour 15:00 Actual: 0.25 kWh</title></rect>
+            <text x="632" y="200" text-anchor="middle">15</text>
+            <rect x="660" y="132.0" width="14" height="48.0" class="bar-usage-forecast"><title>Hour 16:00 Forecast: 0.30 kWh</title></rect>
+            <rect x="676" y="140.0" width="14" height="40.0" class="bar-usage-actual"><title>Hour 16:00 Actual: 0.25 kWh</title></rect>
+            <text x="672" y="200" text-anchor="middle">16</text>
+            <rect x="700" y="68.0" width="14" height="112.0" class="bar-usage-forecast"><title>Hour 17:00 Forecast: 0.70 kWh</title></rect>
+            <rect x="716" y="52.0" width="14" height="128.0" class="bar-usage-actual"><title>Hour 17:00 Actual: 0.80 kWh</title></rect>
+            <text x="712" y="200" text-anchor="middle">17</text>
+            <rect x="740" y="68.0" width="14" height="112.0" class="bar-usage-forecast"><title>Hour 18:00 Forecast: 0.70 kWh</title></rect>
+            <rect x="756" y="52.0" width="14" height="128.0" class="bar-usage-actual"><title>Hour 18:00 Actual: 0.80 kWh</title></rect>
+            <text x="752" y="200" text-anchor="middle">18</text>
+            <rect x="780" y="68.0" width="14" height="112.0" class="bar-usage-forecast"><title>Hour 19:00 Forecast: 0.70 kWh</title></rect>
+            <rect x="796" y="52.0" width="14" height="128.0" class="bar-usage-actual"><title>Hour 19:00 Actual: 0.80 kWh</title></rect>
+            <text x="792" y="200" text-anchor="middle">19</text>
+            <rect x="820" y="68.0" width="14" height="112.0" class="bar-usage-forecast"><title>Hour 20:00 Forecast: 0.70 kWh</title></rect>
+            <rect x="836" y="140.0" width="14" height="40.0" class="bar-usage-actual"><title>Hour 20:00 Actual: 0.25 kWh</title></rect>
+            <text x="832" y="200" text-anchor="middle">20</text>
+            <rect x="860" y="132.0" width="14" height="48.0" class="bar-usage-forecast"><title>Hour 21:00 Forecast: 0.30 kWh</title></rect>
+            <rect x="876" y="140.0" width="14" height="40.0" class="bar-usage-actual"><title>Hour 21:00 Actual: 0.25 kWh</title></rect>
+            <text x="872" y="200" text-anchor="middle">21</text>
+            <rect x="900" y="132.0" width="14" height="48.0" class="bar-usage-forecast"><title>Hour 22:00 Forecast: 0.30 kWh</title></rect>
+            <rect x="916" y="140.0" width="14" height="40.0" class="bar-usage-actual"><title>Hour 22:00 Actual: 0.25 kWh</title></rect>
+            <text x="912" y="200" text-anchor="middle">22</text>
+            <rect x="940" y="132.0" width="14" height="48.0" class="bar-usage-forecast"><title>Hour 23:00 Forecast: 0.30 kWh</title></rect>
+            <rect x="956" y="140.0" width="14" height="40.0" class="bar-usage-actual"><title>Hour 23:00 Actual: 0.25 kWh</title></rect>
+            <text x="952" y="200" text-anchor="middle">23</text>
+            <polyline points="35,124.0 75,121.1 115,118.2 195,112.5 235,109.6 275,106.7 315,103.8 355,101.0 395,98.1 435,95.2 515,89.4 555,86.6 595,83.7 635,80.8 675,77.9 715,75.0 755,72.2 795,69.3 835,66.4 875,63.5 915,60.6 955,57.8" class="line-soc" />
+            <circle cx="35" cy="124.0" r="3.5" fill="#10b981" />
+            <circle cx="75" cy="121.1" r="3.5" fill="#10b981" />
+            <circle cx="115" cy="118.2" r="3.5" fill="#10b981" />
+            <circle cx="195" cy="112.5" r="3.5" fill="#10b981" />
+            <circle cx="235" cy="109.6" r="3.5" fill="#10b981" />
+            <circle cx="275" cy="106.7" r="3.5" fill="#10b981" />
+            <circle cx="315" cy="103.8" r="3.5" fill="#10b981" />
+            <circle cx="355" cy="101.0" r="3.5" fill="#10b981" />
+            <circle cx="395" cy="98.1" r="3.5" fill="#10b981" />
+            <circle cx="435" cy="95.2" r="3.5" fill="#10b981" />
+            <circle cx="515" cy="89.4" r="3.5" fill="#10b981" />
+            <circle cx="555" cy="86.6" r="3.5" fill="#10b981" />
+            <circle cx="595" cy="83.7" r="3.5" fill="#10b981" />
+            <circle cx="635" cy="80.8" r="3.5" fill="#10b981" />
+            <circle cx="675" cy="77.9" r="3.5" fill="#10b981" />
+            <circle cx="715" cy="75.0" r="3.5" fill="#10b981" />
+            <circle cx="755" cy="72.2" r="3.5" fill="#10b981" />
+            <circle cx="795" cy="69.3" r="3.5" fill="#10b981" />
+            <circle cx="835" cy="66.4" r="3.5" fill="#10b981" />
+            <circle cx="875" cy="63.5" r="3.5" fill="#10b981" />
+            <circle cx="915" cy="60.6" r="3.5" fill="#10b981" />
+            <circle cx="955" cy="57.8" r="3.5" fill="#10b981" />
+        </svg>
+    </div>
+</body>
+</html>

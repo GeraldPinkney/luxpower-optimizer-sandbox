@@ -25,7 +25,7 @@ import urllib.request
 
 from luxpower import common as lpc  # noqa: E402
 
-LOGS = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "logs")
+LOGS = lpc.data_dir()   # env-overridable via LUXPOWER_DATA_DIR; was a private root derivation
 ALT_SCORES_CSV = os.path.join(LOGS, "forecast_alt_scores.csv")
 SHADOW_SCORES_CSV = os.path.join(LOGS, "luxpower_shadow_score.csv")
 LAT = float(os.environ.get("HOME_LAT", "51.4357051"))

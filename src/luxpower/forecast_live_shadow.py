@@ -24,8 +24,7 @@ from zoneinfo import ZoneInfo
 from luxpower import common as lpc
 from luxpower import optimizer as opt
 
-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-LOGS = os.path.join(ROOT, 'logs')
+LOGS = lpc.data_dir()   # env-overridable via LUXPOWER_DATA_DIR; was a private root derivation
 CAPTURE_CSV = os.path.join(LOGS, 'forecast_live_shadow_capture.csv')
 SCORE_CSV = os.path.join(LOGS, 'forecast_live_shadow_score.csv')
 LOCAL_TZ = ZoneInfo('Europe/London')

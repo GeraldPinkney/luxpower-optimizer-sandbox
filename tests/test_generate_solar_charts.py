@@ -14,9 +14,13 @@ exercised over the network here. The seams are replaced instead:
 The twin block reads the store (TASK-54/55 removed the csv read mode), so its
 check is against a temp DB built by the real schema, not a csv/sqlite A/B.
 """
+import builtins
 import datetime
 import json
+import os
+import pathlib
 import urllib.error
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -52,7 +56,7 @@ def _history(points):
 def _install_ha(monkeypatch, payloads, solar_forecast=None, load_forecast=None):
     """Point fetch_data at fixture payloads keyed by entity id."""
     monkeypatch.setattr(gsc, "load_ha_env",
-                        lambda: {"HA_URL": "http://ha.test", "HA_TOKEN": "token"})
+                        lambda ha_env_file=None: {"HA_URL": "http://ha.test", "HA_TOKEN": "token"})
 
     def fake_urlopen(req, timeout=None):
         for entity, payload in payloads.items():
@@ -213,10 +217,9 @@ def test_twin_series_is_empty_when_the_store_raises(monkeypatch, sample_db):
 
 def test_dashboard_writes_the_file_and_never_uploads(monkeypatch, tmp_path):
     out = tmp_path / "dashboard.html"
-    monkeypatch.setattr(gsc, "HTML_OUTPUT_FILE", str(out))
     attempts = _no_upload(monkeypatch)
 
-    gsc.generate_html_dashboard(_data())
+    gsc.generate_html_dashboard(_data(), output_file=str(out))
     assert attempts == [], "the dashboard must not PUT to Nextcloud"
 
     html = out.read_text()
@@ -235,10 +238,9 @@ def test_dashboard_writes_the_file_and_never_uploads(monkeypatch, tmp_path):
 
 def test_dashboard_says_na_when_there_is_no_soc(monkeypatch, tmp_path):
     out = tmp_path / "dashboard.html"
-    monkeypatch.setattr(gsc, "HTML_OUTPUT_FILE", str(out))
     attempts = _no_upload(monkeypatch)
 
-    gsc.generate_html_dashboard(_data(actual_soc={h: None for h in range(24)}))
+    gsc.generate_html_dashboard(_data(actual_soc={h: None for h in range(24)}), output_file=str(out))
     assert attempts == [], "the dashboard must not PUT to Nextcloud"
 
     html = out.read_text()
@@ -249,10 +251,9 @@ def test_dashboard_says_na_when_there_is_no_soc(monkeypatch, tmp_path):
 
 def test_dashboard_shows_the_latest_measured_soc(monkeypatch, tmp_path):
     out = tmp_path / "dashboard.html"
-    monkeypatch.setattr(gsc, "HTML_OUTPUT_FILE", str(out))
     attempts = _no_upload(monkeypatch)
 
-    gsc.generate_html_dashboard(_data(actual_soc={10: 61.0, 11: None, 12: 55.5}))
+    gsc.generate_html_dashboard(_data(actual_soc={10: 61.0, 11: None, 12: 55.5}), output_file=str(out))
     assert attempts == [], "the dashboard must not PUT to Nextcloud"
 
     html = out.read_text()
@@ -287,15 +288,13 @@ def _dav_env(tmp_path, **overrides):
 
 
 def test_publish_is_a_no_op_without_a_dav_env(monkeypatch, tmp_path):
-    monkeypatch.setattr(gsc, "DAV_ENV_FILE", str(tmp_path / "absent.env"))
     attempts = _no_upload(monkeypatch)
 
-    assert gsc.publish_dashboard("<html></html>") is False
+    assert gsc.publish_dashboard("<html></html>", dav_env_file=str(tmp_path / "absent.env")) is False
     assert attempts == []
 
 
 def test_publish_puts_the_dashboard_to_the_hermes_dir(monkeypatch, tmp_path):
-    monkeypatch.setattr(gsc, "DAV_ENV_FILE", _dav_env(tmp_path))
     seen = {}
 
     class _Opener:
@@ -318,7 +317,7 @@ def test_publish_puts_the_dashboard_to_the_hermes_dir(monkeypatch, tmp_path):
 
     monkeypatch.setattr(gsc.urllib.request, "build_opener", lambda *a, **k: _Opener())
 
-    assert gsc.publish_dashboard("<html>dash</html>") is True
+    assert gsc.publish_dashboard("<html>dash</html>", dav_env_file=_dav_env(tmp_path)) is True
     assert seen["url"] == ("https://cloud.test/nextcloud/remote.php/dav/files/gerald"
                            "/Documents/hermes_dir/luxpower_dashboard.html")
     assert seen["method"] == "PUT"
@@ -327,23 +326,23 @@ def test_publish_puts_the_dashboard_to_the_hermes_dir(monkeypatch, tmp_path):
 
 
 def test_publish_reports_a_failed_upload_without_raising(monkeypatch, tmp_path, capsys):
-    monkeypatch.setattr(gsc, "DAV_ENV_FILE", _dav_env(tmp_path))
-
     class _Opener:
         def open(self, req, timeout=None):
             raise urllib.error.URLError("502 bad gateway")
 
     monkeypatch.setattr(gsc.urllib.request, "build_opener", lambda *a, **k: _Opener())
 
-    assert gsc.publish_dashboard("<html></html>") is False
+    assert gsc.publish_dashboard("<html></html>", dav_env_file=_dav_env(tmp_path)) is False
     assert "WebDAV auto-upload failed" in capsys.readouterr().err
 
 
 def test_publish_skips_an_incomplete_dav_env(monkeypatch, tmp_path):
-    monkeypatch.setattr(gsc, "DAV_ENV_FILE", _dav_env(tmp_path, NEXTCLOUD_APP_PASSWORD=""))
     attempts = _no_upload(monkeypatch)
 
-    assert gsc.publish_dashboard("<html></html>") is False
+    assert gsc.publish_dashboard(
+        "<html></html>",
+        dav_env_file=_dav_env(tmp_path, NEXTCLOUD_APP_PASSWORD=""),
+    ) is False
     assert attempts == []
 
 
@@ -363,10 +362,9 @@ def test_the_stamp_uses_the_real_zone_abbreviation():
 
 def test_the_dashboard_stamps_the_local_zone(monkeypatch, tmp_path):
     out = tmp_path / "dashboard.html"
-    monkeypatch.setattr(gsc, "HTML_OUTPUT_FILE", str(out))
     _no_upload(monkeypatch)
 
-    gsc.generate_html_dashboard(_data())
+    gsc.generate_html_dashboard(_data(), output_file=str(out))
 
     html = out.read_text()
     assert f"Generated: {gsc.generated_at_label()}</p>" in html
@@ -416,3 +414,108 @@ def test_fetch_data_solar_forecast_integration(monkeypatch, tmp_path):
     data = gsc.fetch_data()
     assert data["solar_forecast"][10] == 1.5
     assert data["solar_forecast"][11] == 2.0
+
+
+def test_dashboard_renders_byte_identical_to_golden_fixture(monkeypatch, tmp_path):
+    fixtures = pathlib.Path(__file__).resolve().parent / "fixtures"
+    raw = json.loads((fixtures / "charts_golden_data.json").read_text(encoding="utf-8"))
+    data = {
+        key: ({int(h): val for h, val in value.items()} if isinstance(value, dict) else value)
+        for key, value in raw.items()
+    }
+    golden_html = (fixtures / "charts_dashboard_golden.html").read_text(encoding="utf-8")
+
+    fixed = datetime.datetime(2026, 11, 17, 12, 0, 0, tzinfo=ZoneInfo("Europe/London"))
+    orig_label = gsc.generated_at_label
+    monkeypatch.setattr(gsc, "generated_at_label", lambda now=None: orig_label(fixed))
+    _no_upload(monkeypatch)
+
+    out = tmp_path / "dashboard.html"
+    rendered = gsc.generate_html_dashboard(data, output_file=str(out))
+    assert rendered.encode("utf-8") == golden_html.encode("utf-8")
+    assert out.read_bytes() == golden_html.encode("utf-8")
+
+
+def test_dashboard_html_env_override_writes_target_and_leaves_canonical_untouched(monkeypatch, tmp_path):
+    out = tmp_path / "override" / "luxpower_dashboard.html"
+    monkeypatch.setenv("LUXPOWER_DASHBOARD_HTML", str(out))
+    _no_upload(monkeypatch)
+
+    opened_writes = []
+    made_dirs = []
+    real_open = builtins.open
+    real_makedirs = os.makedirs
+
+    def spy_open(file, mode="r", *args, **kwargs):
+        if any(m in mode for m in ("w", "a", "x", "+")):
+            opened_writes.append(os.path.abspath(str(file)))
+        return real_open(file, mode, *args, **kwargs)
+
+    def spy_makedirs(name, mode=0o777, exist_ok=False):
+        made_dirs.append(os.path.abspath(str(name)))
+        return real_makedirs(name, mode=mode, exist_ok=exist_ok)
+
+    monkeypatch.setattr(builtins, "open", spy_open)
+    monkeypatch.setattr(os, "makedirs", spy_makedirs)
+
+    html = gsc.generate_html_dashboard(_data())
+    assert out.exists()
+    assert out.read_text(encoding="utf-8") == html
+    assert opened_writes == [os.path.abspath(str(out))]
+    assert made_dirs == [os.path.abspath(str(out.parent))]
+    assert os.path.abspath(gsc.HTML_OUTPUT_FILE) not in opened_writes
+
+
+def test_charts_explicit_template_ha_env_and_remote_path_overrides(monkeypatch, tmp_path):
+    ha_env = tmp_path / "ha.env"
+    ha_env.write_text("HA_URL=http://ha.override:8123\nHA_TOKEN=override-token\n", encoding="utf-8")
+    loaded = gsc.load_ha_env(ha_env_file=str(ha_env))
+    assert loaded == {"HA_URL": "http://ha.override:8123", "HA_TOKEN": "override-token"}
+
+    tmpl = tmp_path / "custom.html"
+    tmpl.write_text("<html>{{tot_f_solar}}|{{latest_soc_text}}</html>", encoding="utf-8")
+    out = tmp_path / "rendered.html"
+    rendered = gsc.generate_html_dashboard(_data(), output_file=str(out), template_file=str(tmpl))
+    assert rendered == "<html>12.00|73.0%</html>"
+    assert out.read_text(encoding="utf-8") == "<html>12.00|73.0%</html>"
+
+    seen = {}
+
+    class _Opener:
+        def open(self, req, timeout=None):
+            seen["url"] = req.full_url
+
+            class _Res:
+                status = 204
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *exc):
+                    return False
+
+            return _Res()
+
+    monkeypatch.setattr(gsc.urllib.request, "build_opener", lambda *a, **k: _Opener())
+    assert gsc.publish_dashboard(
+        rendered,
+        remote_path="Custom/dir/dash.html",
+        dav_env_file=_dav_env(tmp_path),
+    ) is True
+    assert seen["url"] == "https://cloud.test/nextcloud/remote.php/dav/files/gerald/Custom/dir/dash.html"
+
+
+def test_charts_main_resolves_dashboard_html_and_passes_down(monkeypatch, tmp_path, capsys):
+    out = tmp_path / "main_out" / "dash.html"
+    monkeypatch.setenv("LUXPOWER_DASHBOARD_HTML", str(out))
+    _install_ha(monkeypatch, {SOLAR: _history([]), USAGE: _history([]), SOC: _history([])})
+    attempts = _no_upload(monkeypatch)
+
+    rc = gsc.main(
+        ha_env_file=str(tmp_path / "absent_ha.env"),
+        dav_env_file=str(tmp_path / "absent_dav.env"),
+    )
+    capsys.readouterr()
+    assert rc == 0
+    assert out.exists()
+    assert attempts == []

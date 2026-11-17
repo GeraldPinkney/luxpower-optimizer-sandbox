@@ -18,13 +18,20 @@ import urllib.request
 HA_ENV_FILE = "/opt/data/.homeassistant.env"
 HTML_OUTPUT_FILE = "/opt/data/scripts/logs/luxpower_dashboard.html"
 DAV_ENV_FILE = "/opt/data/.nextcloud_dav.env"
+REMOTE_DASHBOARD_PATH = "Documents/hermes_dir/luxpower_dashboard.html"
 DASHBOARD_TEMPLATE_FILE = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "templates", "dashboard.html"
 )
 
-def load_ha_env():
+
+def dashboard_html_path(output_file=None):
+    """Target HTML output path: explicit parameter, LUXPOWER_DASHBOARD_HTML, or HTML_OUTPUT_FILE."""
+    return output_file or os.environ.get("LUXPOWER_DASHBOARD_HTML") or HTML_OUTPUT_FILE
+
+
+def load_ha_env(ha_env_file=None):
     """HA_URL/HA_TOKEN from the env file, defaulting the URL as before."""
-    env = lpc.load_ha_env(HA_ENV_FILE)
+    env = lpc.load_ha_env(ha_env_file or HA_ENV_FILE)
     return {"HA_URL": env.get("HA_URL") or "http://192.168.178.84",
             "HA_TOKEN": env.get("HA_TOKEN", "")}
 
@@ -32,10 +39,10 @@ def load_ha_env():
 from luxpower import common as lpc  # noqa: E402
 from luxpower.optimizer import get_hourly_solar_forecast, get_historical_load_profile  # noqa: E402
 
-def fetch_data():
+def fetch_data(ha_env_file=None):
     """Collect forecast, actual, load and SoC series from HA for the dashboard.
     """
-    env = load_ha_env()
+    env = load_ha_env() if ha_env_file is None else load_ha_env(ha_env_file)
     base_url = env["HA_URL"].rstrip("/")
     token = env["HA_TOKEN"]
 
@@ -230,9 +237,13 @@ def _render_svg_series(hours, forecast, actual, soc, *, x_for_hour, bar_width,
     return "".join(lines)
 
 
-def generate_html_dashboard(data):
+def generate_html_dashboard(data, output_file=None, template_file=None):
     """Render the standalone HTML dashboard from templates/dashboard.html."""
-    os.makedirs(os.path.dirname(HTML_OUTPUT_FILE), exist_ok=True)
+    target = dashboard_html_path(output_file)
+    template = template_file or DASHBOARD_TEMPLATE_FILE
+    out_dir = os.path.dirname(target)
+    if out_dir:
+        os.makedirs(out_dir, exist_ok=True)
     sf, sa = data["solar_forecast"], data["actual_solar"]
     lf, la = data["load_forecast"], data["actual_usage"]
     soc = data["actual_soc"]
@@ -272,7 +283,7 @@ def generate_html_dashboard(data):
         actual_class="bar-usage-actual",
     )
 
-    with open(DASHBOARD_TEMPLATE_FILE, encoding="utf-8") as f:
+    with open(template, encoding="utf-8") as f:
         html_content = f.read()
 
     replacements = {
@@ -288,13 +299,13 @@ def generate_html_dashboard(data):
     for placeholder, value in replacements.items():
         html_content = html_content.replace(placeholder, value)
 
-    with open(HTML_OUTPUT_FILE, "w", encoding="utf-8") as f:
+    with open(target, "w", encoding="utf-8") as f:
         f.write(html_content)
-    print(f"\n✅ Standalone Dark-Themed HTML Dashboard generated: {HTML_OUTPUT_FILE}")
+    print(f"\n✅ Standalone Dark-Themed HTML Dashboard generated: {target}")
     return html_content
 
 
-def publish_dashboard(html_content):
+def publish_dashboard(html_content, remote_path=None, dav_env_file=None):
     """PUT the rendered dashboard to Nextcloud Documents/hermes_dir/.
 
     Split out of generate_html_dashboard so the render can be tested without a
@@ -303,16 +314,26 @@ def publish_dashboard(html_content):
     Returns True when the PUT succeeded.
     """
     return lpc.publish_nextcloud_file(
-        "Documents/hermes_dir/luxpower_dashboard.html",
+        remote_path or REMOTE_DASHBOARD_PATH,
         html_content,
-        dav_env_file=DAV_ENV_FILE,
+        dav_env_file=dav_env_file or DAV_ENV_FILE,
     )
 
-def main():
+
+def main(output_file=None, template_file=None, ha_env_file=None,
+         dav_env_file=None, remote_path=None):
+    output_file = dashboard_html_path(output_file)
+    template_file = template_file or DASHBOARD_TEMPLATE_FILE
+    ha_env_file = ha_env_file or HA_ENV_FILE
+    dav_env_file = dav_env_file or DAV_ENV_FILE
+    remote_path = remote_path or REMOTE_DASHBOARD_PATH
     print("Fetching live Home Assistant forecast & historical actuals...")
     lpc.log_event("INFO", "dashboard_run_start")
-    data = fetch_data()
+    data = fetch_data(ha_env_file=ha_env_file)
     print_cli_ascii_charts(data)
-    publish_dashboard(generate_html_dashboard(data))
+    html = generate_html_dashboard(
+        data, output_file=output_file, template_file=template_file
+    )
+    publish_dashboard(html, remote_path=remote_path, dav_env_file=dav_env_file)
     return 0
 
