@@ -172,8 +172,11 @@ def test_the_operating_day_constants():
      "at 08:00 on 17 Oct the last completed day is 16 Oct"),
     (datetime.datetime(2026, 10, 16, 15, 0, tzinfo=UTC), datetime.date(2026, 10, 15),
      "at 15:00 on 16 Oct the last completed day is 15 Oct"),
-    (datetime.datetime(2026, 10, 17, 1, 0, tzinfo=UTC), datetime.date(2026, 10, 15),
-     "at 01:00 on 17 Oct (window still open) last completed day is 15 Oct"),
+    # P-70: 01:00Z on 17 Oct is 02:00 BST, i.e. exactly on the boundary, so the 16 Oct
+    # operating day has just closed. The previous expectation (15 Oct) encoded the
+    # naive-UTC implementation that ignored the London conversion.
+    (datetime.datetime(2026, 10, 17, 1, 0, tzinfo=UTC), datetime.date(2026, 10, 16),
+     "at 01:00Z on 17 Oct (02:00 BST, window just closed) last completed day is 16 Oct"),
     (datetime.datetime(2026, 10, 17, 3, 0, tzinfo=UTC), datetime.date(2026, 10, 16),
      "at 03:00 on 17 Oct the day that just closed is 16 Oct"),
 ], ids=lambda v: v.isoformat() if isinstance(v, datetime.datetime) else "")
@@ -366,3 +369,105 @@ def test_planner_record_carries_expected_soc_1530(tmp_path, monkeypatch):
     assert rec["expected_soc_1530"] == twin_state["virtual_soc_1530"]
     assert p1 is not None and t.fnum(p1, "expected_soc_1530") == twin_state["virtual_soc_1530"]
     assert rec["virtual_soc"] == rec["target_cutoff_soc"]
+
+
+# --- P-70: operating-day row selection and scheduled-pass preference ----------
+
+def _history_row(timestamp, execution_pass="PASS_1_MORNING", expected_soc_1530=60.0, **extra):
+    row = {
+        "timestamp": timestamp,
+        "execution_pass": execution_pass,
+        "physical_soc": 41.0,
+        "virtual_soc": 41.0,
+        "expected_soc_1530": expected_soc_1530,
+        "solar_forecast_today_kwh": 10.0,
+        "target_cutoff_soc": 41.0,
+        "ac_charge_action": "DISABLED",
+        "exportable_surplus_kwh": 0.0,
+        "export_target_watts": 0,
+        "arbitrage_viable": True,
+        "estimated_savings_gbp": 0.5,
+        "status": "DRY_RUN_SUCCESS",
+        "forecast_parser_version": str(t.lpc.FORECAST_PARSER_VERSION),
+    }
+    row.update(extra)
+    return row
+
+
+def test_read_expectations_prefers_scheduled_pass1_over_replay(trial_csv, monkeypatch, capsys):
+    from luxpower import db as ldb
+
+    day = datetime.date(2026, 11, 16)
+    ldb.write("history", _history_row("2026-11-16T02:00:00+00:00", expected_soc_1530=61.0))
+    ldb.write("history", _history_row("2026-11-16T13:14:00+00:00", expected_soc_1530=91.0))
+
+    p1, p2 = t.read_expectations(day)
+    captured = capsys.readouterr()
+    assert p2 is None
+    assert p1 is not None
+    assert p1["timestamp"] == "2026-11-16T02:00:00+00:00"
+    assert t.fnum(p1, "expected_soc_1530") == 61.0
+    assert captured.err == ""
+
+    soc_samples = _seed_soc_series(day, [(2, 0, 41.0), (15, 30, 62.0), (18, 0, 45.0)])
+    monkeypatch.setattr(
+        t, "fetch_history",
+        lambda env, entity, start, end: soc_samples if entity == t.ENTITY_SOC else [],
+    )
+    graded = t.evaluate({}, day)
+    assert graded["expected_soc_1530"] == 61.0
+    assert graded["soc_err_pts"] == 1.0
+
+
+def test_read_expectations_warns_when_falling_back_to_replay(trial_csv, capsys):
+    from luxpower import db as ldb
+
+    day = datetime.date(2026, 11, 16)
+    ldb.write("history", _history_row("2026-11-16T13:14:00+00:00", expected_soc_1530=91.0))
+
+    p1, _ = t.read_expectations(day)
+    captured = capsys.readouterr()
+    assert p1 is not None
+    assert p1["timestamp"] == "2026-11-16T13:14:00+00:00"
+    assert t.fnum(p1, "expected_soc_1530") == 91.0
+    assert "WARNING:" in captured.err
+    assert "PASS_1_MORNING" in captured.err
+    assert "replay" in captured.err.lower()
+
+
+def test_read_expectations_uses_0200_operating_day_not_calendar_date(trial_csv, capsys):
+    from luxpower import db as ldb
+
+    ldb.write("history", _history_row("2026-11-17T01:30:00+00:00", expected_soc_1530=55.0))
+
+    p1_cal, p2_cal = t.read_expectations(datetime.date(2026, 11, 17))
+    assert p1_cal is None and p2_cal is None
+    assert capsys.readouterr().err == ""
+
+    p1_op, _ = t.read_expectations(datetime.date(2026, 11, 16))
+    captured = capsys.readouterr()
+    assert p1_op is not None
+    assert p1_op["timestamp"] == "2026-11-17T01:30:00+00:00"
+    assert "WARNING:" in captured.err
+
+
+def test_read_expectations_pass2_tie_breaks_on_earliest(trial_csv, capsys):
+    from luxpower import db as ldb
+
+    day = datetime.date(2026, 11, 16)
+    ldb.write("history", _history_row(
+        "2026-11-16T16:30:00+00:00",
+        execution_pass="PASS_2_EVENING",
+        exportable_surplus_kwh=4.4,
+    ))
+    ldb.write("history", _history_row(
+        "2026-11-16T14:30:00+00:00",
+        execution_pass="PASS_2_EVENING",
+        exportable_surplus_kwh=2.2,
+    ))
+
+    _, p2 = t.read_expectations(day)
+    assert capsys.readouterr().err == ""
+    assert p2 is not None
+    assert p2["timestamp"] == "2026-11-16T14:30:00+00:00"
+    assert t.fnum(p2, "exportable_surplus_kwh") == 2.2

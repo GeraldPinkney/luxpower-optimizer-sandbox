@@ -17,6 +17,7 @@ import subprocess
 import sys
 import urllib.parse
 import urllib.request
+from zoneinfo import ZoneInfo
 
 from luxpower import db as _ldb
 
@@ -141,6 +142,7 @@ FLUX_SCHEDULE = {
 }
 TARIFF_CHANGE_DATE = datetime.date(2026, 10, 19)
 
+LONDON_TZ = ZoneInfo("Europe/London")
 DAY_START_HOUR = 2          # operating day D runs 02:00 D -> 02:00 D+1
 PEAK_WINDOW = (16, 19)      # evening export window
 OFFPEAK_WINDOW = (2, 5)     # morning grid-charge window
@@ -367,12 +369,25 @@ def tariff_for(day):
     return FLUX_SCHEDULE[key]
 
 
+def operating_day_for(now=None) -> datetime.date:
+    """The 02:00-02:00 Europe/London operating day containing `now`."""
+    if now is None:
+        local = datetime.datetime.now(LONDON_TZ)
+    elif isinstance(now, datetime.datetime):
+        if now.tzinfo is None or now.utcoffset() is None:
+            local = now.replace(tzinfo=LONDON_TZ)
+        else:
+            local = now.astimezone(LONDON_TZ)
+    else:
+        raise TypeError(f"now must be datetime or None, got {type(now).__name__}")
+    if local.hour >= DAY_START_HOUR:
+        return local.date()
+    return local.date() - datetime.timedelta(days=1)
+
+
 def default_operating_day(now=None):
     """Most recently *completed* operating day (02:00 -> 02:00)."""
-    now = now or datetime.datetime.now().astimezone()
-    if now.hour < DAY_START_HOUR:
-        return (now - datetime.timedelta(days=2)).date()
-    return (now - datetime.timedelta(days=1)).date()
+    return operating_day_for(now) - datetime.timedelta(days=1)
 
 
 def window_bounds(day, start_hour, end_hour, tz=None):

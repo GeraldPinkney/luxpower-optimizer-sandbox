@@ -12,7 +12,7 @@ or a field silently appearing/disappearing) fails the comparison.
     /opt/data/venvs/luxpower-tests/bin/python -m pytest tests/test_planner_golden.py
     python3 tests/test_planner_golden.py --update   # re-capture the fixture (manual)
 
-Normalised fields: timestamp/generated_at/operating_day vary per run, so their
+Normalised fields: timestamp/generated_at/last_update/code_version vary per run, so their
 values are replaced by a placeholder. Everything else is compared exactly.
 
 Converted to pytest (TASK-41). The comparison and the fixture are untouched: the
@@ -23,6 +23,7 @@ which outlive the run - under a single pytest process that would have left the
 planner stubbed for every later test in the session. Those are monkeypatch now.
 """
 import contextlib
+import datetime
 import io
 import json
 import os
@@ -43,7 +44,7 @@ from luxpower import optimizer as lpo  # noqa: E402
 
 FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "planner_golden.json")
 
-NORMALISE_KEYS = {"timestamp", "generated_at", "operating_day", "last_update", "code_version"}
+NORMALISE_KEYS = {"timestamp", "generated_at", "last_update", "code_version"}
 
 HA_ENV = {"HA_URL": "http://ha.invalid:8123", "HA_TOKEN": "test-token"}
 TARIFFS = {"import_offpeak_p": 14.608, "import_peak_p": 34.08, "export_peak_p": 29.005,
@@ -61,25 +62,38 @@ for h, v in {2: 0.4, 6: 0.7, 7: 0.9, 8: 0.8, 17: 1.2, 18: 1.6, 19: 1.4, 20: 1.0,
 DETAIL = {"entries": [{"entity": "sensor.solar_forecast", "status": "live", "stamps": 24}],
           "stale_entries": [], "day": "fixture"}
 
+FIXED_NOW = datetime.datetime(2026, 11, 17, 2, 0, 35, tzinfo=datetime.timezone.utc)
+PRE_0200_NOW = datetime.datetime(2026, 11, 17, 1, 30, 0, tzinfo=datetime.timezone.utc)
+
 SCENARIOS = [
-    # (name, mode, dry_run, physical_soc, virtual_state, solar, load, calibration)
+    # (name, mode, dry_run, physical_soc, virtual_state, solar, load, calibration, now)
     ("pass1_dry_run_typical", "PASS_1_MORNING", True, 42.0,
-     {"virtual_soc_end_of_day": 61.5, "last_update": "fixture"}, SOLAR, LOAD, (1.0, 0, "insufficient_days")),
+     {"virtual_soc_end_of_day": 61.5, "last_update": "fixture"}, SOLAR, LOAD, (1.0, 0, "insufficient_days"),
+     FIXED_NOW),
+    ("pass1_pre_0200_boundary", "PASS_1_MORNING", True, 42.0,
+     {"virtual_soc_end_of_day": 61.5, "last_update": "fixture"}, SOLAR, LOAD, (1.0, 0, "insufficient_days"),
+     PRE_0200_NOW),
     ("pass1_execute_typical", "PASS_1_MORNING", False, 42.0,
-     {"virtual_soc_end_of_day": 61.5}, SOLAR, LOAD, (1.0, 0, "insufficient_days")),
+     {"virtual_soc_end_of_day": 61.5}, SOLAR, LOAD, (1.0, 0, "insufficient_days"),
+     FIXED_NOW),
     ("pass1_dry_run_calibrated", "PASS_1_MORNING", True, 30.0,
-     {"virtual_soc_end_of_day": 55.0}, SOLAR, LOAD, (1.25, 4, "trial_log")),
+     {"virtual_soc_end_of_day": 55.0}, SOLAR, LOAD, (1.25, 4, "trial_log"),
+     FIXED_NOW),
     ("pass1_infeasible_low_solar", "PASS_1_MORNING", True, 22.0,
      {"virtual_soc_end_of_day": 24.0},
      {h: (0.1 if 10 <= h <= 14 else 0.0) for h in range(24)},
      {h: (1.8 if 16 <= h <= 21 else 0.9) for h in range(24)},
-     (1.0, 0, "insufficient_days")),
+     (1.0, 0, "insufficient_days"),
+     FIXED_NOW),
     ("pass2_dry_run_no_drift", "PASS_2_EVENING", True, 46.0,
-     {"virtual_soc_1530": 44.0}, SOLAR, LOAD, (1.0, 0, "insufficient_days")),
+     {"virtual_soc_1530": 44.0}, SOLAR, LOAD, (1.0, 0, "insufficient_days"),
+     FIXED_NOW),
     ("pass2_dry_run_calibration_event", "PASS_2_EVENING", True, 82.0,
-     {"virtual_soc_1530": 38.0}, SOLAR, LOAD, (1.0, 0, "insufficient_days")),
+     {"virtual_soc_1530": 38.0}, SOLAR, LOAD, (1.0, 0, "insufficient_days"),
+     FIXED_NOW),
     ("pass2_execute", "PASS_2_EVENING", False, 46.0,
-     {"virtual_soc_1530": 44.0}, SOLAR, LOAD, (1.0, 0, "insufficient_days")),
+     {"virtual_soc_1530": 44.0}, SOLAR, LOAD, (1.0, 0, "insufficient_days"),
+     FIXED_NOW),
 ]
 
 SCENARIO_BY_NAME = {s[0]: s for s in SCENARIOS}
@@ -97,7 +111,7 @@ def normalise(obj):
 
 def run_scenario(name, monkeypatch):
     """Run the planner with every side effect stubbed; return the full observable output."""
-    _, mode, dry_run, physical_soc, virtual_state, solar, load, calibration = SCENARIO_BY_NAME[name]
+    _, mode, dry_run, physical_soc, virtual_state, solar, load, calibration, now = SCENARIO_BY_NAME[name]
     captured = {"saved_state": None, "csv_rows": [], "plans": [], "ha_publishes": []}
 
     monkeypatch.setattr(lpo, "create_timestamped_backup", lambda *a, **k: None)
@@ -122,7 +136,7 @@ def run_scenario(name, monkeypatch):
 
     buf_err = io.StringIO()
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(buf_err):
-        record = lpo.run_optimization(mode=mode, dry_run=dry_run)
+        record = lpo.run_optimization(mode=mode, dry_run=dry_run, now=now)
 
     return normalise({
         "record": record,

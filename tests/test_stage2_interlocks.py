@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from luxpower import db as ldb
 from luxpower import optimizer as lpo
 from luxpower import stage2_executor as s2
 from luxpower import stage2_interlocks as s2i
@@ -263,6 +264,45 @@ def test_operating_day_uses_0200_london_boundary():
     res_bad = s2i.check_interlocks(plan_calendar_day, cs_bad, active_events=[], now=at_0130)
     assert res_bad.allowed is False
     assert res_bad.checks["plan_freshness"] is False
+
+
+def test_planner_0130_run_plan_matches_store_and_passes_interlock(isolated_state, tmp_path, monkeypatch):
+    monkeypatch.setattr(lpo, "PLAN_FILE", str(tmp_path / "plan.json"))
+    monkeypatch.setattr(lpo, "BACKUP_DIR", str(tmp_path / "backups"))
+    monkeypatch.setattr(lpo, "FORECAST_GROUPS_JSON", str(tmp_path / "no-groups.json"))
+    monkeypatch.setattr(lpo, "load_forecast_group", lambda *a, **k: ("EW", {
+        "entries": ["e1"], "forecast_scale": 1.0, "cap_w": None}))
+    monkeypatch.setattr(lpo, "load_ha_env", lambda *a, **k: {"HA_URL": "http://ha.invalid", "HA_TOKEN": "t"})
+    monkeypatch.setattr(lpo, "fetch_physical_soc", lambda env: 42.0)
+    monkeypatch.setattr(lpo, "get_historical_load_profile", lambda env, days=7: {h: 0.35 for h in range(24)})
+    monkeypatch.setattr(lpo, "fetch_forecast_entries", lambda env: [("e1", {
+        "wh_period": {f"2026-11-16T{h:02d}:00:00+00:00": 900.0 for h in range(9, 16)}})])
+    monkeypatch.setattr(lpo, "solar_calibration_factor", lambda *a, **k: (1.0, 0, "insufficient_days"))
+    monkeypatch.setattr(lpo, "update_ha_sensor", lambda *a, **k: True)
+    monkeypatch.setattr(lpo, "publish_mqtt_sensor", lambda *a, **k: True)
+
+    run_at = datetime.datetime(2026, 11, 17, 1, 30, tzinfo=LONDON)
+    check_at = datetime.datetime(2026, 11, 17, 1, 45, tzinfo=LONDON)
+    lpo.run_optimization(mode="PASS_1_MORNING", dry_run=True, now=run_at)
+    plan = json.loads(pathlib.Path(lpo.PLAN_FILE).read_text(encoding="utf-8"))
+
+    assert plan["operating_day"] == ldb.operating_day(plan["generated_at"]) == "2026-11-16"
+
+    snapshot = load_fixture("wmanage_remote_read_0_127.json")
+    cs = s2.build_change_set(plan, snapshot)
+    res = s2i.check_interlocks(plan, cs, active_events=[], now=check_at)
+    assert res.allowed is True, res.reasons
+    assert res.checks["plan_freshness"] is True
+    assert not any("stale plan: operating_day" in r for r in res.reasons)
+
+    for wrong_day in ("2026-11-17", "2026-11-15"):
+        plan_off = copy.deepcopy(plan)
+        plan_off["operating_day"] = wrong_day
+        cs_off = s2.build_change_set(plan_off, snapshot)
+        res_off = s2i.check_interlocks(plan_off, cs_off, active_events=[], now=check_at)
+        assert res_off.allowed is False
+        assert res_off.checks["plan_freshness"] is False
+        assert any("stale plan: operating_day" in r for r in res_off.reasons)
 
 
 # --- Interlock 3: Active fault rejection ------------------------------------------

@@ -31,10 +31,12 @@ import os
 import py_compile
 import statistics
 import sys
+from zoneinfo import ZoneInfo
 
 import pytest
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+from luxpower import db as ldb  # noqa: E402
 from luxpower import optimizer as lpo  # noqa: E402
 
 pytestmark = pytest.mark.usefixtures("isolated_state")
@@ -351,3 +353,71 @@ def test_full_capacity_charge_step_is_reachable(monkeypatch):
     assert rec["feasible"] is True
     assert rec["status"] == "DRY_RUN_SUCCESS"
     assert rec["target_cutoff_soc"] == 100.0
+
+
+# --- 14. P-70: single operating-day rule and virtual_state.run_id provenance -----
+
+def test_run_optimization_pins_operating_day_from_injected_now(monkeypatch):
+    london = ZoneInfo("Europe/London")
+    monkeypatch.setattr(lpo, "fetch_physical_soc", lambda env: 42.0)
+    monkeypatch.setattr(lpo, "fetch_forecast_entries", _flat_solar(900.0))
+    monkeypatch.setattr(lpo, "get_historical_load_profile",
+                        lambda env, days=7: {h: 0.3 for h in range(24)})
+    monkeypatch.setattr(lpo, "solar_calibration_factor",
+                        lambda *a, **k: (1.0, 0, "insufficient_days"))
+
+    now_pre = datetime.datetime(2026, 11, 17, 1, 30, tzinfo=london)
+    rec_pre = lpo.run_optimization(mode="PASS_1_MORNING", dry_run=True, now=now_pre)
+    with open(lpo.PLAN_FILE, encoding="utf-8") as f:
+        plan_pre = json.load(f)
+    assert plan_pre["generated_at"] == rec_pre["timestamp"]
+    assert plan_pre["operating_day"] == ldb.operating_day(rec_pre["timestamp"])
+    assert plan_pre["operating_day"] == "2026-11-16"
+
+    now_post = datetime.datetime(2026, 11, 17, 2, 0, 35, tzinfo=london)
+    rec_post = lpo.run_optimization(mode="PASS_1_MORNING", dry_run=True, now=now_post)
+    with open(lpo.PLAN_FILE, encoding="utf-8") as f:
+        plan_post = json.load(f)
+    assert plan_post["generated_at"] == rec_post["timestamp"]
+    assert plan_post["operating_day"] == ldb.operating_day(rec_post["timestamp"])
+    assert plan_post["operating_day"] == "2026-11-17"
+
+
+def test_run_optimization_populates_virtual_battery_state_run_id(monkeypatch):
+    london = ZoneInfo("Europe/London")
+    monkeypatch.setattr(lpo, "fetch_physical_soc", lambda env: 42.0)
+    monkeypatch.setattr(lpo, "fetch_forecast_entries", _flat_solar(900.0))
+    monkeypatch.setattr(lpo, "get_historical_load_profile",
+                        lambda env, days=7: {h: 0.3 for h in range(24)})
+    monkeypatch.setattr(lpo, "solar_calibration_factor",
+                        lambda *a, **k: (1.0, 0, "insufficient_days"))
+
+    rec_p1 = lpo.run_optimization(
+        mode="PASS_1_MORNING",
+        dry_run=True,
+        now=datetime.datetime(2026, 11, 17, 2, 0, 35, tzinfo=london),
+    )
+    rec_p2 = lpo.run_optimization(
+        mode="PASS_2_EVENING",
+        dry_run=True,
+        now=datetime.datetime(2026, 11, 17, 15, 30, 0, tzinfo=london),
+    )
+
+    con = ldb.connect()
+    try:
+        rows = con.execute(
+            "select v.execution_pass, v.run_id, h.run_id, v.operating_day, h.operating_day "
+            "from virtual_battery_state v "
+            "left join optimizer_history h on h.run_id = v.run_id "
+            "order by v.state_id"
+        ).fetchall()
+    finally:
+        con.close()
+
+    assert len(rows) == 2
+    assert [r[0] for r in rows] == ["PASS_1_MORNING", "PASS_2_EVENING"]
+    for execution_pass, v_run_id, h_run_id, v_day, h_day in rows:
+        assert v_run_id is not None, f"{execution_pass} left virtual_battery_state.run_id NULL"
+        assert v_run_id == h_run_id, f"{execution_pass} run_id did not resolve to optimizer_history"
+        assert v_day == h_day == "2026-11-17"
+    assert rec_p1["timestamp"] != rec_p2["timestamp"]

@@ -88,7 +88,7 @@
       ],
       "generated_at": "<variable>",
       "mode": "PASS_1_MORNING",
-      "operating_day": "<variable>",
+      "operating_day": "2026-11-17",
       "previous_virtual_end_of_day": 55.0,
       "safety_floor_percent": 20.0,
       "solar_calibration_days": 4,
@@ -219,7 +219,7 @@
       ],
       "generated_at": "<variable>",
       "mode": "PASS_1_MORNING",
-      "operating_day": "<variable>",
+      "operating_day": "2026-11-17",
       "previous_virtual_end_of_day": 61.5,
       "safety_floor_percent": 20.0,
       "solar_calibration_days": 0,
@@ -350,7 +350,7 @@
       ],
       "generated_at": "<variable>",
       "mode": "PASS_1_MORNING",
-      "operating_day": "<variable>",
+      "operating_day": "2026-11-17",
       "previous_virtual_end_of_day": 61.5,
       "safety_floor_percent": 20.0,
       "solar_calibration_days": 0,
@@ -481,7 +481,7 @@
       ],
       "generated_at": "<variable>",
       "mode": "PASS_1_MORNING",
-      "operating_day": "<variable>",
+      "operating_day": "2026-11-17",
       "previous_virtual_end_of_day": 24.0,
       "safety_floor_percent": 20.0,
       "solar_calibration_days": 0,
@@ -524,6 +524,137 @@
     "stderr_markers": [
       "INFEASIBLE FORECAST"
     ]
+  },
+  "pass1_pre_0200_boundary": {
+    "csv_rows": [
+      {
+        "ac_charge_action": "ENABLED",
+        "anchor_soc": 42.0,
+        "anchor_source": "physical",
+        "arbitrage_viable": true,
+        "calibration_days": 0,
+        "code_version": "<variable>",
+        "estimated_savings_gbp": 0.24,
+        "execution_pass": "PASS_1_MORNING",
+        "expected_soc_1530": 100.0,
+        "export_target_watts": 0,
+        "exportable_surplus_kwh": 0.0,
+        "feasible": true,
+        "forecast_parser_version": 3,
+        "physical_soc": 42.0,
+        "solar_calibration_factor": 1.0,
+        "solar_forecast_today_kwh": 13.5,
+        "status": "DRY_RUN_SUCCESS",
+        "target_cutoff_soc": 58.0,
+        "timestamp": "<variable>",
+        "virtual_soc": 58.0
+      }
+    ],
+    "ha_publishes": [
+      {
+        "attrs": {
+          "device_class": "battery",
+          "friendly_name": "LuxPower Optimizer Target Cutoff SoC",
+          "physical_soc": 42.0,
+          "unit_of_measurement": "%",
+          "virtual_soc": 58.0
+        },
+        "entity": "sensor.luxpower_optimizer_target_soc",
+        "state": 58.0
+      },
+      {
+        "attrs": {
+          "ac_action": "ENABLED",
+          "export_watts": 0,
+          "friendly_name": "LuxPower Optimizer Status",
+          "is_dry_run": true,
+          "mode": "PASS_1_MORNING"
+        },
+        "entity": "sensor.luxpower_optimizer_status",
+        "state": "DRY_RUN_SUCCESS"
+      },
+      {
+        "attrs": {
+          "device_class": "monetary",
+          "friendly_name": "LuxPower Optimizer Estimated Savings",
+          "unit_of_measurement": "\u00a3"
+        },
+        "entity": "sensor.luxpower_optimizer_estimated_savings",
+        "state": 0.24
+      }
+    ],
+    "plan": {
+      "allowlist": [
+        "ac_charge_enable",
+        "ac_charge_window",
+        "ac_charge_soc_limit",
+        "forced_discharge_enable",
+        "forced_discharge_soc_limit",
+        "forced_discharge_window"
+      ],
+      "anchor_soc": 42.0,
+      "anchor_source": "physical",
+      "charge_window": {
+        "end": "05:00",
+        "start": "02:00"
+      },
+      "code_version": "<variable>",
+      "dry_run": true,
+      "expected_soc_1530": 100.0,
+      "export_window": null,
+      "exportable_surplus_kwh": null,
+      "feasible": true,
+      "forced_discharge_reserve_soc": 75.0,
+      "forecast_entries": [
+        {
+          "entity": "sensor.solar_forecast",
+          "stamps": 24,
+          "status": "live"
+        }
+      ],
+      "generated_at": "<variable>",
+      "mode": "PASS_1_MORNING",
+      "operating_day": "2026-11-16",
+      "previous_virtual_end_of_day": 61.5,
+      "safety_floor_percent": 20.0,
+      "solar_calibration_days": 0,
+      "solar_calibration_factor": 1.0,
+      "solar_calibration_source": "insufficient_days",
+      "solar_forecast_kwh_calibrated": 13.5,
+      "solar_forecast_kwh_raw": 13.5,
+      "status": "DRY_RUN_SUCCESS",
+      "target_cutoff_soc": 58.0
+    },
+    "plan_count": 1,
+    "record": {
+      "ac_charge_action": "ENABLED",
+      "anchor_soc": 42.0,
+      "anchor_source": "physical",
+      "arbitrage_viable": true,
+      "calibration_days": 0,
+      "code_version": "<variable>",
+      "estimated_savings_gbp": 0.24,
+      "execution_pass": "PASS_1_MORNING",
+      "expected_soc_1530": 100.0,
+      "export_target_watts": 0,
+      "exportable_surplus_kwh": 0.0,
+      "feasible": true,
+      "forecast_parser_version": 3,
+      "physical_soc": 42.0,
+      "solar_calibration_factor": 1.0,
+      "solar_forecast_today_kwh": 13.5,
+      "status": "DRY_RUN_SUCCESS",
+      "target_cutoff_soc": 58.0,
+      "timestamp": "<variable>",
+      "virtual_soc": 58.0
+    },
+    "saved_state": {
+      "last_update": "<variable>",
+      "pass": "PASS_1_MORNING",
+      "target_cutoff_soc": 58.0,
+      "virtual_soc_1530": 100.0
+    },
+    "stderr_markers": []
   },
   "pass2_dry_run_calibration_event": {
     "csv_rows": [
@@ -616,7 +747,7 @@
       "generated_at": "<variable>",
       "mode": "PASS_2_EVENING",
       "observed_soc_1530": 82.0,
-      "operating_day": "<variable>",
+      "operating_day": "2026-11-17",
       "safety_floor_percent": 20.0,
       "solar_calibration_days": 0,
       "solar_calibration_factor": 1.0,
@@ -752,7 +883,7 @@
       "generated_at": "<variable>",
       "mode": "PASS_2_EVENING",
       "observed_soc_1530": 46.0,
-      "operating_day": "<variable>",
+      "operating_day": "2026-11-17",
       "safety_floor_percent": 20.0,
       "solar_calibration_days": 0,
       "solar_calibration_factor": 1.0,
@@ -886,7 +1017,7 @@
       "generated_at": "<variable>",
       "mode": "PASS_2_EVENING",
       "observed_soc_1530": 46.0,
-      "operating_day": "<variable>",
+      "operating_day": "2026-11-17",
       "safety_floor_percent": 20.0,
       "solar_calibration_days": 0,
       "solar_calibration_factor": 1.0,

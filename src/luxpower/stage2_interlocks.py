@@ -133,9 +133,7 @@ def _parse_iso_timestamp(raw: Any) -> datetime.datetime | None:
 
 def _operating_day_for(now_london: datetime.datetime) -> str:
     """Return the 02:00-02:00 Europe/London operating day ISO date string."""
-    if now_london.hour >= lpc.DAY_START_HOUR:
-        return now_london.date().isoformat()
-    return (now_london - datetime.timedelta(days=1)).date().isoformat()
+    return lpc.operating_day_for(now_london).isoformat()
 
 
 def _is_truthy(value: Any) -> bool:

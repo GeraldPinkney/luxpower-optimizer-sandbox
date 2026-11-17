@@ -28,7 +28,6 @@ import os
 import sqlite3
 import sys
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 HERE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SCHEMA_PATH = os.path.join(HERE, "docs", "db", "schema_v2.sql")
@@ -37,8 +36,6 @@ SCHEMA_V4_PATH = os.path.join(HERE, "docs", "db", "schema_v4.sql")
 SCHEMA_VERSION = 4
 MIN_SCHEMA_VERSION = 2
 DEFAULT_DB = os.path.join(HERE, "logs", "luxpower.db")
-TZ = ZoneInfo("Europe/London")
-DAY_START_HOUR = 2
 DAY_GLOB = "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]"
 
 _warned: set[str] = set()
@@ -135,6 +132,8 @@ def ensure_schema(con: sqlite3.Connection) -> None:
 def parse_ts(raw):
     if raw is None:
         return None
+    if isinstance(raw, dt.datetime):
+        return raw if raw.tzinfo is not None else raw.replace(tzinfo=dt.timezone.utc)
     text = str(raw).strip()
     if not text:
         return None
@@ -150,9 +149,10 @@ def operating_day(raw) -> str | None:
     stamp = parse_ts(raw)
     if stamp is None:
         return None
-    local = stamp.astimezone(TZ)
-    day = local.date() if local.hour >= DAY_START_HOUR else (local - dt.timedelta(days=1)).date()
-    return day.isoformat()
+    # Late import: common.py imports luxpower.db at its top, so a module-level
+    # import back would cycle.
+    from luxpower import common as _lpc
+    return _lpc.operating_day_for(stamp).isoformat()
 
 
 def coerce_float(value):

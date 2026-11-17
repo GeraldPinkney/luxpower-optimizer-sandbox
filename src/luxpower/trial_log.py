@@ -87,25 +87,83 @@ def _history_rows():
     return lpc.db_history_rows()
 
 
+SCHEDULED_PASS_TARGETS = {
+    "PASS_1_MORNING": datetime.time(DAY_START_HOUR, 0),
+    "PASS_2_EVENING": datetime.time(15, 30),
+}
+SCHEDULED_TOLERANCE_S = 3 * 3600
+
+
+def _parse_row_timestamp_utc(row):
+    """Parse an optimizer_history row timestamp into a UTC-aware datetime, or None."""
+    try:
+        raw = row["timestamp"]
+        ts = datetime.datetime.fromisoformat(str(raw).strip().replace("Z", "+00:00"))
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return None
+    if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=datetime.timezone.utc)
+    return ts.astimezone(datetime.timezone.utc)
+
+
+def _select_pass_row(candidates, day, pass_name):
+    """Pick the scheduled run nearest the pass target (±3h, earliest tie-break).
+
+    Falls back to the nearest replay only when no scheduled candidate exists,
+    and warns on stderr so replay grading is never silent.
+    """
+    if not candidates:
+        return None
+    target_time = SCHEDULED_PASS_TARGETS[pass_name]
+    target_utc = datetime.datetime.combine(
+        day, target_time, tzinfo=lpc.LONDON_TZ
+    ).astimezone(datetime.timezone.utc)
+
+    scored = [
+        (abs((ts_utc - target_utc).total_seconds()), ts_utc, idx, row)
+        for idx, (ts_utc, row) in enumerate(candidates)
+    ]
+    scheduled = [item for item in scored if item[0] <= SCHEDULED_TOLERANCE_S]
+    if scheduled:
+        _, _, _, chosen = min(scheduled, key=lambda item: (item[0], item[1], item[2]))
+        return chosen
+
+    _, chosen_ts_utc, _, chosen = min(scored, key=lambda item: (item[0], item[1], item[2]))
+    chosen_local = chosen_ts_utc.astimezone(lpc.LONDON_TZ)
+    print(
+        f"WARNING: {pass_name} for {day.isoformat()} has no scheduled run within "
+        f"+/-3h of {target_time:%H:%M} London; falling back to replay at "
+        f"{chosen_local.isoformat()}",
+        file=sys.stderr,
+    )
+    lpc.log_event(
+        "WARNING",
+        "trial_expectation_replay_fallback",
+        operating_day=day.isoformat(),
+        execution_pass=pass_name,
+        target=target_time.strftime("%H:%M"),
+        chosen_timestamp=chosen.get("timestamp"),
+    )
+    return chosen
+
+
 def read_expectations(day):
-    """Latest optimizer rows for the day: (pass1_row, pass2_row)."""
+    """Optimizer expectation rows for operating day `day`: (pass1_row, pass2_row)."""
     rows = _history_rows()
     if rows is None:
         return None, None
-    p1 = p2 = None
-    if True:
-        for row in rows:
-            try:
-                ts = datetime.datetime.fromisoformat(row["timestamp"])
-            except (ValueError, TypeError, KeyError):
-                continue
-            if ts.astimezone(datetime.timezone.utc).astimezone().date() != day:
-                continue
-            if row.get("execution_pass") == "PASS_1_MORNING":
-                p1 = row
-            elif row.get("execution_pass") == "PASS_2_EVENING":
-                p2 = row
-    return p1, p2
+    by_pass = {"PASS_1_MORNING": [], "PASS_2_EVENING": []}
+    for row in rows:
+        ts_utc = _parse_row_timestamp_utc(row)
+        if ts_utc is None or lpc.operating_day_for(ts_utc) != day:
+            continue
+        execution_pass = row.get("execution_pass")
+        if execution_pass in by_pass:
+            by_pass[execution_pass].append((ts_utc, row))
+    return (
+        _select_pass_row(by_pass["PASS_1_MORNING"], day, "PASS_1_MORNING"),
+        _select_pass_row(by_pass["PASS_2_EVENING"], day, "PASS_2_EVENING"),
+    )
 
 
 def stage1_gate(rows=None, days=GATE_DAYS, max_err=GATE_MAX_SOC_ERR_PTS):

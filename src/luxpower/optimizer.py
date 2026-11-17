@@ -652,8 +652,9 @@ def _build_plan_artifact(ctx, *, anchor_soc, target_cutoff_soc, charge_window,
                          expected_soc_1530, exportable_surplus_kwh, export_window,
                          feasible, status, extra=None):
     """Construct the machine-readable plan artifact shared across Pass 1 and Pass 2."""
+    op_day = ctx["operating_day"]
     plan = {
-        "operating_day": datetime.datetime.now().astimezone().date().isoformat(),
+        "operating_day": op_day.isoformat() if isinstance(op_day, datetime.date) else str(op_day),
         "generated_at": ctx["timestamp"],
         "mode": ctx["mode"],
         "dry_run": ctx["dry_run"],
@@ -722,12 +723,12 @@ def _run_pass1(ctx):
     virtual_soc_1530 = _simulate_morning_to_1530(
         target_cutoff_soc, solar_forecast, load_profile, solar_factor, min_buffer_kwh)
 
-    save_virtual_state({
+    next_virtual_state = {
         "last_update": timestamp,
         "pass": mode,
         "target_cutoff_soc": target_cutoff_soc,
         "virtual_soc_1530": virtual_soc_1530,
-    })
+    }
 
     est_savings = round(
         (required_grid_charge * (ctx["export_peak_p"] - ctx["import_offpeak_p"])) / 100.0, 2)
@@ -760,7 +761,7 @@ def _run_pass1(ctx):
         status=pass_status,
         extra={"previous_virtual_end_of_day": ctx["previous_virtual_end_of_day"]},
     )
-    return plan, record
+    return plan, record, next_virtual_state
 
 
 def _run_pass2(ctx):
@@ -804,13 +805,13 @@ def _run_pass2(ctx):
 
     remaining_kwh = max(min_buffer_kwh, virtual_bat_kwh - exportable_kwh
                         - (net_demand_16_to_02 / ETA_DISCHARGE))
-    save_virtual_state({
+    next_virtual_state = {
         "last_update": timestamp,
         "pass": mode,
         "virtual_soc_end_of_day": round((remaining_kwh / BATTERY_CAPACITY_KWH) * 100.0, 1),
         "last_calibration_drift_percent": drift_percent,
         "last_calibration_event": calibration_event,
-    })
+    }
 
     status = ("CALIBRATED_DRY_RUN_SUCCESS" if (dry_run and calibration_event)
               else ("DRY_RUN_SUCCESS" if dry_run else "EXECUTED_SUCCESS"))
@@ -846,13 +847,17 @@ def _run_pass2(ctx):
         status=record["status"],
         extra={"observed_soc_1530": physical_soc},
     )
-    return plan, record
+    return plan, record, next_virtual_state
 
 
-def _persist_and_publish(ha_env, mode, dry_run, plan, record):
+def _persist_and_publish(ha_env, mode, dry_run, plan, record, virtual_state=None):
     """Write the plan artifact, store the execution row, and publish HA sensors."""
     write_plan_artifact(plan)
     log_execution_csv(record)
+    # Mirror virtual state after the history row lands so db.upsert_virtual_state
+    # resolves virtual_battery_state.run_id against the committed run.
+    if virtual_state is not None:
+        save_virtual_state(virtual_state)
     update_ha_sensor(ha_env, "sensor.luxpower_optimizer_target_soc", record["target_cutoff_soc"], {
         "friendly_name": "LuxPower Optimizer Target Cutoff SoC",
         "unit_of_measurement": "%",
@@ -875,7 +880,22 @@ def _persist_and_publish(ha_env, mode, dry_run, plan, record):
     })
 
 
-def run_optimization(mode="PASS_1_MORNING", dry_run=True):
+def _resolve_run_now(now):
+    """Normalise an injected or default clock reading into a UTC-aware datetime."""
+    if now is None:
+        return datetime.datetime.now(datetime.timezone.utc)
+    if isinstance(now, str):
+        parsed = datetime.datetime.fromisoformat(now.strip().replace("Z", "+00:00"))
+    elif isinstance(now, datetime.datetime):
+        parsed = now
+    else:
+        raise TypeError(f"now must be datetime, ISO str, or None, got {type(now).__name__}")
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        parsed = parsed.replace(tzinfo=lpc.LONDON_TZ)
+    return parsed.astimezone(datetime.timezone.utc)
+
+
+def run_optimization(mode="PASS_1_MORNING", dry_run=True, now=None):
     """Plan one pass and record what it decided.
 
     PASS_1_MORNING works out the smallest off-peak grid charge that carries the battery
@@ -890,7 +910,8 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True):
     """
     create_timestamped_backup()
     ha_env = load_ha_env()
-    timestamp = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    now = _resolve_run_now(now)
+    timestamp = now.isoformat()
     virtual_state = load_virtual_state()
 
     try:
@@ -907,6 +928,8 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True):
     ctx = {
         "mode": mode,
         "dry_run": dry_run,
+        "now": now,
+        "operating_day": lpc.operating_day_for(now),
         "timestamp": timestamp,
         "code_version": lpc.code_version(),
         "physical_soc": physical_soc,
@@ -930,7 +953,9 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True):
             load_profile, solar_forecast, solar_factor),
     }
 
-    plan, record = _run_pass1(ctx) if mode == "PASS_1_MORNING" else _run_pass2(ctx)
-    _persist_and_publish(ha_env, mode, dry_run, plan, record)
+    plan, record, next_virtual_state = (
+        _run_pass1(ctx) if mode == "PASS_1_MORNING" else _run_pass2(ctx)
+    )
+    _persist_and_publish(ha_env, mode, dry_run, plan, record, virtual_state=next_virtual_state)
     return record
 
