@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""The kitchen-display solar page: a fixed 1280x800 kiosk view + atomic publish.
+"""The kitchen-display solar page: a fluid kiosk view + atomic publish.
 
 The page is served by the Pi's own static server on :8788 (see the kitchen-display
 repo, `kiosk/kitchen-display-http.service`), which serves
 `~/.local/share/kitchen-display/solar.html`. That splits the job in two seams, and
 both are tested here without a network:
 
-  * render -> one self-contained HTML document, sized for the 10.1" panel at
-    scale 1.5 (1280x800 logical), static: no JavaScript to block on and a meta
+  * render -> one self-contained HTML document that fills the 10.1" panel at
+    scale 1.5 (1280x800 logical) and also fits the smaller HA dashboard iframe,
+    static: no JavaScript to block on and a meta
     refresh so a page left on the wall picks up the next publish;
   * publish -> exactly one ssh command that writes a temp file and renames it,
     so the panel never renders a half-written page.
@@ -70,15 +71,43 @@ def _render(tmp_path, monkeypatch, **kwargs):
     return html, out
 
 
-# --- the viewport (the panel is 1280x800 logical, nothing may scroll) --------
+# --- the viewport (fills the panel, and any smaller HA iframe card) ----------
 
-def test_the_page_is_a_fixed_1280x800_viewport(tmp_path, monkeypatch):
+def test_the_page_fills_the_frame_it_is_given(tmp_path, monkeypatch):
+    """One document must serve the 1280x800 panel and a smaller HA iframe card."""
     html, out = _render(tmp_path, monkeypatch, data=_data(), live=_live())
 
-    assert re.search(r"width:\s*1280px", html), "the page is sized for the panel, not the window"
-    assert re.search(r"height:\s*800px", html)
+    assert re.search(r"width:\s*100%", html), "the page follows its frame, not a fixed canvas"
+    assert re.search(r"height:\s*100dvh", html), "full viewport height, ignoring mobile chrome"
+    assert not re.search(r"width:\s*1280px", html), "a fixed width crops the dashboard iframe"
+    assert not re.search(r"height:\s*800px", html, re.I), "a fixed height crops the chart"
     assert re.search(r"overflow:\s*hidden", html), "nothing may scroll on a wall display"
     assert out.read_text(encoding="utf-8") == html, "render writes the file it returns"
+
+
+def test_narrow_and_short_frames_reflow_instead_of_cropping(tmp_path, monkeypatch):
+    html, _ = _render(tmp_path, monkeypatch, data=_data(), live=_live())
+
+    assert re.search(r"@media \(max-width: 900px\)", html), "hero tiles go 2-up in a narrow card"
+    assert re.search(r"@media \(max-width: 520px\)", html), "and 1-up when very narrow"
+    assert re.search(r"@media \(max-height: 560px\)", html), "a short card scrolls its body"
+    assert re.search(r"grid-template-columns:\s*repeat\(4, minmax\(0, 1fr\)\)", html)
+
+
+def test_scaled_sizes_are_capped_at_the_panel_design(tmp_path, monkeypatch):
+    """At 1280 wide every clamp() tops out at the px size the panel was designed with."""
+    html, _ = _render(tmp_path, monkeypatch, data=_data(), live=_live())
+
+    assert re.search(r"\.tile-value \{[^}]*clamp\([^)]*,\s*56px\)", html, re.S)
+    assert re.search(r"\.tile-secondary \.tile-value \{[^}]*clamp\([^)]*,\s*36px\)", html, re.S)
+    assert re.search(r"\.tile-label \{[^}]*clamp\([^)]*,\s*15px\)", html, re.S)
+
+
+def test_the_chart_svg_carries_a_viewbox_so_it_scales(tmp_path, monkeypatch):
+    html, _ = _render(tmp_path, monkeypatch, data=_data(), live=_live())
+
+    assert re.search(r'<svg[^>]*viewBox="0 0 1160 320"', html), "without a viewBox the chart cannot scale"
+    assert re.search(r"svg \{[^}]*width:\s*100%", html, re.S)
 
 
 def test_the_page_is_static_and_refreshes_itself(tmp_path, monkeypatch):
@@ -112,8 +141,8 @@ def test_a_zero_forecast_does_not_produce_a_percentage(tmp_path, monkeypatch):
 
     assert "inf" not in html.lower()
     assert "nan" not in html.lower()
-    assert "100%" not in html, "6 kWh against a 0 kWh forecast is not 100% of it"
-    assert "—" in html, "no forecast to measure against is a dash, not 100%"
+    assert "100% of forecast" not in html, "6 kWh against a 0 kWh forecast is not 100% of it"
+    assert "— of forecast" in html, "no forecast to measure against is a dash, not 100%"
 
 
 def test_now_tiles_come_from_the_live_states(tmp_path, monkeypatch):

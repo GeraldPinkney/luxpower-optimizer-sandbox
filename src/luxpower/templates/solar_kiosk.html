@@ -8,9 +8,12 @@
         * {
             box-sizing: border-box;
         }
+        /* Fluid canvas: fills the 1280x800 panel exactly as before, and shrinks to fit an
+           HA iframe card instead of cropping when the frame is smaller. */
         html, body {
-            width: 1280px;
-            height: 800px;
+            width: 100%;
+            height: 100%;
+            height: 100dvh;
             overflow: hidden;
             margin: 0;
             padding: 0;
@@ -19,10 +22,17 @@
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
         }
         body {
-            padding: 24px 32px;
+            padding: clamp(14px, 1.9vw, 24px) clamp(18px, 2.5vw, 32px);
             display: flex;
             flex-direction: column;
-            gap: 18px;
+            gap: clamp(10px, 1.5vh, 18px);
+        }
+        /* A very short frame (small masonry card) keeps the tiles legible and scrolls the
+           body rather than squeezing the chart out of existence. */
+        @media (max-height: 560px) {
+            body {
+                overflow-y: auto;
+            }
         }
         .header {
             display: flex;
@@ -32,61 +42,77 @@
             padding-bottom: 10px;
         }
         .header-title {
-            font-size: 22px;
+            font-size: clamp(15px, 1.72vw, 22px);
             font-weight: 700;
             letter-spacing: 0.02em;
             color: #e2e8f0;
         }
         .header-stamp {
-            font-size: 16px;
+            font-size: clamp(11px, 1.25vw, 16px);
             color: #94a3b8;
             font-variant-numeric: tabular-nums;
         }
         .hero-grid {
             display: grid;
-            grid-template-columns: repeat(4, 1fr);
-            gap: 18px;
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            gap: clamp(10px, 1.4vw, 18px);
         }
         .secondary-grid {
             display: grid;
-            grid-template-columns: repeat(2, 1fr);
-            gap: 18px;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: clamp(10px, 1.4vw, 18px);
+        }
+        /* Narrow embeds (masonry card, phone) reflow instead of cropping. */
+        @media (max-width: 900px) {
+            .hero-grid {
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+            }
+        }
+        @media (max-width: 520px) {
+            .hero-grid,
+            .secondary-grid {
+                grid-template-columns: minmax(0, 1fr);
+            }
+            .tile-secondary {
+                flex-direction: column;
+                align-items: flex-start;
+            }
         }
         .tile {
             background-color: #1e293b;
             border: 1px solid #334155;
             border-radius: 14px;
-            padding: 18px 22px;
+            padding: clamp(10px, 1.4vw, 18px) clamp(12px, 1.7vw, 22px);
             display: flex;
             flex-direction: column;
             justify-content: space-between;
         }
         .tile-secondary {
-            padding: 14px 22px;
+            padding: clamp(9px, 1.1vw, 14px) clamp(12px, 1.7vw, 22px);
             flex-direction: row;
             align-items: baseline;
             justify-content: space-between;
         }
         .tile-label {
-            font-size: 15px;
+            font-size: clamp(10px, 1.17vw, 15px);
             font-weight: 600;
             text-transform: uppercase;
             letter-spacing: 0.08em;
             color: #94a3b8;
         }
         .tile-value {
-            font-size: 56px;
+            font-size: clamp(26px, 4.4vw, 56px);
             font-weight: 800;
             line-height: 1.08;
             margin-top: 10px;
             font-variant-numeric: tabular-nums;
         }
         .tile-secondary .tile-value {
-            font-size: 36px;
+            font-size: clamp(18px, 2.8vw, 36px);
             margin-top: 0;
         }
         .tile-sub {
-            font-size: 17px;
+            font-size: clamp(11px, 1.33vw, 17px);
             font-weight: 600;
             color: #94a3b8;
             margin-top: 8px;
@@ -104,10 +130,16 @@
             background-color: #1e293b;
             border: 1px solid #334155;
             border-radius: 14px;
-            padding: 16px 22px 12px 22px;
+            padding: clamp(12px, 1.2vw, 16px) clamp(12px, 1.7vw, 22px) clamp(8px, 0.9vw, 12px) clamp(12px, 1.7vw, 22px);
             display: flex;
             flex-direction: column;
             gap: 8px;
+            min-height: clamp(110px, 26vh, 300px);
+        }
+        @media (max-width: 520px) {
+            .chart-card {
+                min-height: 220px;
+            }
         }
         .chart-header {
             display: flex;
@@ -115,15 +147,16 @@
             justify-content: space-between;
         }
         .chart-title {
-            font-size: 18px;
+            font-size: clamp(12px, 1.4vw, 18px);
             font-weight: 600;
             color: #e2e8f0;
         }
         .legend {
             display: flex;
             align-items: center;
-            gap: 22px;
-            font-size: 15px;
+            flex-wrap: wrap;
+            gap: clamp(10px, 1.7vw, 22px);
+            font-size: clamp(10px, 1.17vw, 15px);
             color: #cbd5e1;
         }
         .legend-item {
@@ -144,6 +177,7 @@
         }
         svg {
             align-self: stretch;
+            width: 100%;
             flex: 1;
             min-height: 0;
         }
