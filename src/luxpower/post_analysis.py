@@ -383,7 +383,8 @@ def compute_rolling_24h_usage(ha_env, load_profile=None, now=None, tz=None) -> l
         w_start = start_dt + datetime.timedelta(hours=i)
         w_end = w_start + datetime.timedelta(hours=1)
         hour_int = w_start.astimezone(local_tz).hour
-        actual_kwh, _ = lpc.integrate_kwh(samples, w_start, w_end)
+        in_window = [(t, v) for t, v in samples if w_start <= t <= w_end]
+        actual_kwh, _ = lpc.integrate_kwh(in_window, w_start, w_end)
         expected_kwh = round(float(profile.get(hour_int, 0.0) or 0.0), 3)
         buckets.append(
             {
