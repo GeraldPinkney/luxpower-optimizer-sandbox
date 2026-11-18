@@ -878,6 +878,16 @@ def _persist_and_publish(ha_env, mode, dry_run, plan, record, virtual_state=None
     })
 
 
+def _run_post_pass_charts_hook():
+    """Refresh the solar charts dashboard after a pass; non-fatal on failure."""
+    try:
+        from luxpower import charts
+        charts.main()
+    except Exception as exc:
+        print(f"Warning: post-pass charts hook failed ({exc})", file=sys.stderr)
+        lpc.log_event("WARNING", "post_pass_charts_hook_failed", error=str(exc))
+
+
 def _resolve_run_now(now):
     """Normalise an injected or default clock reading into a UTC-aware datetime."""
     if now is None:
