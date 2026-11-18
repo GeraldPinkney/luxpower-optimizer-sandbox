@@ -614,10 +614,35 @@ def render_performance_page(rows, rolling_24h=None, now=None) -> str:
             gap: 8px;
             min-height: 0;
         }}
+        .chart-header {{
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+        }}
         .chart-title {{
             font-size: 16px;
             font-weight: 600;
             color: #e2e8f0;
+        }}
+        .chart-legend {{
+            display: flex;
+            gap: 10px;
+            align-items: center;
+            font-size: 12px;
+            color: #cbd5e1;
+        }}
+        .legend-item {{
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+        }}
+        .legend-swatch {{
+            width: 10px;
+            height: 10px;
+            border-radius: 2px;
+            display: inline-block;
         }}
         svg {{
             width: 100%;
@@ -673,15 +698,35 @@ def render_performance_page(rows, rolling_24h=None, now=None) -> str:
     </div>
     <div class="charts-grid">
         <div class="chart-card">
-            <div class="chart-title">Expected vs Realized GBP &amp; Realization Ratio</div>
+            <div class="chart-header">
+                <div class="chart-title">Expected vs Realized GBP &amp; Realization Ratio</div>
+                <div class="chart-legend">
+                    <span class="legend-item"><span class="legend-swatch" style="background:#f59e0b;"></span>Expected £</span>
+                    <span class="legend-item"><span class="legend-swatch" style="background:#10b981;"></span>Realized £</span>
+                    <span class="legend-item"><span class="legend-swatch" style="background:#ef4444;"></span>Loss</span>
+                    <span class="legend-item"><span class="legend-swatch" style="background:#64748b;"></span>Faulted</span>
+                </div>
+            </div>
             {gbp_svg}
         </div>
         <div class="chart-card">
-            <div class="chart-title">Solar vs Load Delta (kWh, actual - expected)</div>
+            <div class="chart-header">
+                <div class="chart-title">Solar vs Load Delta (kWh, actual - expected)</div>
+                <div class="chart-legend">
+                    <span class="legend-item"><span class="legend-swatch" style="background:#fbbf24;"></span>Solar Δ</span>
+                    <span class="legend-item"><span class="legend-swatch" style="background:#38bdf8;"></span>Load Δ</span>
+                </div>
+            </div>
             {delta_svg}
         </div>
         <div class="chart-card">
-            <div class="chart-title">Rolling 24h Usage (Expected vs Actual kWh/h)</div>
+            <div class="chart-header">
+                <div class="chart-title">Rolling 24h Usage (Expected vs Actual kWh/h)</div>
+                <div class="chart-legend">
+                    <span class="legend-item"><span class="legend-swatch" style="background:#94a3b8;"></span>Expected kWh/h</span>
+                    <span class="legend-item"><span class="legend-swatch" style="background:#38bdf8;"></span>Actual kWh/h</span>
+                </div>
+            </div>
             {rolling_svg}
         </div>
     </div>
