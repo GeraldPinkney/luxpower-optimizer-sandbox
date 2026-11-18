@@ -40,3 +40,22 @@ SELECT
     expected_soc_1530
 FROM optimizer_history
 ORDER BY timestamp;
+
+CREATE TABLE IF NOT EXISTS post_analysis (
+    day                TEXT PRIMARY KEY,
+    expected_solar_kwh REAL,
+    actual_solar_kwh   REAL,
+    delta_solar_kwh    REAL,
+    expected_load_kwh  REAL,
+    actual_load_kwh    REAL,
+    delta_load_kwh     REAL,
+    expected_soc_pct   REAL,
+    actual_soc_pct     REAL,
+    delta_soc_pct      REAL,
+    expected_gbp       REAL,
+    realized_gbp       REAL,
+    realization_ratio  REAL,
+    data_quality       TEXT,
+    updated_at         TEXT
+);
+

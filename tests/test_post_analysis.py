@@ -1,7 +1,3 @@
-import csv
-import datetime
-from pathlib import Path
-
 import pytest
 
 
@@ -36,23 +32,110 @@ def test_compute_metrics_normal_and_zero_expected():
     assert m_zero["realization_ratio"] is None
 
 
-def test_append_post_analysis_csv_writes_header_and_row(tmp_path):
+def test_no_csv_left_in_post_analysis():
     from luxpower import post_analysis as pa
 
-    csv_path = tmp_path / "luxpower_post_analysis.csv"
-    row = {
-        "day": "2026-11-18",
-        "delta_solar_kwh": -1.5,
-        "delta_load_kwh": 1.0,
-        "delta_soc_pct": -5.0,
-        "realization_ratio": 0.75,
-    }
-    pa.append_csv_row(row, csv_path=str(csv_path))
-    with open(csv_path, newline="", encoding="utf-8") as f:
-        rows = list(csv.DictReader(f))
+    assert not hasattr(pa, "append_csv_row")
+    assert not hasattr(pa, "DEFAULT_CSV_PATH")
+
+
+def test_db_upsert_is_idempotent_and_withholds_faulted_ratio(tmp_path):
+    from luxpower import db as ldb
+    from luxpower import post_analysis as pa
+
+    db_file = str(tmp_path / "test.db")
+    con = ldb.connect(db_file)
+    ldb.ensure_schema(con)
+    con.close()
+
+    pa.upsert_row(
+        {
+            "day": "2026-11-17",
+            "expected_solar_kwh": 3.36,
+            "actual_solar_kwh": 4.174,
+            "delta_solar_kwh": 0.814,
+            "expected_load_kwh": 6.602,
+            "actual_load_kwh": 10.615,
+            "delta_load_kwh": 4.013,
+            "expected_soc_pct": 45.0,
+            "actual_soc_pct": 21.0,
+            "delta_soc_pct": -24.0,
+            "expected_gbp": 0.41,
+            "realized_gbp": -0.28,
+            "realization_ratio": -0.6829,
+            "data_quality": "FAULTED",
+        },
+        db_path=db_file,
+    )
+    # Second run for the same day must upsert (no duplicate) and withhold FAULTED ratio
+    pa.upsert_row(
+        {
+            "day": "2026-11-17",
+            "expected_solar_kwh": 3.36,
+            "actual_solar_kwh": 4.174,
+            "delta_solar_kwh": 0.814,
+            "expected_load_kwh": 6.602,
+            "actual_load_kwh": 10.615,
+            "delta_load_kwh": 4.013,
+            "expected_soc_pct": 45.0,
+            "actual_soc_pct": 21.0,
+            "delta_soc_pct": -24.0,
+            "expected_gbp": 0.41,
+            "realized_gbp": -0.28,
+            "realization_ratio": None,
+            "data_quality": "FAULTED",
+        },
+        db_path=db_file,
+    )
+    rows = ldb.post_analysis_rows(db_file)
     assert len(rows) == 1
-    assert rows[0]["day"] == "2026-11-18"
-    assert float(rows[0]["realization_ratio"]) == pytest.approx(0.75)
+    assert rows[0]["day"] == "2026-11-17"
+    assert rows[0]["data_quality"] == "FAULTED"
+    assert rows[0]["realization_ratio"] is None
+
+
+def test_render_performance_page_includes_scorecard_and_svg():
+    from luxpower import post_analysis as pa
+
+    rows = [
+        {
+            "day": "2026-11-16",
+            "expected_solar_kwh": 4.0,
+            "actual_solar_kwh": 4.2,
+            "delta_solar_kwh": 0.2,
+            "expected_load_kwh": 8.0,
+            "actual_load_kwh": 7.5,
+            "delta_load_kwh": -0.5,
+            "expected_soc_pct": 55.0,
+            "actual_soc_pct": 56.0,
+            "delta_soc_pct": 1.0,
+            "expected_gbp": 1.20,
+            "realized_gbp": 1.08,
+            "realization_ratio": 0.90,
+            "data_quality": "MEASURED",
+        },
+        {
+            "day": "2026-11-17",
+            "expected_solar_kwh": 3.36,
+            "actual_solar_kwh": 4.174,
+            "delta_solar_kwh": 0.814,
+            "expected_load_kwh": 6.602,
+            "actual_load_kwh": 10.615,
+            "delta_load_kwh": 4.013,
+            "expected_soc_pct": 45.0,
+            "actual_soc_pct": 21.0,
+            "delta_soc_pct": -24.0,
+            "expected_gbp": 0.41,
+            "realized_gbp": -0.28,
+            "realization_ratio": None,
+            "data_quality": "FAULTED",
+        },
+    ]
+    html = pa.render_performance_page(rows)
+    assert "Optimizer Performance" in html
+    assert "<svg" in html
+    assert "90%" in html or "0.90" in html
+    assert "FAULTED" in html
 
 
 def test_publish_performance_sensor_posts_expected_payload(monkeypatch):
@@ -66,7 +149,7 @@ def test_publish_performance_sensor_posts_expected_payload(monkeypatch):
     )
     ok = pa.publish_performance_sensor(
         {"HA_URL": "http://ha.test", "HA_TOKEN": "tok"},
-        {"day": "2026-11-18", "realization_ratio": 0.75, "delta_solar_kwh": -1.5},
+        {"day": "2026-11-18", "realization_ratio": 0.75, "delta_solar_kwh": -1.5, "data_quality": "MEASURED"},
     )
     assert ok is True
     assert len(posted) == 1
@@ -80,7 +163,7 @@ def test_main_missing_ha_env_exits_1_and_prints_one_line(tmp_path, capsys):
 
     rc = pa.main(
         ha_env_file=str(tmp_path / "missing.env"),
-        csv_path=str(tmp_path / "out.csv"),
+        db_path=str(tmp_path / "test.db"),
     )
     out = capsys.readouterr().out.strip().splitlines()
     assert rc == 1

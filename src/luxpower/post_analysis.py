@@ -2,24 +2,29 @@
 """Post-pass analysis and performance reporting (TASK-5).
 
 Computes expected vs. actual deltas and realization ratio for an operating day,
-appends a row to the post-analysis CSV, and publishes
-sensor.luxpower_optimizer_performance to Home Assistant.
+stores the result in the SQLite `post_analysis` table, publishes
+sensor.luxpower_optimizer_performance to Home Assistant, and renders/publishes
+the kitchen-display performance page.
 
 Silent on success (exit 0); prints one diagnostic line and exits 1 on failure.
 """
 
-import csv
 import datetime
+import html as _html
 import os
+import posixpath
+import shlex
+import subprocess
 import sys
 
 from luxpower import common as lpc
 from luxpower import db as ldb
 from luxpower import optimizer as opt
+from luxpower import solar_page as sp
 from luxpower import trial_log as tl
 
-DEFAULT_CSV_PATH = os.path.join(lpc.data_dir(), "luxpower_post_analysis.csv")
 PERFORMANCE_ENTITY_ID = "sensor.luxpower_optimizer_performance"
+DEFAULT_KIOSK_PERF_REMOTE_PATH = ".local/share/kitchen-display/performance.html"
 
 DEFAULT_FIELDS = (
     "day",
@@ -35,6 +40,7 @@ DEFAULT_FIELDS = (
     "expected_gbp",
     "realized_gbp",
     "realization_ratio",
+    "data_quality",
 )
 
 
@@ -95,25 +101,15 @@ def compute_metrics(
     }
 
 
-def append_csv_row(row, csv_path=None):
-    """Append `row` to `csv_path`, writing the header first if the file does not exist."""
-    target = csv_path or os.path.join(lpc.data_dir(), "luxpower_post_analysis.csv")
-    directory = os.path.dirname(os.path.abspath(target))
-    if directory:
-        os.makedirs(directory, exist_ok=True)
-    need_header = not os.path.exists(target) or os.path.getsize(target) == 0
-    if not need_header:
-        with open(target, newline="", encoding="utf-8") as fh:
-            reader = csv.reader(fh)
-            fieldnames = next(reader, None) or list(row.keys())
-    else:
-        fieldnames = list(row.keys()) or list(DEFAULT_FIELDS)
-    with open(target, "a", newline="", encoding="utf-8") as fh:
-        writer = csv.DictWriter(fh, fieldnames=fieldnames, extrasaction="ignore")
-        if need_header:
-            writer.writeheader()
-        writer.writerow(row)
-    return target
+def upsert_row(row, db_path=None):
+    """Upsert `row` into SQLite `post_analysis`, withholding realization_ratio when FAULTED."""
+    payload = dict(row or {})
+    quality = (payload.get("data_quality") or "MEASURED").strip().upper()
+    payload["data_quality"] = quality
+    if quality == "FAULTED":
+        payload["realization_ratio"] = None
+    ldb.upsert_post_analysis(payload, db_path=db_path)
+    return payload
 
 
 def publish_performance_sensor(env, row):
@@ -186,6 +182,9 @@ def evaluate_day(env, day, db_path=None):
     actual_export, _ = lpc.integrate_kwh(exp_hist, peak_start, peak_end)
     offpeak_import, _ = lpc.integrate_kwh(imp_off_hist, offpeak_start, offpeak_end)
 
+    liveness_status, _ = tl.soc_liveness(soc_hist, solar_start, day_end)
+    data_quality = tl.data_quality_for(liveness_status)
+
     tariffs = lpc.tariff_for(day)
     realized_gbp = round(
         (actual_export * tariffs["export_peak_p"] - offpeak_import * tariffs["import_offpeak_p"]) / 100.0,
@@ -202,6 +201,7 @@ def evaluate_day(env, day, db_path=None):
         expected_gbp=expected_gbp,
         realized_gbp=realized_gbp,
     )
+    realization_ratio = None if data_quality == "FAULTED" else metrics["realization_ratio"]
     return {
         "day": day.isoformat(),
         "expected_solar_kwh": expected_solar,
@@ -215,11 +215,463 @@ def evaluate_day(env, day, db_path=None):
         "delta_soc_pct": metrics["delta_soc_pct"],
         "expected_gbp": expected_gbp,
         "realized_gbp": realized_gbp,
-        "realization_ratio": metrics["realization_ratio"],
+        "realization_ratio": realization_ratio,
+        "data_quality": data_quality,
     }
 
 
-def main(day=None, ha_env_file=None, csv_path=None, db_path=None):
+def _fmt_pct(ratio):
+    if ratio is None:
+        return "\u2014"
+    return f"{float(ratio) * 100.0:.0f}%"
+
+
+def _fmt_gbp(val):
+    if val is None:
+        return "\u2014"
+    v = float(val)
+    sign = "-" if v < 0 else ""
+    return f"{sign}\u00a3{abs(v):.2f}"
+
+
+def _fmt_signed(val, dp=2, unit=""):
+    if val is None:
+        return "\u2014"
+    v = float(val)
+    sign = "+" if v > 0 else ""
+    return f"{sign}{v:.{dp}f}{unit}"
+
+
+def _render_gbp_svg(rows):
+    recent = list(rows or [])[-14:]
+    width, height = 560, 240
+    left, right, top, bottom = 48, 536, 20, 195
+    plot_w = right - left
+    plot_h = bottom - top
+    mid_y = top + plot_h * 0.65
+
+    vals = []
+    for r in recent:
+        for k in ("expected_gbp", "realized_gbp"):
+            v = _to_float(r.get(k))
+            if v is not None:
+                vals.append(abs(v))
+    max_val = max(vals + [1.0])
+    scale = (plot_h * 0.55) / max_val
+
+    parts = [
+        f'<svg viewBox="0 0 {width} {height}" preserveAspectRatio="xMidYMid meet">',
+        f'<line x1="{left}" y1="{mid_y:.1f}" x2="{right}" y2="{mid_y:.1f}" stroke="#475569" stroke-width="1" />',
+        f'<text x="{left - 6}" y="{top + 10}" text-anchor="end" class="axis-label">\u00a3{max_val:.1f}</text>',
+        f'<text x="{left - 6}" y="{mid_y + 4:.1f}" text-anchor="end" class="axis-label">\u00a30</text>',
+    ]
+    n = max(1, len(recent))
+    slot_w = plot_w / n
+    bar_w = max(6.0, min(18.0, slot_w * 0.32))
+
+    for i, r in enumerate(recent):
+        x0 = left + i * slot_w
+        cx = x0 + slot_w / 2.0
+        exp_v = _to_float(r.get("expected_gbp")) or 0.0
+        real_v = _to_float(r.get("realized_gbp")) or 0.0
+        quality = (r.get("data_quality") or "MEASURED").upper()
+        ratio = _to_float(r.get("realization_ratio")) if quality != "FAULTED" else None
+
+        eh = abs(exp_v) * scale
+        ey = mid_y - eh if exp_v >= 0 else mid_y
+        rh = abs(real_v) * scale
+        ry = mid_y - rh if real_v >= 0 else mid_y
+        real_fill = "#64748b" if quality == "FAULTED" else ("#10b981" if real_v >= 0 else "#ef4444")
+
+        parts.append(
+            f'<rect x="{cx - bar_w - 2:.1f}" y="{ey:.1f}" width="{bar_w:.1f}" height="{max(1.0, eh):.1f}" rx="2" fill="#f59e0b" opacity="0.7" />'
+        )
+        parts.append(
+            f'<rect x="{cx + 2:.1f}" y="{ry:.1f}" width="{bar_w:.1f}" height="{max(1.0, rh):.1f}" rx="2" fill="{real_fill}" />'
+        )
+        day_lbl = _html.escape(str(r.get("day") or "")[-5:])
+        parts.append(
+            f'<text x="{cx:.1f}" y="{bottom + 18}" text-anchor="middle" class="axis-label">{day_lbl}</text>'
+        )
+        if quality == "FAULTED":
+            parts.append(
+                f'<text x="{cx:.1f}" y="{bottom + 34}" text-anchor="middle" class="fault-tag">FAULTED</text>'
+            )
+        elif ratio is not None:
+            parts.append(
+                f'<text x="{cx:.1f}" y="{bottom + 34}" text-anchor="middle" class="ratio-tag">{ratio * 100.0:.0f}%</text>'
+            )
+
+    parts.append("</svg>")
+    return "\n".join(parts)
+
+
+def _render_delta_svg(rows):
+    recent = list(rows or [])[-14:]
+    width, height = 560, 240
+    left, right, top, bottom = 48, 536, 20, 195
+    plot_w = right - left
+    plot_h = bottom - top
+    mid_y = top + plot_h * 0.5
+
+    vals = []
+    for r in recent:
+        for k in ("delta_solar_kwh", "delta_load_kwh"):
+            v = _to_float(r.get(k))
+            if v is not None:
+                vals.append(abs(v))
+    max_val = max(vals + [1.0])
+    scale = (plot_h * 0.44) / max_val
+
+    parts = [
+        f'<svg viewBox="0 0 {width} {height}" preserveAspectRatio="xMidYMid meet">',
+        f'<line x1="{left}" y1="{mid_y:.1f}" x2="{right}" y2="{mid_y:.1f}" stroke="#475569" stroke-width="1" />',
+        f'<text x="{left - 6}" y="{top + 10}" text-anchor="end" class="axis-label">+{max_val:.1f}</text>',
+        f'<text x="{left - 6}" y="{mid_y + 4:.1f}" text-anchor="end" class="axis-label">0</text>',
+        f'<text x="{left - 6}" y="{bottom}" text-anchor="end" class="axis-label">-{max_val:.1f}</text>',
+    ]
+    n = max(1, len(recent))
+    slot_w = plot_w / n
+    bar_w = max(6.0, min(18.0, slot_w * 0.32))
+
+    for i, r in enumerate(recent):
+        x0 = left + i * slot_w
+        cx = x0 + slot_w / 2.0
+        ds = _to_float(r.get("delta_solar_kwh")) or 0.0
+        dl = _to_float(r.get("delta_load_kwh")) or 0.0
+
+        sh = abs(ds) * scale
+        sy = mid_y - sh if ds >= 0 else mid_y
+        lh = abs(dl) * scale
+        ly = mid_y - lh if dl >= 0 else mid_y
+
+        parts.append(
+            f'<rect x="{cx - bar_w - 2:.1f}" y="{sy:.1f}" width="{bar_w:.1f}" height="{max(1.0, sh):.1f}" rx="2" fill="#fbbf24" />'
+        )
+        parts.append(
+            f'<rect x="{cx + 2:.1f}" y="{ly:.1f}" width="{bar_w:.1f}" height="{max(1.0, lh):.1f}" rx="2" fill="#38bdf8" />'
+        )
+        day_lbl = _html.escape(str(r.get("day") or "")[-5:])
+        parts.append(
+            f'<text x="{cx:.1f}" y="{bottom + 18}" text-anchor="middle" class="axis-label">{day_lbl}</text>'
+        )
+
+    parts.append("</svg>")
+    return "\n".join(parts)
+
+
+def render_performance_page(rows, now=None) -> str:
+    """Render standalone dark-themed 1280x800 HTML page for Optimizer Performance."""
+    rows = sorted(list(rows or []), key=lambda r: str(r.get("day") or ""))
+    if now is None:
+        now_dt = datetime.datetime.now(lpc.LONDON_TZ)
+    elif isinstance(now, datetime.datetime):
+        now_dt = now if now.tzinfo else now.replace(tzinfo=lpc.LONDON_TZ)
+    else:
+        now_dt = datetime.datetime.now(lpc.LONDON_TZ)
+    stamp = now_dt.strftime("%d %b %Y %H:%M %Z")
+
+    latest = rows[-1] if rows else {}
+    latest_day = _html.escape(str(latest.get("day") or "\u2014"))
+    latest_quality = (latest.get("data_quality") or "MEASURED").upper() if latest else "MEASURED"
+    latest_ratio = None if latest_quality == "FAULTED" else _to_float(latest.get("realization_ratio"))
+
+    measured_recent = [
+        _to_float(r.get("realization_ratio"))
+        for r in rows[-7:]
+        if (r.get("data_quality") or "MEASURED").upper() == "MEASURED"
+        and _to_float(r.get("realization_ratio")) is not None
+    ]
+    avg_7d_ratio = (sum(measured_recent) / len(measured_recent)) if measured_recent else None
+
+    measured_rows = [
+        r for r in rows if (r.get("data_quality") or "MEASURED").upper() == "MEASURED"
+    ]
+    cum_expected_gbp = sum(_to_float(r.get("expected_gbp")) or 0.0 for r in measured_rows)
+    cum_realized_gbp = sum(_to_float(r.get("realized_gbp")) or 0.0 for r in measured_rows)
+    faulted_days = [
+        str(r.get("day") or "")
+        for r in rows
+        if (r.get("data_quality") or "MEASURED").upper() == "FAULTED"
+    ]
+
+    latest_solar_delta = _fmt_signed(_to_float(latest.get("delta_solar_kwh")), dp=2, unit=" kWh")
+    latest_load_delta = _fmt_signed(_to_float(latest.get("delta_load_kwh")), dp=2, unit=" kWh")
+    latest_soc_delta = _fmt_signed(_to_float(latest.get("delta_soc_pct")), dp=1, unit=" pts")
+
+    badge_html = (
+        f'<span class="badge badge-faulted">FAULTED ({len(faulted_days)}d quarantined)</span>'
+        if faulted_days
+        else '<span class="badge badge-measured">MEASURED</span>'
+    )
+
+    gbp_svg = _render_gbp_svg(rows)
+    delta_svg = _render_delta_svg(rows)
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta http-equiv="refresh" content="300">
+    <title>Optimizer Performance</title>
+    <style>
+        * {{ box-sizing: border-box; }}
+        html, body {{
+            width: 100%;
+            height: 100%;
+            height: 100dvh;
+            overflow: hidden;
+            margin: 0;
+            padding: 0;
+            background-color: #0f172a;
+            color: #f8fafc;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        }}
+        body {{
+            padding: 20px 28px;
+            display: flex;
+            flex-direction: column;
+            gap: 16px;
+        }}
+        .header {{
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            border-bottom: 1px solid #334155;
+            padding-bottom: 10px;
+        }}
+        .header-title {{
+            font-size: 22px;
+            font-weight: 700;
+            color: #e2e8f0;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }}
+        .header-stamp {{
+            font-size: 14px;
+            color: #94a3b8;
+            font-variant-numeric: tabular-nums;
+        }}
+        .badge {{
+            font-size: 12px;
+            font-weight: 700;
+            padding: 4px 10px;
+            border-radius: 999px;
+            letter-spacing: 0.06em;
+        }}
+        .badge-faulted {{
+            background-color: rgba(239, 68, 68, 0.2);
+            color: #fca5a5;
+            border: 1px solid #ef4444;
+        }}
+        .badge-measured {{
+            background-color: rgba(16, 185, 129, 0.2);
+            color: #6ee7b7;
+            border: 1px solid #10b981;
+        }}
+        .kpi-grid {{
+            display: grid;
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            gap: 16px;
+        }}
+        .tile {{
+            background-color: #1e293b;
+            border: 1px solid #334155;
+            border-radius: 14px;
+            padding: 16px 20px;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+        }}
+        .tile-label {{
+            font-size: 13px;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.08em;
+            color: #94a3b8;
+        }}
+        .tile-value {{
+            font-size: 40px;
+            font-weight: 800;
+            line-height: 1.1;
+            margin-top: 8px;
+            font-variant-numeric: tabular-nums;
+        }}
+        .tile-sub {{
+            font-size: 14px;
+            font-weight: 600;
+            color: #94a3b8;
+            margin-top: 8px;
+            font-variant-numeric: tabular-nums;
+        }}
+        .charts-grid {{
+            flex: 1;
+            min-height: 0;
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 16px;
+        }}
+        .chart-card {{
+            background-color: #1e293b;
+            border: 1px solid #334155;
+            border-radius: 14px;
+            padding: 14px 18px;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            min-height: 0;
+        }}
+        .chart-title {{
+            font-size: 16px;
+            font-weight: 600;
+            color: #e2e8f0;
+        }}
+        svg {{
+            width: 100%;
+            flex: 1;
+            min-height: 0;
+        }}
+        .axis-label {{
+            fill: #94a3b8;
+            font-size: 12px;
+            font-variant-numeric: tabular-nums;
+        }}
+        .ratio-tag {{
+            fill: #34d399;
+            font-size: 11px;
+            font-weight: 700;
+        }}
+        .fault-tag {{
+            fill: #f87171;
+            font-size: 10px;
+            font-weight: 700;
+        }}
+    </style>
+</head>
+<body>
+    <div class="header">
+        <div class="header-title">
+            <span>Optimizer Performance</span>
+            {badge_html}
+        </div>
+        <div class="header-stamp">Latest day {latest_day} \u00b7 Updated {stamp}</div>
+    </div>
+    <div class="kpi-grid">
+        <div class="tile">
+            <div class="tile-label">Latest Realization ({latest_day})</div>
+            <div class="tile-value" style="color: #34d399;">{_fmt_pct(latest_ratio)}</div>
+            <div class="tile-sub">Quality: {latest_quality}</div>
+        </div>
+        <div class="tile">
+            <div class="tile-label">7-Day Measured Avg</div>
+            <div class="tile-value" style="color: #fbbf24;">{_fmt_pct(avg_7d_ratio)}</div>
+            <div class="tile-sub">{len(measured_recent)} measured day(s)</div>
+        </div>
+        <div class="tile">
+            <div class="tile-label">Cumulative GBP (Measured)</div>
+            <div class="tile-value" style="color: #10b981;">{_fmt_gbp(cum_realized_gbp)}</div>
+            <div class="tile-sub">Expected {_fmt_gbp(cum_expected_gbp)}</div>
+        </div>
+        <div class="tile">
+            <div class="tile-label">Latest Deltas</div>
+            <div class="tile-value" style="font-size: 26px; color: #38bdf8;">Solar {latest_solar_delta}</div>
+            <div class="tile-sub">Load {latest_load_delta} \u00b7 SoC {latest_soc_delta}</div>
+        </div>
+    </div>
+    <div class="charts-grid">
+        <div class="chart-card">
+            <div class="chart-title">Expected vs Realized GBP &amp; Realization Ratio</div>
+            {gbp_svg}
+        </div>
+        <div class="chart-card">
+            <div class="chart-title">Solar vs Load Delta (kWh, actual - expected)</div>
+            {delta_svg}
+        </div>
+    </div>
+</body>
+</html>"""
+
+
+def publish_performance_page(html, env=None) -> bool:
+    """Atomically stream rendered performance HTML to the kitchen display over SSH."""
+    if not isinstance(html, str) or not html.startswith("<!DOCTYPE html"):
+        return False
+
+    base_cfg = sp.load_kiosk_env()
+    if env is None:
+        host = base_cfg["KIOSK_SSH_HOST"]
+        key = base_cfg["KIOSK_SSH_KEY"]
+        remote_path = os.environ.get("KIOSK_PERF_REMOTE_PATH") or DEFAULT_KIOSK_PERF_REMOTE_PATH
+    else:
+        host = env.get("KIOSK_SSH_HOST") or base_cfg["KIOSK_SSH_HOST"]
+        key = env.get("KIOSK_SSH_KEY") or base_cfg["KIOSK_SSH_KEY"]
+        remote_path = (
+            env.get("KIOSK_PERF_REMOTE_PATH")
+            or os.environ.get("KIOSK_PERF_REMOTE_PATH")
+            or DEFAULT_KIOSK_PERF_REMOTE_PATH
+        )
+
+    if not key or not os.path.isfile(key):
+        return False
+
+    remote_dir = posixpath.dirname(remote_path) or "."
+    tmp_path = f"{remote_path}.tmp"
+    remote_cmd = (
+        f"mkdir -p {shlex.quote(remote_dir)} "
+        f"&& cat > {shlex.quote(tmp_path)} "
+        f"&& mv {shlex.quote(tmp_path)} {shlex.quote(remote_path)}"
+    )
+    argv = [
+        "ssh",
+        "-i", key,
+        "-o", "BatchMode=yes",
+        "-o", "StrictHostKeyChecking=accept-new",
+        "-o", "ConnectTimeout=10",
+        host,
+        remote_cmd,
+    ]
+    payload = html.encode("utf-8")
+    try:
+        res = subprocess.run(argv, input=payload, capture_output=True, timeout=30)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        lpc.log_event(
+            "WARNING",
+            "performance_page_publish_failed",
+            host=host,
+            path=remote_path,
+            error=str(exc),
+        )
+        return False
+
+    if res.returncode != 0:
+        err = (
+            res.stderr.decode("utf-8", errors="replace")
+            if isinstance(res.stderr, bytes)
+            else (res.stderr or "")
+        )
+        detail = err.strip() or f"exit {res.returncode}"
+        lpc.log_event(
+            "WARNING",
+            "performance_page_publish_failed",
+            host=host,
+            path=remote_path,
+            returncode=res.returncode,
+            error=detail,
+        )
+        return False
+
+    lpc.log_event(
+        "INFO",
+        "performance_page_published",
+        host=host,
+        path=remote_path,
+        bytes=len(payload),
+    )
+    return True
+
+
+def main(day=None, ha_env_file=None, db_path=None):
     """Run post-pass analysis for `day`: silent on success (0), 1-line print and exit 1 on failure."""
     env_path = ha_env_file or os.environ.get("HA_ENV_FILE") or lpc.HA_ENV_FILE
     env = lpc.load_ha_env(env_path)
@@ -230,13 +682,20 @@ def main(day=None, ha_env_file=None, csv_path=None, db_path=None):
     try:
         target_day = _resolve_day(day)
         row = evaluate_day(env, target_day, db_path=db_path)
-        append_csv_row(row, csv_path=csv_path)
+        row = upsert_row(row, db_path=db_path)
         publish_performance_sensor(env, row)
+        try:
+            all_rows = ldb.post_analysis_rows(db_path)
+            html = render_performance_page(all_rows)
+            publish_performance_page(html)
+        except Exception as pub_exc:
+            lpc.log_event("WARNING", "post_analysis_page_hook_failed", error=str(pub_exc))
         lpc.log_event(
             "INFO",
             "post_analysis_complete",
             day=row.get("day"),
             realization_ratio=row.get("realization_ratio"),
+            data_quality=row.get("data_quality"),
         )
         return 0
     except Exception as exc:

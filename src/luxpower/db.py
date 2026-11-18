@@ -1108,6 +1108,93 @@ def yield_day(operating_day, path=None):
     return _query(run, path)
 
 
+def _ensure_post_analysis_table(con: sqlite3.Connection) -> None:
+    con.execute(
+        """
+        CREATE TABLE IF NOT EXISTS post_analysis (
+            day                TEXT PRIMARY KEY,
+            expected_solar_kwh REAL,
+            actual_solar_kwh   REAL,
+            delta_solar_kwh    REAL,
+            expected_load_kwh  REAL,
+            actual_load_kwh    REAL,
+            delta_load_kwh     REAL,
+            expected_soc_pct   REAL,
+            actual_soc_pct     REAL,
+            delta_soc_pct      REAL,
+            expected_gbp       REAL,
+            realized_gbp       REAL,
+            realization_ratio  REAL,
+            data_quality       TEXT,
+            updated_at         TEXT
+        )
+        """
+    )
+
+
+def upsert_post_analysis(row: dict, db_path: str | None = None) -> None:
+    """Upsert a post_analysis row keyed by day."""
+    day_val = row.get("day")
+    if hasattr(day_val, "isoformat"):
+        day_val = day_val.isoformat()
+    day = _text(day_val)
+    if day is None:
+        raise ValueError("post_analysis row without a day")
+    updated_at = (
+        _text(row.get("updated_at"))
+        or dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
+    )
+    cols = [
+        "day",
+        "expected_solar_kwh",
+        "actual_solar_kwh",
+        "delta_solar_kwh",
+        "expected_load_kwh",
+        "actual_load_kwh",
+        "delta_load_kwh",
+        "expected_soc_pct",
+        "actual_soc_pct",
+        "delta_soc_pct",
+        "expected_gbp",
+        "realized_gbp",
+        "realization_ratio",
+        "data_quality",
+        "updated_at",
+    ]
+    values = (
+        day,
+        coerce_float(row.get("expected_solar_kwh")),
+        coerce_float(row.get("actual_solar_kwh")),
+        coerce_float(row.get("delta_solar_kwh")),
+        coerce_float(row.get("expected_load_kwh")),
+        coerce_float(row.get("actual_load_kwh")),
+        coerce_float(row.get("delta_load_kwh")),
+        coerce_float(row.get("expected_soc_pct")),
+        coerce_float(row.get("actual_soc_pct")),
+        coerce_float(row.get("delta_soc_pct")),
+        coerce_float(row.get("expected_gbp")),
+        coerce_float(row.get("realized_gbp")),
+        coerce_float(row.get("realization_ratio")),
+        _text(row.get("data_quality")) or "MEASURED",
+        updated_at,
+    )
+    con = connect(db_path)
+    try:
+        _ensure_post_analysis_table(con)
+        _upsert(con, "post_analysis", cols, ("day",), values)
+        con.commit()
+    finally:
+        con.close()
+
+
+def post_analysis_rows(db_path: str | None = None) -> list[dict]:
+    """Return all post_analysis rows ordered by day ASC."""
+    def run(con):
+        _ensure_post_analysis_table(con)
+        return _rows(con, "select * from post_analysis order by day asc")
+    return _query(run, db_path)
+
+
 # --- Write paths (stage 4) -------------------------------------------------
 
 def write(kind, payload, raw=None, path=None):
