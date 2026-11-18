@@ -43,9 +43,7 @@ FORECAST_PARSER_VERSION = lpc.FORECAST_PARSER_VERSION
 
 # Only this group's entries contribute to the planner's solar forecast.
 FORECAST_GROUP_NAME = "EW"
-FORECAST_GROUPS_JSON = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
-    "logs", "forecast_plane_groups.json")
+from luxpower.forecast_plane_probe import GROUPS_JSON as FORECAST_GROUPS_JSON
 
 # P-65: the forecast group must never fail open. If the config is missing,
 # corrupt or lacks the EW group, the planner narrows to this EW entry list held
@@ -259,8 +257,8 @@ def save_virtual_state(state):
         print(f"Warning: Failed to save virtual state: {e}", file=sys.stderr)
         raise
 
-def load_ha_env():
-    return lpc.load_ha_env(HA_ENV_FILE)
+def load_ha_env(ha_env_file=None):
+    return lpc.load_ha_env(ha_env_file or os.environ.get("HA_ENV_FILE") or HA_ENV_FILE)
 
 # One implementation, in luxpower_common: these were near-verbatim copies in
 # three modules. Call shape is unchanged.

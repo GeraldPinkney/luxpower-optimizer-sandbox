@@ -194,8 +194,8 @@ def _atomic_write_text(path, content):
         raise
 
 
-def render_solar_page(data, live=None, now=None) -> str:
-    """Render the 1280x800 kiosk HTML page, write SOLAR_PAGE_FILE atomically, and return it."""
+def render_solar_page(data, live=None, now=None, output_file=None, template_file=None) -> str:
+    """Render the 1280x800 kiosk HTML page, write output_file atomically, and return it."""
     live = live or {}
     tot_f_solar = _sum_24h((data or {}).get("solar_forecast"))
     tot_a_solar = _sum_24h((data or {}).get("actual_solar"))
@@ -216,12 +216,14 @@ def render_solar_page(data, live=None, now=None) -> str:
         "{{chart_svg_content}}": _render_chart_svg(data),
     }
 
-    with open(SOLAR_TEMPLATE_FILE, encoding="utf-8") as handle:
+    tmpl_path = template_file or SOLAR_TEMPLATE_FILE
+    with open(tmpl_path, encoding="utf-8") as handle:
         html = handle.read()
     for placeholder, value in replacements.items():
         html = html.replace(placeholder, value)
 
-    _atomic_write_text(SOLAR_PAGE_FILE, html)
+    target_path = output_file or os.environ.get("LUXPOWER_SOLAR_PAGE") or SOLAR_PAGE_FILE
+    _atomic_write_text(target_path, html)
     return html
 
 
@@ -251,16 +253,17 @@ def fetch_live_states(env):
     return out
 
 
-def load_kiosk_env():
+def load_kiosk_env(kiosk_env_file=None):
     """Load kiosk SSH settings: defaults -> KIOSK_ENV_FILE -> os.environ."""
     values = {
         "KIOSK_SSH_HOST": DEFAULT_KIOSK_SSH_HOST,
         "KIOSK_SSH_KEY": DEFAULT_KIOSK_SSH_KEY,
         "KIOSK_REMOTE_PATH": DEFAULT_KIOSK_REMOTE_PATH,
     }
-    if KIOSK_ENV_FILE and os.path.exists(KIOSK_ENV_FILE):
+    env_path = kiosk_env_file or os.environ.get("KIOSK_ENV_FILE") or KIOSK_ENV_FILE
+    if env_path and os.path.exists(env_path):
         try:
-            with open(KIOSK_ENV_FILE, encoding="utf-8") as handle:
+            with open(env_path, encoding="utf-8") as handle:
                 for line in handle:
                     line = line.strip()
                     if line and not line.startswith("#") and "=" in line:
