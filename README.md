@@ -115,7 +115,7 @@ and step 4 names `luxpower_post_analysis.py`, which is TASK-5 and is not built y
 1. **Syntax & Imports:** `/opt/hermes/.venv/bin/python3 -m py_compile /opt/data/scripts/bin/optimizer.py /opt/data/scripts/src/luxpower/optimizer.py`
 2. **Dry Run Pass 1:** `/opt/hermes/.venv/bin/python3 /opt/data/scripts/bin/optimizer.py PASS_1_MORNING`
 3. **Dry Run Pass 2:** `/opt/hermes/.venv/bin/python3 /opt/data/scripts/bin/optimizer.py PASS_2_EVENING`
-4. **Analysis Script Probe:** `/opt/hermes/.venv/bin/python3 /opt/data/scripts/luxpower_post_analysis.py --window 6h`
+4. **Analysis Script Probe:** `/opt/data/venvs/luxpower-tests/bin/python /opt/data/scripts/bin/post_analysis.py`
 5. **JSON & CSV Integrity:** Verify output formatting and sensor state updates in Home Assistant.
 
 #### Rollback
@@ -147,6 +147,7 @@ deliberately absent — it changes without a commit, so read it from the job sto
 | 09:20 daily | `forecast_daily_review.sh` | Forecast performance daily review (P-41) |
 | 15:30 daily | `luxpower_sim_pass2.sh` | LuxPower Optimizer Simulation - Pass 2 |
 | 21:05 daily | `bin/charts.py` | Solar dashboard render + Nextcloud publish |
+| 08:00 & 22:30 daily | `bin/post_analysis.py` | Post-pass expected vs. actual DB metrics, HA sensor & performance page |
 | one-shot | `bin/verify_daily_catchup.py` | P-64 close-out check |
 
 Prompt jobs (the daily kanban review, the Nextcloud log reviews and the resume
