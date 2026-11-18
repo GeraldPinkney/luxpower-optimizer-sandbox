@@ -237,6 +237,174 @@ def _render_svg_series(hours, forecast, actual, soc, *, x_for_hour, bar_width,
     return "".join(lines)
 
 
+from zoneinfo import ZoneInfo
+
+_LONDON_TZ = ZoneInfo("Europe/London")
+
+
+def _local_hour_for_ts(ts_iso: str) -> int | None:
+    try:
+        dt = datetime.datetime.fromisoformat(ts_iso)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        return dt.astimezone(_LONDON_TZ).hour
+    except (ValueError, TypeError):
+        return None
+
+
+def load_comparison_history(db_path=None, days=30, today=None, live_data=None) -> dict:
+    """Assemble Day (hourly) and Week (daily) solar forecast vs actual series from SQLite.
+
+    Reads `solar_forecast_history` (EW calibrated/raw + Open-Meteo) and
+    `solar_yield_history` (precedence: ha_history > ha_lts), with optional live
+    HA fallback for `today`.
+    """
+    from luxpower import db as ldb
+
+    target_db = ldb.db_path(db_path)
+    day_map: dict[str, dict] = {}
+
+    def _ensure_day(d_str: str) -> dict:
+        if d_str not in day_map:
+            day_map[d_str] = {
+                "day": d_str,
+                "actual": [0.0] * 24,
+                "ew": [0.0] * 24,
+                "ew_raw": [0.0] * 24,
+                "om": [0.0] * 24,
+                "has_actual": False,
+                "has_ew": False,
+                "has_ew_raw": False,
+                "has_om": False,
+                "data_quality": "MEASURED",
+            }
+        return day_map[d_str]
+
+    if os.path.exists(target_db):
+        con = ldb.connect(target_db)
+        try:
+            # 1. Forecasts: latest generated_at per (operating_day, plane_group, model_source, curve_kind, target_ts)
+            f_rows = con.execute(
+                """
+                SELECT operating_day, target_ts, model_source, curve_kind, forecast_kwh, generated_at
+                FROM solar_forecast_history
+                WHERE plane_group = 'EW'
+                  AND (
+                    (model_source = 'forecast.solar' AND curve_kind IN ('calibrated', 'raw'))
+                    OR (model_source = 'open-meteo' AND curve_kind = 'raw')
+                  )
+                ORDER BY generated_at ASC, forecast_id ASC
+                """
+            ).fetchall()
+            latest_f: dict[tuple[str, str, str, str], float] = {}
+            for op_day, target_ts, m_src, c_kind, val, _gen in f_rows:
+                latest_f[(op_day, m_src, c_kind, target_ts)] = float(val or 0.0)
+
+            for (op_day, m_src, c_kind, target_ts), val in latest_f.items():
+                hr = _local_hour_for_ts(target_ts)
+                if hr is None or not (0 <= hr < 24):
+                    continue
+                entry = _ensure_day(op_day)
+                if m_src == "forecast.solar" and c_kind == "calibrated":
+                    entry["ew"][hr] += val
+                    entry["has_ew"] = True
+                elif m_src == "forecast.solar" and c_kind == "raw":
+                    entry["ew_raw"][hr] += val
+                    entry["has_ew_raw"] = True
+                elif m_src == "open-meteo":
+                    entry["om"][hr] += val
+                    entry["has_om"] = True
+
+            # 2. Actual yield: precedence ha_history > ha_lts per (operating_day, timestamp)
+            y_rows = con.execute(
+                """
+                SELECT operating_day, timestamp, sample_source, yield_kwh, data_quality
+                FROM solar_yield_history
+                """
+            ).fetchall()
+            best_y: dict[tuple[str, str], tuple[int, float, str]] = {}
+            for op_day, ts, src, val, qual in y_rows:
+                prio = 2 if src == "ha_history" else 1
+                key = (op_day, ts)
+                if key not in best_y or prio > best_y[key][0]:
+                    best_y[key] = (prio, float(val or 0.0), qual or "MEASURED")
+
+            for (op_day, ts), (_prio, val, qual) in best_y.items():
+                hr = _local_hour_for_ts(ts)
+                if hr is None or not (0 <= hr < 24):
+                    continue
+                entry = _ensure_day(op_day)
+                entry["actual"][hr] += val
+                entry["has_actual"] = True
+                if qual in ("FAULTED", "HELD"):
+                    entry["data_quality"] = qual
+        finally:
+            con.close()
+
+    # 3. Live HA fallback for today if not yet scored in solar_yield_history
+    today_str = (today or lpc.default_operating_day()).isoformat()
+    if live_data:
+        entry = _ensure_day(today_str)
+        if not entry["has_actual"] and live_data.get("actual_solar"):
+            for h in range(24):
+                entry["actual"][h] = float(live_data["actual_solar"].get(h, 0.0) or 0.0)
+            entry["has_actual"] = True
+        if not entry["has_ew"] and live_data.get("solar_forecast"):
+            for h in range(24):
+                entry["ew"][h] = float(live_data["solar_forecast"].get(h, 0.0) or 0.0)
+            entry["has_ew"] = True
+
+    sorted_days = sorted(day_map.keys())[-days:]
+    result_days = []
+    for d_str in sorted_days:
+        e = day_map[d_str]
+        act_tot = round(sum(e["actual"]), 3) if e["has_actual"] else None
+        ew_tot = round(sum(e["ew"]), 3) if e["has_ew"] else None
+        om_tot = round(sum(e["om"]), 3) if e["has_om"] else None
+
+        ew_err = (
+            round(((ew_tot - act_tot) / act_tot) * 100.0, 1)
+            if (act_tot and act_tot >= 0.05 and ew_tot is not None)
+            else None
+        )
+        om_err = (
+            round(((om_tot - act_tot) / act_tot) * 100.0, 1)
+            if (act_tot and act_tot >= 0.05 and om_tot is not None)
+            else None
+        )
+        ew_mae_w = (
+            round(sum(abs(e["ew"][h] - e["actual"][h]) * 1000.0 for h in range(6, 21)) / 15.0, 1)
+            if (e["has_actual"] and e["has_ew"])
+            else None
+        )
+        om_mae_w = (
+            round(sum(abs(e["om"][h] - e["actual"][h]) * 1000.0 for h in range(6, 21)) / 15.0, 1)
+            if (e["has_actual"] and e["has_om"])
+            else None
+        )
+        qual = e["data_quality"]
+        if not e["has_om"] and qual == "MEASURED":
+            qual = "FIT_WARMUP"
+
+        result_days.append({
+            "day": d_str,
+            "actual": [round(x, 3) for x in e["actual"]],
+            "ew": [round(x, 3) for x in e["ew"]] if e["has_ew"] else None,
+            "ew_raw": [round(x, 3) for x in e["ew_raw"]] if e["has_ew_raw"] else None,
+            "om": [round(x, 3) for x in e["om"]] if e["has_om"] else None,
+            "actual_kwh": act_tot,
+            "ew_kwh": ew_tot,
+            "om_kwh": om_tot,
+            "ew_err_pct": ew_err,
+            "om_err_pct": om_err,
+            "ew_mae_w": ew_mae_w,
+            "om_mae_w": om_mae_w,
+            "data_quality": qual,
+        })
+
+    return {"days": result_days}
+
+
 def generate_html_dashboard(data, output_file=None, template_file=None):
     """Render the standalone HTML dashboard from templates/dashboard.html."""
     target = dashboard_html_path(output_file)
@@ -286,6 +454,10 @@ def generate_html_dashboard(data, output_file=None, template_file=None):
     with open(template, encoding="utf-8") as f:
         html_content = f.read()
 
+    comparison = data.get("comparison")
+    if comparison is None:
+        comparison = load_comparison_history(live_data=data)
+
     replacements = {
         "{{generated_at}}": generated_at_label(),
         "{{tot_f_solar}}": f"{tot_f_solar:.2f}",
@@ -295,6 +467,7 @@ def generate_html_dashboard(data, output_file=None, template_file=None):
         "{{latest_soc_text}}": latest_soc_text,
         "{{solar_svg_content}}": solar_svg,
         "{{usage_svg_content}}": usage_svg,
+        "{{comparison_json}}": json.dumps(comparison, separators=(",", ":")),
     }
     for placeholder, value in replacements.items():
         html_content = html_content.replace(placeholder, value)

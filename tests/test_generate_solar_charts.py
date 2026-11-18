@@ -431,6 +431,7 @@ def test_dashboard_renders_byte_identical_to_golden_fixture(monkeypatch, tmp_pat
     _no_upload(monkeypatch)
 
     out = tmp_path / "dashboard.html"
+    data["comparison"] = {"days": []}
     rendered = gsc.generate_html_dashboard(data, output_file=str(out))
     assert rendered.encode("utf-8") == golden_html.encode("utf-8")
     assert out.read_bytes() == golden_html.encode("utf-8")
@@ -519,3 +520,69 @@ def test_charts_main_resolves_dashboard_html_and_passes_down(monkeypatch, tmp_pa
     assert rc == 0
     assert out.exists()
     assert attempts == []
+
+
+def test_load_comparison_history_precedence_and_kpis(tmp_path):
+    from luxpower import db as ldb
+
+    db_file = str(tmp_path / "test.db")
+    con = ldb.connect(db_file)
+    ldb.ensure_schema(con)
+    try:
+        # Forecast rows: EW calibrated + Open-Meteo raw
+        con.executemany(
+            """
+            INSERT INTO solar_forecast_history
+                (generated_at, operating_day, target_ts, plane_group, model_source, curve_kind, forecast_kwh)
+            VALUES (?, ?, ?, 'EW', ?, ?, ?)
+            """,
+            [
+                ("2026-11-16T06:00:00+00:00", "2026-11-16", "2026-11-16T12:00:00+00:00", "forecast.solar", "calibrated", 1.2),
+                ("2026-11-16T06:00:00+00:00", "2026-11-16", "2026-11-16T12:00:00+00:00", "open-meteo", "raw", 1.0),
+            ],
+        )
+        # Yield rows: ha_history should beat ha_lts for the same (operating_day, timestamp)
+        con.executemany(
+            """
+            INSERT INTO solar_yield_history
+                (timestamp, sample_source, operating_day, inverter_sn, yield_kwh, data_quality)
+            VALUES (?, ?, '2026-11-16', '2232005016', ?, ?)
+            """,
+            [
+                ("2026-11-16T12:00:00+00:00", "ha_lts", 0.5, "ha_lts"),
+                ("2026-11-16T12:00:00+00:00", "ha_history", 1.0, "ha_history"),
+            ],
+        )
+        con.commit()
+    finally:
+        con.close()
+
+    res = gsc.load_comparison_history(db_path=db_file, today=datetime.date(2026, 11, 17))
+    assert len(res["days"]) == 1
+    d = res["days"][0]
+    assert d["day"] == "2026-11-16"
+    assert d["actual_kwh"] == 1.0
+    assert d["ew_kwh"] == 1.2
+    assert d["om_kwh"] == 1.0
+    assert d["ew_err_pct"] == 20.0
+    assert d["om_err_pct"] == 0.0
+    assert d["data_quality"] == "MEASURED"
+
+
+def test_load_comparison_history_fit_warmup_and_live_fallback(tmp_path):
+    live = {
+        "actual_solar": {12: 0.8},
+        "solar_forecast": {12: 1.0},
+    }
+    res = gsc.load_comparison_history(
+        db_path=str(tmp_path / "missing.db"),
+        today=datetime.date(2026, 11, 18),
+        live_data=live,
+    )
+    assert len(res["days"]) == 1
+    d = res["days"][0]
+    assert d["day"] == "2026-11-18"
+    assert d["actual_kwh"] == 0.8
+    assert d["ew_kwh"] == 1.0
+    assert d["om_kwh"] is None
+    assert d["data_quality"] == "FIT_WARMUP"
