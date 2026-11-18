@@ -153,3 +153,12 @@ def test_a_failed_read_prints_check_failed(run_main, capsys):
     out, rc = captured(run_main, capsys, raises=True)
     assert out.startswith("CHECK_FAILED"), "a failed read prints CHECK_FAILED"
     assert rc == 1, "a failed read exits 1"
+
+
+def test_portal_credentials_accepts_explicit_env_file(tmp_path, monkeypatch):
+    from luxpower import watch
+    explicit = tmp_path / "portal.env"
+    explicit.write_text("LUX_USER=u1\nLUX_PASS=p1\n")
+    monkeypatch.delenv("LUX_USER", raising=False)
+    monkeypatch.delenv("LUX_PASS", raising=False)
+    assert watch.portal_credentials(env_file=str(explicit)) == ("u1", "p1")
