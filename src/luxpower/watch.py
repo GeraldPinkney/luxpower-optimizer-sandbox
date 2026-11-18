@@ -41,14 +41,14 @@ EVENT_PAGE = "https://server.luxpowertek.com/WManage/web/analyze/event"
 
 LOGIN_URL = "https://eu.luxpowertek.com/WManage/web/login"
 EVENT_API = "https://server.luxpowertek.com/WManage/api/analyze/event/list"
-def portal_credentials():
+def portal_credentials(env_file=None):
     """Portal login from /opt/data/.luxpower.env (mode 600), resolved at call time.
 
     Imported lazily so this module keeps working as a standalone script with no
     luxpower_common import of its own.
     """
     from luxpower import common as lpc
-    env = lpc.load_portal_env()
+    env = lpc.load_portal_env(path=env_file)
     return env["LUX_USER"], env["LUX_PASS"]
 TIMEOUT = 30
 UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
@@ -163,9 +163,9 @@ def portal_active_events(fetch=None):
     return active_events((fetch or fetch_events_via_portal)())
 
 
-def main():
+def main(portal_env_file=None):
     try:
-        portal_credentials()
+        portal_credentials() if portal_env_file is None else portal_credentials(env_file=portal_env_file)
     except Exception as exc:  # noqa: BLE001 - CredentialError or an unreadable file
         print(f"CHECK_FAILED {exc}")
         lpc.log_event("ERROR", "watch_check_failed", stage="credentials", error=str(exc))

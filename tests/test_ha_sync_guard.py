@@ -253,6 +253,14 @@ def test_stdout_contract(ha_writes, capsys, tmp_path, monkeypatch):
 # --- a hard failure still fails loudly -------------------------------------
 
 def test_missing_token_is_a_hard_failure(monkeypatch, capsys):
-    monkeypatch.setattr(sync, "get_ha_config", lambda: {"url": "http://ha.test", "token": ""})
+    monkeypatch.setattr(sync, "get_ha_config", lambda **kwargs: {"url": "http://ha.test", "token": ""})
     ok, _event, _state = sync.sync_luxpower(fetch=lambda: LIVE)
     assert ok is False, "a missing HA token is a hard failure, not a silent hold"
+
+
+def test_get_ha_config_accepts_explicit_env_file(tmp_path, monkeypatch):
+    explicit = tmp_path / "explicit.env"
+    explicit.write_text("HA_URL=http://explicit.local\nHA_TOKEN=tok-123\n")
+    monkeypatch.setenv("HA_ENV_FILE", str(tmp_path / "other.env"))
+    cfg = sync.get_ha_config(ha_env_file=str(explicit))
+    assert cfg == {"url": "http://explicit.local", "token": "tok-123"}

@@ -81,10 +81,11 @@ STATE_FILE = os.environ.get(
     os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), ".luxpower_sync_state.json"))
 
 
-def get_ha_config():
+def get_ha_config(ha_env_file=None):
     config = {"url": "http://192.168.178.84", "token": ""}
-    if os.path.exists(HA_ENV_FILE):
-        with open(HA_ENV_FILE) as f:
+    path = ha_env_file or os.environ.get("HA_ENV_FILE") or HA_ENV_FILE
+    if path and os.path.exists(path):
+        with open(path) as f:
             for line in f:
                 line = line.strip()
                 if line and not line.startswith('#') and '=' in line:
@@ -290,17 +291,18 @@ def _fetch_runtime_http():
     return post_lux(opener, RUNTIME_API, {"serialNum": INVERTER_SN})
 
 
-def sync_luxpower(state_path=None, now=None, fetch=None):
+def sync_luxpower(state_path=None, now=None, fetch=None, ha_env_file=None):
     """Poll once and mirror telemetry into HA.
 
     Returns (ok, event) where ok is False only for a hard failure (no HA token,
     login/HTTP error). A rejected read is a successful run with nothing to write.
     `fetch` is an injection seam for tests (defaults to the real portal call).
     """
-    ha_cfg = get_ha_config()
+    ha_cfg = get_ha_config() if ha_env_file is None else get_ha_config(ha_env_file=ha_env_file)
     if not ha_cfg['token']:
-        print("ERROR: Missing HA_TOKEN in /opt/data/.homeassistant.env", file=sys.stderr)
-        lpc.log_event("ERROR", "ha_token_missing", env_file=lpc.HA_ENV_FILE)
+        env_path = ha_env_file or os.environ.get("HA_ENV_FILE") or HA_ENV_FILE
+        print(f"ERROR: Missing HA_TOKEN in {env_path}", file=sys.stderr)
+        lpc.log_event("ERROR", "ha_token_missing", env_file=env_path)
         return False, None, {}
 
     try:
@@ -394,7 +396,7 @@ def sync_luxpower(state_path=None, now=None, fetch=None):
     return success_count == len(sensors), event, state
 
 
-def run_cli(fetch=None):
+def run_cli(fetch=None, ha_env_file=None):
     """CLI entry point: silent on success, one line per alert/recovery, 1 on hard failure."""
     if fetch is None:
         # Fail once, loudly, before any portal call: an empty password would be
@@ -405,7 +407,7 @@ def run_cli(fetch=None):
             print(f"LuxPower HA sync: {exc}", file=sys.stderr)
             lpc.log_event("ERROR", "portal_credentials_unusable", error=str(exc))
             return 2
-    ok, event, state = sync_luxpower(fetch=fetch)
+    ok, event, state = sync_luxpower(fetch=fetch, ha_env_file=ha_env_file)
     if event:
         kind, streak = event
         lpc.log_event("WARNING", "alert_emitted", kind=kind, streak=streak,
