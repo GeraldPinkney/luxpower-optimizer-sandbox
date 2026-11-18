@@ -471,3 +471,11 @@ def test_read_expectations_pass2_tie_breaks_on_earliest(trial_csv, capsys):
     assert p2 is not None
     assert p2["timestamp"] == "2026-11-16T14:30:00+00:00"
     assert t.fnum(p2, "exportable_surplus_kwh") == 2.2
+
+
+def test_load_ha_env_accepts_explicit_env_file(tmp_path, monkeypatch):
+    explicit = tmp_path / "ha.env"
+    explicit.write_text("HA_URL=http://explicit.local\nHA_TOKEN=tok-t53\n")
+    monkeypatch.setenv("HA_ENV_FILE", str(tmp_path / "other.env"))
+    env = t.load_ha_env(ha_env_file=str(explicit))
+    assert env == {"HA_URL": "http://explicit.local", "HA_TOKEN": "tok-t53"}

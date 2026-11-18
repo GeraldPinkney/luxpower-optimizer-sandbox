@@ -61,9 +61,9 @@ FIELDS = [
 MAX_SAMPLE_GAP_S = lpc.MAX_SAMPLE_GAP_S
 
 
-def load_ha_env():
+def load_ha_env(ha_env_file=None):
     """Re-exported from luxpower_common (single source of truth)."""
-    return lpc.load_ha_env(HA_ENV_FILE)
+    return lpc.load_ha_env(ha_env_file or os.environ.get("HA_ENV_FILE") or HA_ENV_FILE)
 
 
 # Home Assistant access, energy integration, lookups and tariffs all live in
@@ -503,10 +503,10 @@ def report(row, day, actual_cons=None):
         print(f"Notes: {row['notes']}")
 
 
-def main(day=None, force=False):
+def main(day=None, force=False, ha_env_file=None):
     if day is None:
         day = default_operating_day()
-    env = load_ha_env()
+    env = load_ha_env() if ha_env_file is None else load_ha_env(ha_env_file=ha_env_file)
     if not env.get("HA_URL") or not env.get("HA_TOKEN"):
         print("FAIL: Home Assistant credentials unavailable", file=sys.stderr)
         lpc.log_event("ERROR", "trial_log_credentials_missing")
