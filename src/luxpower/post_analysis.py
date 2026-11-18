@@ -360,7 +360,97 @@ def _render_delta_svg(rows):
     return "\n".join(parts)
 
 
-def render_performance_page(rows, now=None) -> str:
+def compute_rolling_24h_usage(ha_env, load_profile=None, now=None, tz=None) -> list[dict]:
+    """Fetch last 24h of sensor.luxpower_home_consumption and pair hourly integrated kWh with expected load."""
+    local_tz = tz or lpc.LONDON_TZ
+    if now is None:
+        now_dt = datetime.datetime.now(local_tz)
+    elif isinstance(now, datetime.datetime):
+        now_dt = now.astimezone(local_tz) if now.tzinfo else now.replace(tzinfo=local_tz)
+    else:
+        now_dt = datetime.datetime.now(local_tz)
+
+    start_dt = now_dt - datetime.timedelta(hours=24)
+    try:
+        samples = lpc.fetch_history(ha_env, "sensor.luxpower_home_consumption", start_dt, now_dt)
+    except Exception:
+        samples = []
+    samples = [(ts, v) for ts, v in (samples or []) if v <= opt.MAX_PLAUSIBLE_LOAD_W]
+
+    profile = load_profile or {}
+    buckets = []
+    for i in range(24):
+        w_start = start_dt + datetime.timedelta(hours=i)
+        w_end = w_start + datetime.timedelta(hours=1)
+        hour_int = w_start.astimezone(local_tz).hour
+        actual_kwh, _ = lpc.integrate_kwh(samples, w_start, w_end)
+        expected_kwh = round(float(profile.get(hour_int, 0.0) or 0.0), 3)
+        buckets.append(
+            {
+                "hour": f"{hour_int:02d}",
+                "expected_kwh": expected_kwh,
+                "actual_kwh": round(float(actual_kwh or 0.0), 3),
+            }
+        )
+    return buckets
+
+
+def _render_rolling_24h_svg(rolling_24h):
+    pts = list(rolling_24h or [])[:24]
+    if not pts:
+        return '<div class="tile-sub">No rolling 24h usage data available.</div>'
+    width, height = 560, 240
+    left, right, top, bottom = 48, 536, 20, 195
+    plot_w = right - left
+    plot_h = bottom - top
+
+    vals = []
+    for p in pts:
+        for k in ("expected_kwh", "actual_kwh"):
+            v = _to_float(p.get(k))
+            if v is not None and v >= 0:
+                vals.append(v)
+    max_val = max(vals + [1.0])
+    scale = (plot_h * 0.88) / max_val
+
+    parts = [
+        f'<svg viewBox="0 0 {width} {height}" preserveAspectRatio="xMidYMid meet">',
+        f'<line x1="{left}" y1="{bottom:.1f}" x2="{right}" y2="{bottom:.1f}" stroke="#475569" stroke-width="1" />',
+        f'<text x="{left - 6}" y="{top + 10}" text-anchor="end" class="axis-label">{max_val:.1f}</text>',
+        f'<text x="{left - 6}" y="{bottom:.1f}" text-anchor="end" class="axis-label">0</text>',
+    ]
+    n = max(1, len(pts))
+    slot_w = plot_w / n
+    bar_w = max(3.0, min(10.0, slot_w * 0.36))
+
+    for i, p in enumerate(pts):
+        x0 = left + i * slot_w
+        cx = x0 + slot_w / 2.0
+        exp_v = max(0.0, _to_float(p.get("expected_kwh")) or 0.0)
+        act_v = max(0.0, _to_float(p.get("actual_kwh")) or 0.0)
+
+        eh = exp_v * scale
+        ey = bottom - eh
+        ah = act_v * scale
+        ay = bottom - ah
+
+        parts.append(
+            f'<rect x="{cx - bar_w - 1:.1f}" y="{ey:.1f}" width="{bar_w:.1f}" height="{max(1.0, eh):.1f}" rx="1.5" fill="#94a3b8" opacity="0.7" />'
+        )
+        parts.append(
+            f'<rect x="{cx + 1:.1f}" y="{ay:.1f}" width="{bar_w:.1f}" height="{max(1.0, ah):.1f}" rx="1.5" fill="#38bdf8" />'
+        )
+        if i % 3 == 0 or i == n - 1:
+            hr_lbl = _html.escape(str(p.get("hour") or f"{i:02d}"))
+            parts.append(
+                f'<text x="{cx:.1f}" y="{bottom + 18}" text-anchor="middle" class="axis-label">{hr_lbl}</text>'
+            )
+
+    parts.append("</svg>")
+    return "\n".join(parts)
+
+
+def render_performance_page(rows, rolling_24h=None, now=None) -> str:
     """Render standalone dark-themed 1280x800 HTML page for Optimizer Performance."""
     rows = sorted(list(rows or []), key=lambda r: str(r.get("day") or ""))
     if now is None:
@@ -407,6 +497,7 @@ def render_performance_page(rows, now=None) -> str:
 
     gbp_svg = _render_gbp_svg(rows)
     delta_svg = _render_delta_svg(rows)
+    rolling_svg = _render_rolling_24h_svg(rolling_24h)
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -509,7 +600,7 @@ def render_performance_page(rows, now=None) -> str:
             flex: 1;
             min-height: 0;
             display: grid;
-            grid-template-columns: repeat(2, minmax(0, 1fr));
+            grid-template-columns: repeat(3, minmax(0, 1fr));
             gap: 16px;
         }}
         .chart-card {{
@@ -587,6 +678,10 @@ def render_performance_page(rows, now=None) -> str:
         <div class="chart-card">
             <div class="chart-title">Solar vs Load Delta (kWh, actual - expected)</div>
             {delta_svg}
+        </div>
+        <div class="chart-card">
+            <div class="chart-title">Rolling 24h Usage (Expected vs Actual kWh/h)</div>
+            {rolling_svg}
         </div>
     </div>
 </body>
@@ -686,7 +781,12 @@ def main(day=None, ha_env_file=None, db_path=None):
         publish_performance_sensor(env, row)
         try:
             all_rows = ldb.post_analysis_rows(db_path)
-            html = render_performance_page(all_rows)
+            try:
+                load_profile = opt.get_historical_load_profile(env)
+                rolling_24h = compute_rolling_24h_usage(env, load_profile=load_profile)
+            except Exception:
+                rolling_24h = None
+            html = render_performance_page(all_rows, rolling_24h=rolling_24h)
             publish_performance_page(html)
         except Exception as pub_exc:
             lpc.log_event("WARNING", "post_analysis_page_hook_failed", error=str(pub_exc))

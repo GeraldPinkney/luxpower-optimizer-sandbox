@@ -520,5 +520,9 @@
   "tests/test_post_analysis.py": {
     "role": "test",
     "owner": "luxpower"
+  },
+  "tests/test_task76_load_profile.py": {
+    "role": "test",
+    "owner": "luxpower"
   }
 }
