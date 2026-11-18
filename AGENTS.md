@@ -81,6 +81,14 @@ Read this before touching anything here. It is the brief for any coding agent
   that is what makes the daily-slot logic testable.
 - Rounding and units matter: kWh to 3 dp, SoC to 1 dp, watts vs watt-hours is
   the most common bug in this codebase (`integrate_kwh` exists for that reason).
+- **Never write to a fixed scratch path.** `/opt/data/cache/scratch` is pruned
+  only after 24 h idle, so a name reused by the next scheduled run still exists
+  and Hermes refuses to overwrite it — that has already cost a daily-review run
+  a false "file edit failed" against the delivered report. Per run, make a
+  fresh directory: `d=$(mktemp -d /opt/data/cache/scratch/run-XXXXXX)`, write
+  inside `$d`, delete it afterwards. For comment/PR bodies prefer piping, which
+  needs no file: `gh issue comment N --body-file -`. Writes outside `/opt/data`
+  are denied, so `/tmp` is not an escape.
 
 ## Map
 
