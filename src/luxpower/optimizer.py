@@ -266,13 +266,15 @@ publish_mqtt_sensor = lpc.publish_mqtt_sensor
 update_ha_sensor = lpc.update_ha_sensor
 
 
-def get_historical_load_profile(ha_env, days=7, now=None, tz=None):
+def get_historical_load_profile(ha_env, days=28, recent_days=7, recent_weight=0.60, now=None, tz=None):
     """Rolling per-hour household energy (kWh) from measured consumption power.
 
     Time-weighted integration, not the median of instantaneous watts: a 3 kW
     kettle running for two minutes contributes 0.05 kWh to its hour, not 3.0.
-    Each hour of each of the last `days` is integrated separately and the
-    per-hour median across days is taken, so one unusual day cannot skew it.
+    Each hour of each of the last `days` is integrated separately and a
+    recency-weighted blend of the `recent_days` median and full `days` baseline
+    median is taken, so one unusual day cannot skew it while recent heating/EV
+    demand shifts are tracked.
 
     Samples above MAX_PLAUSIBLE_LOAD_W are treated as sensor glitches and dropped;
     nothing else is discarded, because dropping real load biases the profile low.
@@ -307,8 +309,16 @@ def get_historical_load_profile(ha_env, days=7, now=None, tz=None):
     profile = {}
     for h in range(24):
         vals = per_hour[h]
-        med = lpc.median(vals)
-        profile[h] = round(med, 3) if med is not None else DEFAULT_HOURLY_LOAD_KWH[h]
+        recent_med = lpc.median(vals[:recent_days])
+        baseline_med = lpc.median(vals)
+        if recent_med is not None and baseline_med is not None:
+            profile[h] = round(recent_weight * recent_med + (1.0 - recent_weight) * baseline_med, 3)
+        elif recent_med is not None:
+            profile[h] = round(recent_med, 3)
+        elif baseline_med is not None:
+            profile[h] = round(baseline_med, 3)
+        else:
+            profile[h] = DEFAULT_HOURLY_LOAD_KWH[h]
     return profile
 
 async def _forecast_entries(ha_env):
