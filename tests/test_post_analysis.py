@@ -183,3 +183,25 @@ def test_optimizer_post_pass_charts_hook_is_non_fatal(monkeypatch):
     monkeypatch.setattr(charts, "main", _boom)
     opt._run_post_pass_charts_hook()
     assert called == [True]
+
+
+def test_render_performance_page_includes_chart_legends():
+    from luxpower import post_analysis as pa
+
+    html = pa.render_performance_page(
+        rows=[
+            {
+                "day": "2026-11-18",
+                "expected_gbp": 1.0,
+                "realized_gbp": 0.8,
+                "realization_ratio": 0.8,
+                "delta_solar_kwh": 0.5,
+                "delta_load_kwh": -0.3,
+                "delta_soc_pct": 1.0,
+                "data_quality": "MEASURED",
+            }
+        ],
+        rolling_24h=[{"hour": "00", "expected_kwh": 0.25, "actual_kwh": 0.30}],
+    )
+    for label in ("Expected £", "Realized £", "Solar Δ", "Load Δ", "Expected kWh/h", "Actual kWh/h"):
+        assert label in html
