@@ -86,9 +86,12 @@ Read this before touching anything here. It is the brief for any coding agent
   and Hermes refuses to overwrite it — that has already cost a daily-review run
   a false "file edit failed" against the delivered report. Per run, make a
   fresh directory: `d=$(mktemp -d /opt/data/cache/scratch/run-XXXXXX)`, write
-  inside `$d`, delete it afterwards. For comment/PR bodies prefer piping, which
-  needs no file: `gh issue comment N --body-file -`. Writes outside `/opt/data`
-  are denied, so `/tmp` is not an escape.
+  inside `$d`, delete it afterwards. For issue and PR comments use the wrapper
+  instead of a file of your own choosing:
+  `/opt/data/.local/bin/ghc <number> [-R owner/repo] <<'EOF'` … `EOF`. It
+  mktemp's the body itself, removes it, exits 1 on an empty body and 2 on a
+  usage error, and prints the comment URL. Writes outside `/opt/data` are
+  denied, so `/tmp` is not an escape.
 
 ## Map
 
