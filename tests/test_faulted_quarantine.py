@@ -8,8 +8,11 @@ Converted from the script-style runner (TASK-40). The check labels are kept
 verbatim as assertion messages so a failure still reads the same.
 """
 import datetime
+import pytest
 
 from luxpower import trial_log as tl
+
+pytestmark = pytest.mark.usefixtures("isolated_state")
 
 CUR = str(tl.lpc.FORECAST_PARSER_VERSION)  # P-57: gate counts the current stamp
 DAY = datetime.date(2026, 10, 18)
@@ -113,7 +116,99 @@ def test_a_legacy_row_without_the_column_still_counts():
 
 # --- schema: the new columns are in FIELDS ---------------------------------------
 
+# --- a frozen SoC is stored as provenance, never as a score (P-33) ----------------
+
+def _seed_pass1(day, expected_soc_1530):
+    from luxpower import db as ldb
+
+    local = datetime.datetime.now().astimezone().tzinfo
+    ldb.write("history", {
+        "timestamp": datetime.datetime.combine(day, datetime.time(2, 0), tzinfo=local).isoformat(),
+        "execution_pass": "PASS_1_MORNING",
+        "physical_soc": 41.0,
+        "virtual_soc": 41.0,
+        "expected_soc_1530": expected_soc_1530,
+        "solar_forecast_today_kwh": 10.0,
+        "target_cutoff_soc": 41.0,
+        "ac_charge_action": "DISABLED",
+        "exportable_surplus_kwh": 0.0,
+        "export_target_watts": 0,
+        "arbitrage_viable": True,
+        "estimated_savings_gbp": 0.5,
+        "status": "EXECUTED_SUCCESS",
+        "forecast_parser_version": CUR,
+    })
+
+
+def _frozen_soc(day):
+    """A single 21.0% sample covering the whole operating day: FROZEN, not measured."""
+    local = datetime.datetime.now().astimezone().tzinfo
+    return [(datetime.datetime.combine(day, datetime.time(2, 0), tzinfo=local), 21.0)]
+
+
+def test_a_frozen_soc_keeps_the_value_but_withholds_the_score(monkeypatch):
+    """P-33: the 2026-11-16 row stored soc_err_pts -37.4 out of a dead register.
+
+    A consumer summing soc_err_pts inherited an 37-point "forecast error" that no
+    forecast produced. The raw actual stays (it is what the sensor said); the
+    derived score and its pass/fail flag do not.
+    """
+    day = datetime.date(2026, 11, 16)
+    _seed_pass1(day, 58.4)
+    samples = _frozen_soc(day)
+    monkeypatch.setattr(
+        tl, "fetch_history",
+        lambda env, entity, start, end: samples if entity == tl.ENTITY_SOC else [],
+    )
+
+    row = tl.evaluate({}, day)
+    assert row["data_quality"] == "FAULTED", "a frozen SoC is quarantined"
+    assert row["actual_soc_1530"] == 21.0, "the measured value is still stored as provenance"
+    assert row["expected_soc_1530"] == 58.4, "the plan's expectation is still stored"
+    assert row["soc_err_pts"] is None, "no error is stored from a frozen SoC"
+    assert row["forecast_ok"] is None, "and no pass/fail verdict either"
+    assert "SOC_UNSCORED" in row["notes"], "the row says why it carries no score"
+
+
+def test_a_measured_soc_still_scores(monkeypatch):
+    """The counterpart: a real SoC series is scored exactly as before."""
+    day = datetime.date(2026, 10, 20)
+    _seed_pass1(day, 58.4)
+    local = datetime.datetime.now().astimezone().tzinfo
+    samples = [(datetime.datetime.combine(day, datetime.time(hh, mm), tzinfo=local), val)
+               for hh, mm, val in ((2, 0, 41.0), (15, 30, 60.0), (18, 0, 45.0))]
+    monkeypatch.setattr(
+        tl, "fetch_history",
+        lambda env, entity, start, end: samples if entity == tl.ENTITY_SOC else [],
+    )
+
+    row = tl.evaluate({}, day)
+    assert row["data_quality"] == "MEASURED"
+    assert row["soc_err_pts"] == 1.6, "a measured series still scores against the expectation"
+    assert row["forecast_ok"] is True
+    assert "SOC_UNSCORED" not in row["notes"]
+
+
+def test_report_prints_a_withheld_score_as_not_scored(capsys):
+    """A withheld score must not read as 'within 5pts: no' — that is a failed forecast,
+    which is a different fact from a SoC that could not be measured."""
+    row = {"operating_day": "2026-11-16", "expected_solar_kwh": 8.0, "actual_solar_kwh": 4.0,
+           "solar_err_pct": -50.0, "expected_soc_1530": 58.4, "actual_soc_1530": 21.0,
+           "soc_err_pts": None, "forecast_ok": None, "expected_export_kwh": 0.0,
+           "actual_export_kwh_peak": 0.0, "export_err_pct": None, "actual_export_total_kwh": 0.0,
+           "export_outside_peak_kwh": 0.0, "expected_savings_gbp": 0.5, "actual_cash_gbp": 0.1,
+           "cash_err_gbp": -0.4, "peak_import_kwh": 0.0, "min_soc_evening": 21.0,
+           "floor_breach": False, "data_quality": "FAULTED",
+           "soc_liveness": "FROZEN: single value 21.0% held for 26.0h",
+           "notes": "SOC_FROZEN; SOC_UNSCORED"}
+    tl.report(row, DAY)
+    out = capsys.readouterr().out
+    assert "NOT SCORED" in out, "a withheld score says so"
+    assert "within 5pts" not in out, "and is not rendered as a failed forecast"
+
+
 def test_fields_carries_the_new_columns():
+
     assert "data_quality" in tl.FIELDS, "FIELDS carries data_quality"
     assert "soc_liveness" in tl.FIELDS, "FIELDS carries soc_liveness"
     assert len(tl.FIELDS) == 26, "FIELDS is 26 wide"

@@ -351,6 +351,8 @@ def evaluate(env, day, force=False):
         notes.append("NO_EVENING_SOC")
     if quality != "MEASURED":
         notes.append(f"SOC_{liveness_status}")
+        if expected_soc_1530 is not None and actual_soc_1530 is not None:
+            notes.append("SOC_UNSCORED")
     if held_solar:
         notes.append(f"solar held {int(held_solar)}s")
     if held_export_peak:
@@ -358,7 +360,7 @@ def evaluate(env, day, force=False):
 
     forecast_ok = None
     soc_err = None
-    if expected_soc_1530 is not None and actual_soc_1530 is not None:
+    if quality == "MEASURED" and expected_soc_1530 is not None and actual_soc_1530 is not None:
         soc_err = round(actual_soc_1530 - expected_soc_1530, 1)
         forecast_ok = abs(soc_err) <= 5.0
 
@@ -458,8 +460,13 @@ def report(row, day, actual_cons=None):
     print(f"=== LuxPower Optimizer Trial - operating day {day} (READ-ONLY) ===")
     print(f"Solar forecast {row['expected_solar_kwh']} kWh vs actual {row['actual_solar_kwh']} kWh "
           f"({row['solar_err_pct']}% err); consumption {cons}")
-    print(f"SoC @15:30 predicted {row['expected_soc_1530']}% vs actual {row['actual_soc_1530']}% "
-          f"(err {row['soc_err_pts']} pts, within 5pts: {'yes' if as_bool(row['forecast_ok']) else 'no'})")
+    quality_label = (row.get("data_quality") or "MEASURED").strip().upper()
+    if row.get("soc_err_pts") in (None, "") and quality_label != "MEASURED":
+        print(f"SoC @15:30 predicted {row['expected_soc_1530']}% vs actual {row['actual_soc_1530']}% "
+              f"(NOT SCORED - SoC {quality_label})")
+    else:
+        print(f"SoC @15:30 predicted {row['expected_soc_1530']}% vs actual {row['actual_soc_1530']}% "
+              f"(err {row['soc_err_pts']} pts, within 5pts: {'yes' if as_bool(row['forecast_ok']) else 'no'})")
     if str(row.get("expected_export_kwh") or "").strip() == "":
         print(f"Peak-window export: NO PLANNED TARGET (no Pass 2 row for this day) - actual "
               f"{row['actual_export_kwh_peak']} kWh in-window, "
