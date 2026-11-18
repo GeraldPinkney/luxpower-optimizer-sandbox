@@ -292,5 +292,111 @@
             <circle cx="955" cy="57.8" r="3.5" fill="#10b981" />
         </svg>
     </div>
+
+    <div class="chart-container" id="comparison-card">
+        <div class="chart-title" style="flex-wrap: wrap; gap: 10px;">
+            <span>📈 Solar Forecast vs. Actual Comparison</span>
+            <div style="display:flex; align-items:center; gap:10px; font-size:0.85em;">
+                <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+                    <span>Day</span>
+                    <input type="range" id="cmp-granularity" min="0" max="1" step="1" value="0" style="width:44px; accent-color:#38bdf8;" />
+                    <span>Week</span>
+                </label>
+                <button type="button" id="cmp-prev" style="background:#334155;color:#f8fafc;border:1px solid #475569;border-radius:6px;padding:3px 9px;cursor:pointer;">◀ Prev</button>
+                <span id="cmp-period-label" style="min-width:110px;text-align:center;color:#e2e8f0;">—</span>
+                <button type="button" id="cmp-next" style="background:#334155;color:#f8fafc;border:1px solid #475569;border-radius:6px;padding:3px 9px;cursor:pointer;">Next ▶</button>
+            </div>
+        </div>
+        <div id="cmp-kpis" style="display:flex; flex-wrap:wrap; gap:14px; margin-bottom:10px; font-size:0.85em; color:#cbd5e1;"></div>
+        <svg id="cmp-svg" viewBox="0 0 800 220"></svg>
+    </div>
+
+    <script>
+    (function() {
+        const data = {"days":[]};
+        const days = (data && data.days) ? data.days : [];
+        const granEl = document.getElementById('cmp-granularity');
+        const prevEl = document.getElementById('cmp-prev');
+        const nextEl = document.getElementById('cmp-next');
+        const labelEl = document.getElementById('cmp-period-label');
+        const kpiEl = document.getElementById('cmp-kpis');
+        const svgEl = document.getElementById('cmp-svg');
+        let dayIdx = Math.max(0, days.length - 1);
+        let weekIdx = Math.max(0, Math.ceil(days.length / 7) - 1);
+
+        function fmtErr(v) {
+            if (v === null || v === undefined) return 'N/A';
+            return (v > 0 ? '+' : '') + v.toFixed(1) + '%';
+        }
+
+        function render() {
+            if (!days.length) {
+                labelEl.textContent = 'No history';
+                kpiEl.textContent = 'No solar_forecast_history / solar_yield_history rows yet.';
+                svgEl.innerHTML = '';
+                return;
+            }
+            const isWeek = granEl.value === '1';
+            if (!isWeek) {
+                dayIdx = Math.max(0, Math.min(days.length - 1, dayIdx));
+                const d = days[dayIdx];
+                labelEl.textContent = d.day;
+                prevEl.disabled = dayIdx === 0;
+                nextEl.disabled = dayIdx === days.length - 1;
+                kpiEl.innerHTML =
+                    '<span>Actual: <strong>' + (d.actual_kwh !== null ? d.actual_kwh.toFixed(2) + ' kWh' : 'N/A') + '</strong></span>' +
+                    '<span>EW Forecast: <strong style="color:#38bdf8;">' + (d.ew_kwh !== null ? d.ew_kwh.toFixed(2) + ' kWh' : 'N/A') + '</strong> (' + fmtErr(d.ew_err_pct) + ')</span>' +
+                    '<span>Open-Meteo: <strong style="color:#a78bfa;">' + (d.om_kwh !== null ? d.om_kwh.toFixed(2) + ' kWh' : 'N/A') + '</strong> (' + fmtErr(d.om_err_pct) + ')</span>' +
+                    '<span style="color:#94a3b8;">Quality: ' + (d.data_quality || 'MEASURED') + '</span>';
+                const hours = [];
+                for (let h = 6; h <= 20; h++) hours.push(h);
+                const maxV = Math.max(0.5, ...hours.map(h => Math.max(d.actual[h] || 0, d.ew ? (d.ew[h] || 0) : 0, d.om ? (d.om[h] || 0) : 0)));
+                let out = '';
+                hours.forEach((h, i) => {
+                    const x = i * 50 + 35;
+                    const aH = ((d.actual[h] || 0) / maxV) * 160;
+                    const eH = d.ew ? (((d.ew[h] || 0) / maxV) * 160) : 0;
+                    const oH = d.om ? (((d.om[h] || 0) / maxV) * 160) : 0;
+                    out += '<rect x="' + x + '" y="' + (190 - eH).toFixed(1) + '" width="12" height="' + eH.toFixed(1) + '" fill="#38bdf8" opacity="0.65" rx="2"/>';
+                    out += '<rect x="' + (x + 13) + '" y="' + (190 - aH).toFixed(1) + '" width="12" height="' + aH.toFixed(1) + '" fill="#f59e0b" rx="2"/>';
+                    if (d.om) out += '<rect x="' + (x + 26) + '" y="' + (190 - oH).toFixed(1) + '" width="10" height="' + oH.toFixed(1) + '" fill="#a78bfa" opacity="0.7" rx="2"/>';
+                    out += '<text x="' + (x + 12) + '" y="208" fill="#94a3b8" font-size="10" text-anchor="middle">' + String(h).padStart(2, '0') + '</text>';
+                });
+                svgEl.innerHTML = out;
+            } else {
+                const totalWeeks = Math.max(1, Math.ceil(days.length / 7));
+                weekIdx = Math.max(0, Math.min(totalWeeks - 1, weekIdx));
+                const slice = days.slice(weekIdx * 7, weekIdx * 7 + 7);
+                labelEl.textContent = slice[0].day + ' .. ' + slice[slice.length - 1].day;
+                prevEl.disabled = weekIdx === 0;
+                nextEl.disabled = weekIdx === totalWeeks - 1;
+                const sumA = slice.reduce((s, d) => s + (d.actual_kwh || 0), 0);
+                const sumE = slice.reduce((s, d) => s + (d.ew_kwh || 0), 0);
+                const sumO = slice.reduce((s, d) => s + (d.om_kwh || 0), 0);
+                kpiEl.innerHTML =
+                    '<span>Week Actual: <strong>' + sumA.toFixed(2) + ' kWh</strong></span>' +
+                    '<span>Week EW: <strong style="color:#38bdf8;">' + sumE.toFixed(2) + ' kWh</strong></span>' +
+                    '<span>Week Open-Meteo: <strong style="color:#a78bfa;">' + sumO.toFixed(2) + ' kWh</strong></span>';
+                const maxV = Math.max(1.0, ...slice.map(d => Math.max(d.actual_kwh || 0, d.ew_kwh || 0, d.om_kwh || 0)));
+                let out = '';
+                slice.forEach((d, i) => {
+                    const x = i * 105 + 45;
+                    const aH = ((d.actual_kwh || 0) / maxV) * 160;
+                    const eH = ((d.ew_kwh || 0) / maxV) * 160;
+                    const oH = ((d.om_kwh || 0) / maxV) * 160;
+                    out += '<rect x="' + x + '" y="' + (190 - eH).toFixed(1) + '" width="22" height="' + eH.toFixed(1) + '" fill="#38bdf8" opacity="0.65" rx="2"/>';
+                    out += '<rect x="' + (x + 24) + '" y="' + (190 - aH).toFixed(1) + '" width="22" height="' + aH.toFixed(1) + '" fill="#f59e0b" rx="2"/>';
+                    if (d.om_kwh !== null) out += '<rect x="' + (x + 48) + '" y="' + (190 - oH).toFixed(1) + '" width="20" height="' + oH.toFixed(1) + '" fill="#a78bfa" opacity="0.7" rx="2"/>';
+                    out += '<text x="' + (x + 28) + '" y="208" fill="#94a3b8" font-size="10" text-anchor="middle">' + d.day.slice(5) + '</text>';
+                });
+                svgEl.innerHTML = out;
+            }
+        }
+        granEl.addEventListener('input', render);
+        prevEl.addEventListener('click', () => { if (granEl.value === '1') weekIdx--; else dayIdx--; render(); });
+        nextEl.addEventListener('click', () => { if (granEl.value === '1') weekIdx++; else dayIdx++; render(); });
+        render();
+    })();
+    </script>
 </body>
 </html>
