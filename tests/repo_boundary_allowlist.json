@@ -85,10 +85,9 @@
     "reason": "entry point invoked by luxpower_trial_log.sh"
   },
   "bin/verify_daily_catchup.py": {
-    "role": "cron_entry",
+    "role": "cli_tool",
     "owner": "optimizer",
-    "cron_job": "05bb3fc9f833",
-    "reason": "entry point: P-64 close-out check"
+    "reason": "entry point: runs the P-64 store gate by hand against a deployment tree; the one-shot job that used to call it (05bb3fc9f833) has been removed"
   },
   "bin/watch.py": {
     "role": "cron_entry",
@@ -190,7 +189,7 @@
   "src/luxpower/post_analysis.py": {
     "role": "library",
     "owner": "optimizer",
-    "reason": "TASK-5 post-pass analysis metrics, CSV writer and HA performance sensor publisher"
+    "reason": "TASK-5 post-pass analysis metrics, SQLite writer and HA performance sensor publisher"
   },
   "src/luxpower/shadow_forecast.py": {
     "role": "library",

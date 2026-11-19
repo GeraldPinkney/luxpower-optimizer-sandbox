@@ -1,5 +1,10 @@
 # Codebase Refactoring Review — Readability Focus
 
+Archived 19 Nov 2026. This review was written before the TASK-35..61
+restructure; the root modules and filenames it names (`luxpower_optimizer.py`,
+`generate_solar_charts.py`, `luxpower_db.py`) no longer exist. Kept for the
+reasoning, not as a description of the tree.
+
 > **Historical review, not a current inventory.** This records the state at
 > revision `11ced81`; the line numbers, branch, findings and proposed schedules
 > below describe that snapshot; its recommendations are superseded. The

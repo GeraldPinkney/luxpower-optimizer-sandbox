@@ -7,18 +7,31 @@ the embedded P-42 card spec in that issue body. A licensed
 installer must handle physical work. Current equipment state must be verified,
 not inferred from this document or an expired maintenance date.
 
-## Snapshot: 7 Nov 2026
+## Snapshot: 19 Nov 2026
 
-The last daily review reported W000 open after the replacement-bank relapse.
-The Pass 1, Pass 2 and trial-log jobs are paused, as requested during the fault;
-the event watcher is also paused and is a monitoring gap. The known-outage
-window ended 31 Oct and has expired. The monitoring record is not proof that a
-fault has cleared; check current portal events, HA history and cron state.
+W000 is still open: the portal reports an active, unrecovered event, with the
+last recorded cycles on 11 Nov. No day has qualified for the Stage 1 gate
+since the fault began, and the monitoring record is not proof that a fault has
+cleared - check current portal events, HA history and cron state.
 
-**Changed 10 Nov 2026:** the event watcher is re-enabled with W000 muted (P-61), so the
-paused-watcher gap above no longer applies, and the heartbeat's window is now derived from portal
-state (P-59) rather than a dated marker. The fault itself is unchanged: W000 open since
-1 Nov 13:18:23 with an empty `renormalTime`, and no valid operating day since 17 Oct.
+The read-only readers were resumed on 17 Nov (Pass 1 02:00, Pass 2 15:30,
+trial log 08:00, HA sync every 2 m) and the hourly heartbeat resumed on
+19 Nov 08:13, so the system is measuring again. The active-event watcher was
+disabled on 11 Nov 18:15 by owner decision and stays down: that is a known
+monitoring gap, because the heartbeat notices a run that stops, not a new
+portal event.
+
+The SoC/voltage pair is not credible: SoC has read 20.0 % since the W000 event
+on 18 Nov 11:19 while the pack reports 52.4 V (P-63). The HANCHU bank is
+accepted for whole-unit replacement under warranty; the installer is away
+until 28 Nov and no date is booked (P-62).
+
+**Changed 10 Nov 2026:** the event watcher was re-enabled with W000 muted
+(P-61) and the heartbeat's window is now derived from portal state (P-59)
+rather than a dated marker; the watcher was then disabled again on 11 Nov, so
+P-61's suppression is not running at this snapshot. The fault itself is unchanged:
+W000 open since 1 Nov 13:18:23 with an empty `renormalTime`, and no day has
+qualified for the Stage 1 gate since 17 Oct.
 
 **Do not treat an expired outage marker as a recovery or authorisation to run.**
 The optimizer jobs and any Stage 2 writes stay blocked by owner policy until

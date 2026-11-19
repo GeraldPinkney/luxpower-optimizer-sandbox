@@ -1,5 +1,10 @@
 # Repository structure and test-practice review — 10 Nov 2026
 
+Archived 19 Nov 2026. Every step of the six-step plan in section 5 has landed:
+`bin/` and `src/luxpower/` exist, the ops scripts and their cron jobs live
+outside this repo, the tests are pytest, and the CSV board is gone. The
+proposed layout below is the layout that was built.
+
 > **Status, 12 Nov 2026:** the sequencing in §5 is superseded by the TASK-35 split
 > (TASK-58..61 on the board); the findings and the target layout in §4 still stand.
 > Counts re-measured on 12 Nov: 16 root `.py` (15 modules plus the `sync_nextcloud_log`

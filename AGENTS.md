@@ -15,11 +15,11 @@ Read this before touching anything here. It is the brief for any coding agent
    them is an owner-only, supervised act.
 3. **The trial is read-only until the bank is replaced.** Stage 2 must not write
    to the inverter: P-62 (HANCHU whole-bank swap) and P-42 gate that, supervised
-   and owner-only. The read-only readers are enabled and running again — Pass 1
-   `0 2 * * *`, Pass 2 `30 15 * * *`, trial log `0 8 * * *` (first resumed Pass 1:
-   17 Nov 2026 02:00) — while the hourly heartbeat stays off until its resume job
-   fires on 19 Nov 08:13. Do not re-enable, reschedule or "just test" a cron job
-   without the owner asking for it.
+   and owner-only. The read-only readers are enabled and running: HA sync every
+   2 m, Pass 1 `0 2 * * *`, Pass 2 `30 15 * * *`, trial log `0 8 * * *`, and the
+   hourly heartbeat, which resumed on 19 Nov 2026 08:13. The active-event watcher
+   stays disabled (owner decision, 11 Nov 18:15). Do not re-enable, reschedule or
+   "just test" a cron job without the owner asking for it.
 4. **Credentials live in env files, never in code:** `/opt/data/.homeassistant.env`,
    `/opt/data/.luxpower.env`, `/opt/data/.nextcloud_dav.env`. Never print a
    value, never add a literal.
@@ -57,9 +57,12 @@ Read this before touching anything here. It is the brief for any coding agent
 
 ## Data
 
-- `logs/luxpower.db` (SQLite, WAL) is the only store of record. The CSVs and
-  JSON artifacts under `logs/` and the dot-state JSONs are a frozen archive: no
-  writer, no reader, no migration switch since TASK-54/55.
+- `logs/luxpower.db` (SQLite, WAL) is the only store of record. The CSV artefacts
+  under `logs/` are a frozen archive: no writer, no reader, no migration switch
+  since TASK-54/55. The dot-state JSONs at the repo root are **not** archive —
+  `.luxpower_sync_state.json` (every 2 m), `.luxpower_heartbeat_state.json`
+  (hourly) and `.luxpower_alert_mute.json` are live runtime state and are
+  gitignored.
 - **Do not use a hash of the DB as an "unchanged" proof.** WAL checkpointing
   rewrites bytes when the file is merely opened. Use per-table row counts via
   `luxpower_db`.
@@ -73,6 +76,10 @@ Read this before touching anything here. It is the brief for any coding agent
 - Cron scripts are **silent on success** and alert once on failure. No progress
   chatter, no per-run success line; transient upstream failures exit 0 after
   counters/alert logic.
+- **A cron wrapper must not pipe its script.** `python foo.py 2>&1 | tail -20`
+  reports the pipeline's last status, so a crash reaches the scheduler as ok —
+  that is how the 19 Nov plane-probe ImportError went unnoticed. Capture output
+  inside the script and exit with its status.
 - **Fail loud, never fabricate.** A defaulted value (10.0 SoC, a 0 % placeholder,
   an all-entries solar forecast) is a defect, not a fallback. The existing
   pattern: reject the reading, hold the last good value, alert on repetition.
@@ -98,21 +105,26 @@ Read this before touching anything here. It is the brief for any coding agent
 `README.md` holds the repo map and the job table (`tests/test_readme_jobs.py`
 makes it a contract). Roughly:
 
-- `bin/` — thin cron entry points (`watch.py`, `ha_sync.py`, `optimizer.py`,
-  `trial_log.py`, `trial_heartbeat.py`, `shadow_forecast.py`, `charts.py`,
-  `sync_nextcloud_log.py`, `verify_daily_catchup.py`, `forecast_plane_probe.py`,
-  `forecast_daily_review.py`); only `bin/*.py` bootstrap `src/` on `sys.path`.
+- `bin/` — thin entry points, cron and manual (`watch.py`, `ha_sync.py`,
+  `optimizer.py`, `trial_log.py`, `trial_heartbeat.py`, `shadow_forecast.py`,
+  `charts.py`, `solar_page.py`, `post_analysis.py`, `sync_nextcloud_log.py`,
+  `forecast_plane_probe.py`, `forecast_daily_review.py`, plus the manual P-64
+  store gate `verify_daily_catchup.py`, which no job runs); only `bin/*.py`
+  bootstrap `src/` on `sys.path`.
 - `src/luxpower/` — importable package: planner `optimizer.py`, sync `ha_sync.py`,
   watchdog `watch.py`, heartbeat `trial_heartbeat.py`, trial harness `trial_log.py`,
   store `db.py`, shared primitives `common.py`, HA helper `ha.py`, forecast
   `shadow_forecast.py`, `forecast_live_shadow.py`, `forecast_plane_probe.py`,
-  `forecast_daily_review.py`, charts `charts.py`, gate `verify_daily_catchup.py`.
+  `forecast_daily_review.py`, charts `charts.py`, `solar_page.py`, post-analysis
+  `post_analysis.py`, gate `verify_daily_catchup.py`.
 - Root — `.sh` cron wrappers (`luxpower_sim_pass1.sh`, `luxpower_sim_pass2.sh`,
-  `luxpower_trial_log.sh`, `forecast_plane_probe_daily.sh`, `forecast_daily_review.sh`)
-  calling `bin/*.py`, plus the four `/opt/data/ops` shims (`backup_watchdog.py`,
-  `container_log_watchdog.py`, `container_update_check.py`, `github_device_auth_poll.py`).
+  `luxpower_trial_log.sh`, `forecast_plane_probe_daily.sh`,
+  `forecast_daily_review.sh`, `kitchen_solar_publish.sh`) calling `bin/*.py`, plus
+  the four `/opt/data/ops` shims (`backup_watchdog.py`, `container_log_watchdog.py`,
+  `container_update_check.py`, `github_device_auth_poll.py`).
 - `tools/` — manual write-path probes (`probe_write_path.py`,
-  `test_write_propagation.py`, `test_forced_discharge_write.py`).
+  `test_write_propagation.py`, `test_forced_discharge_write.py`) and the one-off
+  `backfill_solar_history.py`.
 
 The kanban board is **GitHub Project #4 `OptimusPrime`** (issues in
 `GeraldPinkney/luxpower-optimizer`). Do not edit board data or tooling from here; the old CSV
