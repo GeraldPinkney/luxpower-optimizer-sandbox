@@ -143,7 +143,7 @@ def test_rejected_read_writes_nothing(ha_writes):
         f"the store records the streak and the reason {json.dumps(stored)}"
 
     ok, event, _state = sync.sync_luxpower(fetch=lambda: LIVE)
-    assert ok and len(ha_writes) == 7, f"a real read resumes publishing all seven sensors ok={ok} written={ha_writes}"
+    assert ok and len(ha_writes) == 8, f"a real read resumes publishing all eight sensors ok={ok} written={ha_writes}"
     assert event == ("recovered", 3), f"and announces the recovery {event}"
     stored = ldb.sync_state()
     assert stored["consecutive_rejections"] == 0 and stored["last_good_soc"] == 68, \
@@ -207,8 +207,8 @@ def test_retry_ladder():
 
 def test_retry_recovery(ha_writes):
     ok, event, state = sync.sync_luxpower(fetch=Flaky([http_error(502), LIVE]))
-    assert ok and len(ha_writes) == 7 and event is None, \
-        f"a 502 that clears on retry still publishes all seven sensors ok={ok} written={len(ha_writes)} event={event}"
+    assert ok and len(ha_writes) == 8 and event is None, \
+        f"a 502 that clears on retry still publishes all eight sensors ok={ok} written={len(ha_writes)} event={event}"
     assert state["consecutive_rejections"] == 0 and state["last_attempts"] == 2, \
         f"a recovered attempt is not counted as a rejected read {json.dumps(state)}"
 
@@ -264,3 +264,152 @@ def test_get_ha_config_accepts_explicit_env_file(tmp_path, monkeypatch):
     monkeypatch.setenv("HA_ENV_FILE", str(tmp_path / "other.env"))
     cfg = sync.get_ha_config(ha_env_file=str(explicit))
     assert cfg == {"url": "http://explicit.local", "token": "tok-123"}
+
+
+# --- TASK-95: BMS link decode, comms sensor, estimate attr, soc_history -----
+
+@pytest.mark.parametrize("raw,expected", [
+    ({"warningCode": 1}, ("failed", "battery communication failure (W000)")),
+    ({"warningCode": 0}, ("ok", "")),
+    ({"warningCode": 2}, ("ok", "")),
+    ({"warningCode": 3}, ("failed", "battery communication failure (W000)")),
+    ({}, ("unknown", "")),
+    ({"warningCode": "1"}, ("failed", "battery communication failure (W000)")),
+    ({"warningCode": None}, ("unknown", "")),
+    ({"warningCode": "abc"}, ("unknown", "")),
+])
+def test_bms_link_decode(raw, expected):
+    assert sync._bms_link(raw) == expected
+
+
+@pytest.mark.parametrize("over,expected_state,expected_estimate,expected_meaning", [
+    ({"warningCode": 1, "batteryColor": "red"}, "failed", True, "battery communication failure (W000)"),
+    ({"warningCode": 0, "batteryColor": "green"}, "ok", False, ""),
+    ({}, "unknown", False, ""),
+])
+def test_bms_sensors_and_estimate_attribute(monkeypatch, over, expected_state, expected_estimate, expected_meaning):
+    published = {}
+    monkeypatch.setattr(sync, "get_ha_config", lambda: {"url": "http://ha.test", "token": "t"})
+    monkeypatch.setattr(
+        sync,
+        "update_ha_sensor",
+        lambda cfg, entity, val, attrs=None: published.__setitem__(entity, (val, attrs)) or True,
+    )
+    body = {k: v for k, v in LIVE.items() if k != "warningCode"}
+    body.update(over)
+    ok, _event, _state = sync.sync_luxpower(fetch=lambda: body)
+    assert ok is True
+    assert len(published) == 8
+
+    soc_val, soc_attrs = published["sensor.luxpower_battery_soc"]
+    assert soc_val == body["soc"]
+    assert soc_attrs["estimate"] is expected_estimate
+
+    comms_val, comms_attrs = published["sensor.luxpower_battery_comms"]
+    assert comms_val == expected_state
+    assert comms_attrs == {
+        "friendly_name": "LuxPower Battery Comms",
+        "icon": "mdi:battery-heart-variant",
+        "warning_code": body.get("warningCode"),
+        "fault_code": body.get("faultCode"),
+        "battery_color": body.get("batteryColor"),
+        "status_text": body.get("statusText"),
+        "warning_meaning": expected_meaning,
+    }
+
+    inv_val, inv_attrs = published["sensor.luxpower_inverter_status"]
+    assert inv_val == body["statusText"]
+    assert set(inv_attrs.keys()) == {
+        "friendly_name", "icon", "fault_code", "warning_code", "fw_code", "serial_num"
+    }
+
+
+def test_soc_history_row_builder():
+    import datetime
+    import re
+
+    now = datetime.datetime(2026, 11, 19, 1, 30, tzinfo=datetime.timezone.utc)
+    failed_row = sync._soc_history_row(payload(soc=20, warningCode=1), now=now)
+    assert failed_row["is_held"] == 1
+    assert failed_row["data_quality"] == "BMS_DOWN"
+    assert failed_row["operating_day"] == "2026-11-18"
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", failed_row["operating_day"])
+    assert failed_row["timestamp"] == "2026-11-19T01:30:00+00:00"
+    assert failed_row["sample_source"] == "ha_sync"
+    assert failed_row["inverter_sn"] == sync.INVERTER_SN
+    assert failed_row["physical_soc"] == 20.0
+    assert failed_row["virtual_soc"] is None
+    assert failed_row["drift_pct"] is None
+    assert failed_row["calibration_triggered"] is None
+    assert failed_row["fresh_seconds"] is None
+
+    ok_row = sync._soc_history_row(payload(soc=55, warningCode=0), now=now)
+    assert ok_row["is_held"] == 0
+    assert ok_row["data_quality"] == "OK"
+
+    unknown_body = {k: v for k, v in LIVE.items() if k != "warningCode"}
+    unknown_row = sync._soc_history_row(unknown_body, now=now)
+    assert unknown_row["is_held"] is None
+    assert unknown_row["data_quality"] == "UNKNOWN"
+
+
+def test_sync_writes_soc_history_row_to_temp_db(ha_writes, monkeypatch):
+    import datetime
+    import os
+
+    now = datetime.datetime(2026, 11, 19, 12, 0, tzinfo=datetime.timezone.utc)
+    ok, _event, _state = sync.sync_luxpower(
+        fetch=lambda: payload(soc=20, warningCode=1, batteryColor="red"),
+        now=now,
+    )
+    assert ok is True
+    assert len(ha_writes) == 8
+
+    con = ldb.connect(os.environ["LUXPOWER_DB"])
+    try:
+        rows = con.execute(
+            "select timestamp, sample_source, operating_day, inverter_sn, bank_epoch, "
+            "physical_soc, virtual_soc, drift_pct, calibration_triggered, is_held, "
+            "fresh_seconds, data_quality from soc_history"
+        ).fetchall()
+    finally:
+        con.close()
+    assert rows == [(
+        "2026-11-19T12:00:00+00:00",
+        "ha_sync",
+        "2026-11-19",
+        sync.INVERTER_SN,
+        "unassigned",
+        20.0,
+        None,
+        None,
+        None,
+        1,
+        None,
+        "BMS_DOWN",
+    )]
+
+
+def test_sync_broken_db_logs_warning_without_raising(ha_writes, monkeypatch, capsys, tmp_path):
+    import os
+
+    orig_save = sync.save_state
+
+    def save_then_break_db(state):
+        orig_save(state)
+        monkeypatch.setenv("LUXPOWER_DB", str(tmp_path / "missing-dir" / "broken.db"))
+
+    monkeypatch.setattr(sync, "save_state", save_then_break_db)
+    ok, event, _state = sync.sync_luxpower(fetch=lambda: payload(soc=20, warningCode=1))
+    captured = capsys.readouterr()
+    assert ok is True and event is None
+    assert len(ha_writes) == 8
+    assert "soc_history write failed" in captured.err
+
+    log_file = os.environ["LUXPOWER_LOG"]
+    with open(log_file, encoding="utf-8") as fh:
+        events = [json.loads(line) for line in fh if line.strip()]
+    assert any(
+        e.get("event") == "soc_history_write_failed" and e.get("level") == "WARNING"
+        for e in events
+    ), events
