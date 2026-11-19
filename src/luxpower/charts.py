@@ -336,13 +336,15 @@ def load_comparison_history(db_path=None, days=30, today=None, live_data=None) -
                 entry = _ensure_day(op_day)
                 entry["actual"][hr] += val
                 entry["has_actual"] = True
-                if qual in ("FAULTED", "HELD"):
-                    entry["data_quality"] = qual
+                if qual == "FAULTED":
+                    entry["data_quality"] = "FAULTED"
+                elif qual == "HELD" and entry["data_quality"] != "FAULTED":
+                    entry["data_quality"] = "HELD"
         finally:
             con.close()
 
     # 3. Live HA fallback for today if not yet scored in solar_yield_history
-    today_str = (today or lpc.default_operating_day()).isoformat()
+    today_str = (today or lpc.operating_day_for()).isoformat()
     if live_data:
         entry = _ensure_day(today_str)
         if not entry["has_actual"] and live_data.get("actual_solar"):
