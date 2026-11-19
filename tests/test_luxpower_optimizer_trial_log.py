@@ -302,7 +302,7 @@ def test_evaluate_reads_expected_soc_1530_instead_of_virtual_soc(trial_csv, monk
         lambda env, entity, start, end: soc_samples if entity == t.ENTITY_SOC else [],
     )
 
-    row = t.evaluate({}, day)
+    row = t.evaluate({}, day, events=[])
     assert row["expected_soc_1530"] == 58.4
     assert row["soc_err_pts"] == 1.6
 
@@ -336,7 +336,7 @@ def test_evaluate_with_null_expected_soc_1530_yields_no_error_or_gate(trial_csv,
         lambda env, entity, start, end: soc_samples if entity == t.ENTITY_SOC else [],
     )
 
-    row = t.evaluate({}, day)
+    row = t.evaluate({}, day, events=[])
     assert row["expected_soc_1530"] is None
     assert row["soc_err_pts"] is None
     assert row["forecast_ok"] is None
@@ -414,7 +414,7 @@ def test_read_expectations_prefers_scheduled_pass1_over_replay(trial_csv, monkey
         t, "fetch_history",
         lambda env, entity, start, end: soc_samples if entity == t.ENTITY_SOC else [],
     )
-    graded = t.evaluate({}, day)
+    graded = t.evaluate({}, day, events=[])
     assert graded["expected_soc_1530"] == 61.0
     assert graded["soc_err_pts"] == 1.0
 
@@ -479,3 +479,166 @@ def test_load_ha_env_accepts_explicit_env_file(tmp_path, monkeypatch):
     monkeypatch.setenv("HA_ENV_FILE", str(tmp_path / "other.env"))
     env = t.load_ha_env(ha_env_file=str(explicit))
     assert env == {"HA_URL": "http://explicit.local", "HA_TOKEN": "tok-t53"}
+
+
+# --- P-71: portal fault-window grading and FAULTED persistence split ----------
+
+def _seed_day_expectations(day):
+    from luxpower import db as ldb
+
+    local = datetime.datetime.now().astimezone().tzinfo
+    ldb.write("history", {
+        "timestamp": datetime.datetime.combine(day, datetime.time(2, 0), tzinfo=local).isoformat(),
+        "execution_pass": "PASS_1_MORNING",
+        "physical_soc": 21.0,
+        "virtual_soc": 21.0,
+        "expected_soc_1530": 44.4,
+        "solar_forecast_today_kwh": 10.0,
+        "target_cutoff_soc": 21.0,
+        "ac_charge_action": "DISABLED",
+        "exportable_surplus_kwh": 0.0,
+        "export_target_watts": 0,
+        "arbitrage_viable": True,
+        "estimated_savings_gbp": 0.50,
+        "status": "EXECUTED_SUCCESS",
+        "forecast_parser_version": str(t.lpc.FORECAST_PARSER_VERSION),
+    })
+    ldb.write("history", {
+        "timestamp": datetime.datetime.combine(day, datetime.time(15, 30), tzinfo=local).isoformat(),
+        "execution_pass": "PASS_2_EVENING",
+        "physical_soc": 20.0,
+        "virtual_soc": 44.4,
+        "solar_forecast_today_kwh": 10.0,
+        "target_cutoff_soc": 20.0,
+        "ac_charge_action": "DISABLED",
+        "exportable_surplus_kwh": 5.0,
+        "export_target_watts": 1500,
+        "arbitrage_viable": True,
+        "estimated_savings_gbp": 0.70,
+        "status": "EXECUTED_SUCCESS",
+        "forecast_parser_version": str(t.lpc.FORECAST_PARSER_VERSION),
+    })
+
+
+def _mock_ha_series(day, soc_hm_vals):
+    local = datetime.datetime.now().astimezone().tzinfo
+
+    def at(hh, mm):
+        return datetime.datetime.combine(day, datetime.time(hh, mm), tzinfo=local)
+
+    soc_samples = [(at(hh, mm), val) for hh, mm, val in soc_hm_vals]
+    solar_samples = [(at(10, 0), 2000.0), (at(12, 0), 0.0)]
+    export_samples = [(at(16, 0), 1000.0), (at(18, 0), 0.0)]
+    import_samples = [(at(2, 0), 500.0), (at(4, 0), 0.0)]
+
+    def fetch(env, entity, start, end):
+        if entity == t.ENTITY_SOC:
+            return soc_samples
+        if entity == t.ENTITY_SOLAR:
+            return solar_samples
+        if entity == t.ENTITY_EXPORT:
+            return export_samples
+        if entity == t.ENTITY_IMPORT:
+            return import_samples
+        return []
+
+    return fetch
+
+
+def test_evaluate_faulted_day_stores_faulted_and_nulls_derived_fields(trial_csv, monkeypatch):
+    day = datetime.date(2026, 11, 18)
+    _seed_day_expectations(day)
+    # 18 Nov SoC moved briefly during the 30 min gap between W000 faults, so
+    # soc_liveness alone is MEASURED while the portal W000 overlap is ~23.5h.
+    monkeypatch.setattr(
+        t, "fetch_history",
+        _mock_ha_series(day, [(0, 0, 21.0), (10, 51, 18.0), (11, 3, 19.0), (11, 12, 20.0), (18, 0, 20.0)]),
+    )
+    events = [
+        {
+            "id": "71007422",
+            "event": "W000",
+            "status": "CLOSE",
+            "startTime": "2026-11-18 11:19:59",
+            "renormalTime": "2026-11-19 08:59:42",
+        },
+        {
+            "id": "70471779",
+            "event": "W000",
+            "status": "CLOSE",
+            "startTime": "2026-11-11 20:19:26",
+            "renormalTime": "2026-11-18 10:50:07",
+        },
+    ]
+
+    row = t.evaluate({}, day, events=events)
+    stored = t.read_logged_row(day)
+
+    for rec in (row, stored):
+        assert rec["data_quality"] == "FAULTED"
+        assert "W000 23.5h in day (#70471779, #71007422)" in rec["notes"]
+        assert "SOC_UNSCORED" in rec["notes"]
+        for nulled in ("solar_err_pct", "soc_err_pts", "export_err_pct",
+                       "cash_err_gbp", "forecast_ok", "stage1_gate"):
+            assert rec[nulled] is None, f"{nulled} must be null on a FAULTED day"
+        assert rec["expected_solar_kwh"] == 10.0
+        assert rec["actual_solar_kwh"] == 4.0
+        assert rec["expected_soc_1530"] == 44.4
+        assert rec["actual_soc_1530"] == 20.0
+        assert rec["expected_export_kwh"] == 5.0
+        assert rec["actual_export_kwh_peak"] == 2.0
+        assert rec["expected_savings_gbp"] == 1.2
+        assert rec["actual_cash_gbp"] is not None
+        assert rec["peak_import_kwh"] is not None
+        assert rec["min_soc_evening"] == 20.0
+
+    ok, considered, _ = t.stage1_gate()
+    assert (ok, considered) == (0, 0)
+
+
+def test_evaluate_portal_error_fails_closed_as_faulted(trial_csv, monkeypatch):
+    day = datetime.date(2026, 11, 18)
+    _seed_day_expectations(day)
+    monkeypatch.setattr(
+        t, "fetch_history",
+        _mock_ha_series(day, [(2, 0, 41.0), (15, 30, 45.0), (18, 0, 35.0)]),
+    )
+
+    def boom():
+        raise RuntimeError("portal unreachable")
+
+    monkeypatch.setattr(t, "_fetch_portal_events", boom)
+
+    row = t.evaluate({}, day)
+    stored = t.read_logged_row(day)
+
+    for rec in (row, stored):
+        assert rec["data_quality"] == "FAULTED"
+        assert "PORTAL_UNREADABLE: portal unreachable" in rec["notes"]
+        for nulled in ("solar_err_pct", "soc_err_pts", "export_err_pct",
+                       "cash_err_gbp", "forecast_ok", "stage1_gate"):
+            assert rec[nulled] is None
+        assert rec["actual_soc_1530"] == 45.0
+        assert rec["actual_solar_kwh"] == 4.0
+
+
+def test_evaluate_empty_events_changes_nothing(trial_csv, monkeypatch):
+    day = datetime.date(2026, 10, 20)
+    _seed_day_expectations(day)
+    monkeypatch.setattr(
+        t, "fetch_history",
+        _mock_ha_series(day, [(2, 0, 41.0), (15, 30, 46.0), (18, 0, 35.0)]),
+    )
+
+    row = t.evaluate({}, day, events=[])
+    stored = t.read_logged_row(day)
+
+    for rec in (row, stored):
+        assert rec["data_quality"] == "MEASURED"
+        assert rec["soc_err_pts"] == 1.6
+        assert bool(rec["forecast_ok"]) is True
+        assert rec["solar_err_pct"] == -60.0
+        assert rec["export_err_pct"] == -60.0
+        assert rec["cash_err_gbp"] is not None
+        assert "W000" not in rec["notes"]
+        assert "PORTAL_UNREADABLE" not in rec["notes"]

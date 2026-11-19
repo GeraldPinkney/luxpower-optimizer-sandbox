@@ -80,6 +80,10 @@ checked. The gate selects the last four **qualifying** rows, which need not be
 consecutive, and tests whether each absolute 15:30 SoC error is at most five
 percentage points. It is a report, not an enforced write interlock.
 
+A known-fault overlap of at least 1 hour (`>= 1.0 h`) over the operating day
+also marks the day `FAULTED` even when the SoC sensor moves, and `notes`
+carries the overlap hours and contributing portal event IDs.
+
 **Known blocker:** `stage1_gate()` currently accepts parser `2`/`2.0` only;
 `luxpower_optimizer.py` stamps new forecasts as version `3`. A v3 row cannot
 count, while an otherwise qualifying v2 row can. Fix and regression-test this

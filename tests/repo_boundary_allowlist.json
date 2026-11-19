@@ -156,6 +156,11 @@
     "owner": "optimizer",
     "reason": "P-64 SQLite contract: schema apply, row upserts, source import and parity"
   },
+  "src/luxpower/fault_window.py": {
+    "role": "library",
+    "owner": "optimizer",
+    "reason": "P-71 pure portal fault-window overlap calculation shared by trial_log and trial_heartbeat"
+  },
   "src/luxpower/forecast_daily_review.py": {
     "role": "library",
     "owner": "optimizer",
@@ -270,6 +275,11 @@
     "role": "test",
     "owner": "optimizer",
     "reason": "P-64 dual-write invariants: disabled no-op, idempotent runs, fail-soft on bad DB/schema"
+  },
+  "tests/test_fault_window.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "P-71 pure portal fault-window overlap tests"
   },
   "tests/test_faulted_quarantine.py": {
     "role": "test",
