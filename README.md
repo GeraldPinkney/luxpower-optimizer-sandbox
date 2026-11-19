@@ -177,6 +177,7 @@ deliberately absent — it changes without a commit, so read it from the job sto
 | 08:00 daily | `luxpower_trial_log.sh` | LuxPower Optimizer Trial Log (Stage 0) |
 | 09:00 daily | `bin/shadow_forecast.py` | LuxPower shadow forecast score |
 | 09:20 daily | `forecast_daily_review.sh` | Forecast performance daily review (P-41) |
+| 09:40 daily | `verify_daily_catchup_daily.sh` | LuxPower store freshness gate (P-64) |
 | 15:30 daily | `luxpower_sim_pass2.sh` | LuxPower Optimizer Simulation - Pass 2 |
 | 21:05 daily | `bin/charts.py` | Solar dashboard render + Nextcloud publish |
 | 08:00 & 22:30 daily | `bin/post_analysis.py` | Post-pass expected vs. actual DB metrics, HA sensor & performance page |
@@ -191,7 +192,7 @@ Times are scheduler-local (Europe/London), so they shift between GMT and BST.
 |---|---|
 | `bin/` | thin entry points, cron and manual (`watch.py`, `ha_sync.py`, `optimizer.py`, `trial_log.py`, `trial_heartbeat.py`, `shadow_forecast.py`, `charts.py`, `solar_page.py`, `post_analysis.py`, `sync_nextcloud_log.py`, `verify_daily_catchup.py`, `forecast_plane_probe.py`, `forecast_daily_review.py`) |
 | `src/luxpower/` | importable library package (`optimizer.py`, `common.py`, `db.py`, `trial_log.py`, `ha_sync.py`, `watch.py`, `trial_heartbeat.py`, `shadow_forecast.py`, `forecast_live_shadow.py`, `forecast_plane_probe.py`, `forecast_daily_review.py`, `charts.py`, `solar_page.py`, `post_analysis.py`, `verify_daily_catchup.py`, `ha.py`) |
-| `*.sh` | cron shell wrappers calling `bin/optimizer.py`, `bin/trial_log.py`, `bin/forecast_plane_probe.py`, `bin/forecast_daily_review.py`, `bin/solar_page.py` |
+| `*.sh` | cron shell wrappers calling `bin/optimizer.py`, `bin/trial_log.py`, `bin/forecast_plane_probe.py`, `bin/forecast_daily_review.py`, `bin/solar_page.py`, `bin/verify_daily_catchup.py` |
 | `*_watchdog.py`, `container_update_check.py`, `github_device_auth_poll.py` | five-line `/opt/data/ops/` compatibility shims at repo root; `bin/sync_nextcloud_log.py` delegates to `/opt/data/nextcloud-tools/` |
 | `tools/` | human-run write-path probes (`probe_write_path.py`, `test_write_propagation.py`, `test_forced_discharge_write.py`) |
 | `tests/` | pytest suites (one file per module), fixtures and the golden planner fixture |
