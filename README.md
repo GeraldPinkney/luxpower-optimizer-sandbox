@@ -252,6 +252,9 @@ jq -r 'select(.level!="INFO") | "\(.ts) \(.level) \(.script) \(.event)"' logs/lu
   read-only) — that directory is Hermes's, not a repo artefact, and deleting it only makes
   Hermes re-copy it. The stale duplicate at `/opt/data/whatsapp-bridge` was removed on
   12 Nov 2026; nothing read it.
+- [Return-to-service runbook](docs/return-to-service.md) — what to do after the HANCHU
+  whole-bank replacement, stage by stage, with the job order and the numbers that count
+  as proof (P-42).
 - [Historical refactoring review](docs/archive/refactoring-review-2026-11.md),
   [historical repo-structure review](docs/archive/repo-structure-review-2026-11.md),
   [historical installer handoff](docs/installer-battery-fault-checklist.md),

@@ -71,6 +71,9 @@ with the owner rather than silently clearing it or resuming cron. A paused event
 notify of a new or recovered event while paused, and then the heartbeat's fault context is missing
 too.
 
+For the step-by-step recovery sequence once the fault window closes, follow
+the [return-to-service runbook](return-to-service.md).
+
 ## Trial and Stage 1 gate
 
 A trial operating day is 02:00 local to 02:00 the next day. The harness tags a
