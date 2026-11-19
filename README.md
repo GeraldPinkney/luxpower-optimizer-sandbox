@@ -7,26 +7,36 @@ not automatically write inverter settings**. A Stage 2 executor is not deployed.
 Manual write-proof tools exist and can change settings: do not run them without
 explicit owner approval, even during an outage. See [control-path evidence](docs/stage2-control-path.md).
 
-## Operational status (snapshot: 7 Nov 2026)
+## Operational status (snapshot: 19 Nov 2026)
 
-The W000 battery communication fault remains open according to the latest daily
-review. The morning and evening passes and trial log are paused; do not resume
-or change inverter settings without the owner's approval and a verified return
-to service. The known-outage window ended 31 Oct; its expiry does **not** mean
-the battery recovered. The active-event watcher is also paused (owner-requested
-one-week pause from 2 Nov); this is a monitoring gap, and the trial heartbeat does
-not independently alert on that watcher's pause.
-Check the current job store and telemetry rather than treating this dated snapshot
-as live state. [Outage lifecycle and restart blockers](docs/outage-lifecycle.md)
-distinguishes operator policy from checks implemented in code.
+The W000 battery BMS communication fault is still open: the portal reports it
+as an active, unrecovered event, with the last recorded cycles on 11 Nov. The
+HANCHU bank goes back as a whole unit under warranty; the installer is away
+until 28 Nov and there is no booked date. Until it is replaced the system is
+read-only - no Stage 2 executor is deployed and nothing here writes inverter
+settings.
 
-**Known trial blocker:** the deployed Stage 1 gate accepts only parser-v2 rows,
-but the planner stamps parser v3. A qualifying v3 day is rejected and a v2 day
-can still count. At the 7 Nov snapshot the five stored trial rows have v1 or
-blank version stamps, so none qualifies; the v2 acceptance is a latent risk. The
-gate is advisory, not a control interlock; do not use its
-verdict to authorise Stage 2. Correct and test this mismatch separately before
-resuming the trial or considering writes.
+The SoC/voltage pair is not credible while the fault is live: SoC has read
+20.0 % since the W000 event on 18 Nov 11:19 while the pack reports 52.4 V, so
+treat every SoC-dependent number (planner, post-analysis, trial rows) as
+suspect (P-63).
+
+The read-only jobs are enabled and running: HA sync every 2 m, Pass 1 02:00,
+Pass 2 15:30, trial log 08:00, and the hourly heartbeat, which resumed on
+19 Nov 08:13. The active-event watcher stays disabled (owner decision,
+11 Nov 18:15): the heartbeat notices a run that stops happening, not a new
+portal event.
+
+Check the job store and telemetry for live state rather than treating this
+dated snapshot as one. [Outage lifecycle and restart blockers](docs/outage-lifecycle.md)
+separates operator policy from the checks in code; P-62 and P-42 on the board
+own the fault and the return-to-service runbook.
+
+**Stage 1 gate:** advisory, not a control interlock. It accepts only rows
+stamped with the current forecast-parser version
+(`is_current_forecast_parser`), so the old v2-versus-v3 mismatch no longer
+rejects a qualifying day; rows stamped v1 or blank still do not qualify. Its
+verdict is an input to the 4/4 decision, never an authorisation for Stage 2.
 
 ## How the planner and measurements work
 
@@ -44,19 +54,25 @@ resuming the trial or considering writes.
   3,600 W; the overlapping south baseline is excluded, not added. The fit is an
   evidence-based forecast configuration, not a battery-capacity measurement.
 - `logs/forecast_plane_groups.json` is **gitignored runtime configuration**.
-  If it is missing or unreadable, the planner warns on stderr and falls back to
-  summing **all** Forecast.Solar entries, which can double-count the roof. Check
-  that the live file exists and is correct before trusting the forecast. The
-  configuration path is relative to the checkout: a fresh worktree without its
-  own `logs/forecast_plane_groups.json` also falls back to all entries. Calibration
-  uses current-parser rows only, excludes `NO_PASS1_ROW` and forecasts ≤0.5 kWh,
-  takes at most the latest 14 ratios, defaults to 1.0 below three usable rows, and
-  clamps the median to 0.6–1.8.
-- Shadow scoring snapshots a solar forecast and later compares it with measured
-  PV generation. It makes no inverter writes or optimizer pass and stores results
-  separately (`logs/luxpower_shadow_capture.csv` and `logs/luxpower_shadow_score.csv`).
-  Its `SHADOW` rows do not count as trial days; battery-dependent fields are blank.
-  Per-plane probes also record separate evidence, not control actions.
+  If it is missing, unreadable, or names no entries, the planner warns on
+  stderr and uses the in-code `FORECAST_FALLBACK_GROUP` - the same two EW
+  entries at `forecast_scale` 1.0 and the 3,600 W cap - and raises rather
+  than forecasting if even that list is empty. It no longer sums every
+  Forecast.Solar entry; that fallback caused the P-46 over-forecast (>2x on
+  the measured day). A fresh worktree without its own
+  `logs/forecast_plane_groups.json` therefore plans on EW x1.0, not the
+  deployed fit, so its output is not comparable with a deployed run.
+- Calibration uses current-parser rows only, excludes `NO_PASS1_ROW` and
+  forecasts <=0.5 kWh, takes at most the latest 14 ratios, defaults to 1.0
+  below three usable rows, and clamps the median to 0.6-1.8.
+- Shadow scoring snapshots a solar forecast and later compares it with
+  measured PV generation. It makes no inverter writes and no optimizer pass,
+  and keeps its rows in the store of record (`forecast_live_shadow_capture`
+  and `forecast_live_shadow_score` in `logs/luxpower.db`); the `logs/*.csv`
+  names survive in the code only as table keys. Its `SHADOW` rows do not
+  count as trial days and battery-dependent fields are blank. Per-plane
+  probes record the same kind of evidence in `forecast_planes_capture` and
+  `forecast_planes_scores`; neither is a control action.
 
 ## Engine policy and formulas
 
@@ -80,10 +96,6 @@ The optimization engine prioritizes **Minimizing Grid Spend** above **Maximizing
 3. **Hierarchy Principle:**
    - **Spend Minimization > Export Payout:** Avoiding peak import spend (saving ~35p–40p/kWh) yields higher net financial benefit than exporting battery energy for payout (25p/kWh) when accounting for round-trip efficiency losses.
 
-### Backup before a run
-- Copy `/opt/data/scripts/src/luxpower/optimizer.py` to `/opt/data/scripts/backups/optimizer.py.bak.$(date +%Y%m%dT%H%M%S)`.
-- Ensure fallback restoration path is verified.
-
 ### SoC drift calibration
 - Update `PASS_2_EVENING` in `src/luxpower/optimizer.py` to compare `virtual_soc_1530` with live `sensor.luxpower_battery_soc`.
 - If drift $> 5\%$, re-calculate available discharge energy based on physical reality, logging the calibration event.
@@ -99,28 +111,48 @@ The optimization engine prioritizes **Minimizing Grid Spend** above **Maximizing
 - Fall back gracefully to `IMPORT_TARIFF_OFFPEAK_P = 16.09` and `EXPORT_TARIFF_PEAK_P = 30.16` if HA sensors are unavailable.
 
 ### Load profile
-- Update `get_historical_load_profile()` to compute hourly **median** values instead of simple mean over rolling 7 days.
-- Filter out isolated transient spikes ($>3.5\text{ kW}$ lasting $<15\text{ mins}$) to keep baseload estimation stable.
+- `get_historical_load_profile()` integrates measured consumption for each
+  hour of the last `days` days - time-weighted, so a two-minute kettle spike
+  contributes its 0.05 kWh, not 3.0 kWh - and takes a recency-weighted blend
+  of the `recent_days` median and the full-window median. One unusual day
+  cannot skew it, and recent heating or EV shifts still move it.
+- Samples above `MAX_PLAUSIBLE_LOAD_W` are dropped as sensor glitches;
+  nothing else is discarded, because dropping real load biases the profile
+  low. There is no separate transient-spike filter.
 
-### Test and rollback procedure
+## Tests and rollback
 
-*As written in Oct 2026. Two corrections: the suites run under
-`/opt/data/venvs/luxpower-tests/bin/python3` (the interpreter the tests are installed in),
-and step 4 names `luxpower_post_analysis.py`, which is TASK-5 and is not built yet.*
+Run the suite from a worktree under test, not the deployment checkout: a case
+that resolves a state path at call time writes the live `.luxpower_*.json` (two of
+the TASK-37 leaks were found that way), and the deployment tree is what cron
+executes. pytest lives in its own venv on the same interpreter as cron (3.13.5):
 
-#### Test sequence
-0. **Full suites (always the venv interpreter - system python3 lacks `websockets`):**
-   `tests/test_luxpower_optimizer.py`, `tests/test_luxpower_optimizer_forecast.py`,
-   `tests/test_luxpower_optimizer_trial_log.py`, `tests/backtest_twin_accuracy.py`
-1. **Syntax & Imports:** `/opt/hermes/.venv/bin/python3 -m py_compile /opt/data/scripts/bin/optimizer.py /opt/data/scripts/src/luxpower/optimizer.py`
-2. **Dry Run Pass 1:** `/opt/hermes/.venv/bin/python3 /opt/data/scripts/bin/optimizer.py PASS_1_MORNING`
-3. **Dry Run Pass 2:** `/opt/hermes/.venv/bin/python3 /opt/data/scripts/bin/optimizer.py PASS_2_EVENING`
-4. **Analysis Script Probe:** `/opt/data/venvs/luxpower-tests/bin/python /opt/data/scripts/bin/post_analysis.py`
-5. **JSON & CSV Integrity:** Verify output formatting and sensor state updates in Home Assistant.
+```sh
+/opt/data/venvs/luxpower-tests/bin/python -m pytest -q
+/opt/data/venvs/luxpower-tests/bin/python tests/test_repo_boundary.py
+```
 
-#### Rollback
-- If any test exits with non-zero exit code or fails validation, automatically restore `/opt/data/scripts/src/luxpower/optimizer.py` from backup.
-- Clean up any temporary files created during testing.
+The gate is `0 failed` and exactly one skip - the frozen-SoC check, parked
+until the bank is replaced. A `liveseed` case going red is a finding, not
+noise: check the store before assuming the code changed. `AGENTS.md` carries the
+rest of the contract: the byte-identical planner fixture, an allowlist entry for
+every tracked script, and no ResourceWarning leaks.
+
+The deployment tree has no suite of its own. Its gate is cron plus the P-64
+store check, run by hand from `/opt/data/scripts`:
+
+```sh
+/opt/data/venvs/luxpower-tests/bin/python bin/verify_daily_catchup.py
+```
+
+Rollback is git: revert the merge on `main` and fast-forward the deployment
+checkout. Copying `optimizer.py` into `backups/` before a run is
+belt-and-braces only; `backups/` keeps the pre-deploy tarballs.
+
+The golden planner fixture must remain byte-identical for documentation-only or
+behaviour-preserving work. `tests/test_repo_boundary.py` checks that each tracked
+Python/shell script is reachable from cron or classified; untracked files are not
+covered.
 
 ## Scheduled jobs
 
@@ -148,22 +180,22 @@ deliberately absent — it changes without a commit, so read it from the job sto
 | 15:30 daily | `luxpower_sim_pass2.sh` | LuxPower Optimizer Simulation - Pass 2 |
 | 21:05 daily | `bin/charts.py` | Solar dashboard render + Nextcloud publish |
 | 08:00 & 22:30 daily | `bin/post_analysis.py` | Post-pass expected vs. actual DB metrics, HA sensor & performance page |
-| one-shot | `bin/verify_daily_catchup.py` | P-64 close-out check |
 
 Prompt jobs (the daily kanban review, the Nextcloud log reviews and the resume
 reminders) carry no script and are not listed here.
+Times are scheduler-local (Europe/London), so they shift between GMT and BST.
 
 ## Repository map
 
 | Path | What lives there |
 |---|---|
-| `bin/` | thin cron entry points (`watch.py`, `ha_sync.py`, `optimizer.py`, `trial_log.py`, `trial_heartbeat.py`, `shadow_forecast.py`, `charts.py`, `solar_page.py`, `sync_nextcloud_log.py`, `verify_daily_catchup.py`, `forecast_plane_probe.py`, `forecast_daily_review.py`) |
-| `src/luxpower/` | importable library package (`optimizer.py`, `common.py`, `db.py`, `trial_log.py`, `ha_sync.py`, `watch.py`, `trial_heartbeat.py`, `shadow_forecast.py`, `forecast_live_shadow.py`, `forecast_plane_probe.py`, `forecast_daily_review.py`, `charts.py`, `solar_page.py`, `verify_daily_catchup.py`, `ha.py`) |
-| `*.sh` | cron shell wrappers calling `bin/optimizer.py`, `bin/trial_log.py`, `bin/forecast_plane_probe.py`, `bin/forecast_daily_review.py` |
+| `bin/` | thin entry points, cron and manual (`watch.py`, `ha_sync.py`, `optimizer.py`, `trial_log.py`, `trial_heartbeat.py`, `shadow_forecast.py`, `charts.py`, `solar_page.py`, `post_analysis.py`, `sync_nextcloud_log.py`, `verify_daily_catchup.py`, `forecast_plane_probe.py`, `forecast_daily_review.py`) |
+| `src/luxpower/` | importable library package (`optimizer.py`, `common.py`, `db.py`, `trial_log.py`, `ha_sync.py`, `watch.py`, `trial_heartbeat.py`, `shadow_forecast.py`, `forecast_live_shadow.py`, `forecast_plane_probe.py`, `forecast_daily_review.py`, `charts.py`, `solar_page.py`, `post_analysis.py`, `verify_daily_catchup.py`, `ha.py`) |
+| `*.sh` | cron shell wrappers calling `bin/optimizer.py`, `bin/trial_log.py`, `bin/forecast_plane_probe.py`, `bin/forecast_daily_review.py`, `bin/solar_page.py` |
 | `*_watchdog.py`, `container_update_check.py`, `github_device_auth_poll.py` | five-line `/opt/data/ops/` compatibility shims at repo root; `bin/sync_nextcloud_log.py` delegates to `/opt/data/nextcloud-tools/` |
 | `tools/` | human-run write-path probes (`probe_write_path.py`, `test_write_propagation.py`, `test_forced_discharge_write.py`) |
-| `tests/` | pytest suites (`pythonpath = src` in `pytest.ini`), plus the golden planner fixture |
-| `docs/` | design notes, reviews and the DB schema |
+| `tests/` | pytest suites (one file per module), fixtures and the golden planner fixture |
+| `docs/` | design notes, dated code reviews (`docs/reviews/`), archived reviews and the DB schema |
 | `logs/` | runtime store and logs (gitignored) |
 | `backups/` | timestamped backups and pre-deploy tarballs (gitignored) |
 
@@ -198,13 +230,13 @@ jq -r 'select(.level!="INFO") | "\(.ts) \(.level) \(.script) \(.event)"' logs/lu
 ## Repository and operations
 
 - `src/luxpower/optimizer.py` — planner, forecast parser and policy constants.
-- `src/luxpower/common.py` — shared history, tariff and CSV-schema helpers.
+- `src/luxpower/common.py` — shared history, tariff and schema helpers.
 - `src/luxpower/trial_log.py` — trial measurement and advisory Stage 1 gate.
 - `src/luxpower/trial_heartbeat.py` — once-per-condition alerts and recovery notices.
 - `src/luxpower/shadow_forecast.py`, `src/luxpower/forecast_plane_probe.py` — solar-only evidence.
 - `src/luxpower/ha_sync.py`, `src/luxpower/watch.py` — HA telemetry and event alerts.
 - `tools/` — diagnostics and manual probes; some probes can write.
-- `tests/` — standalone test scripts and golden planner fixture.
+- `tests/` — pytest suites (one file per module) and the golden planner fixture.
 - The board is **not here.** It is GitHub Project #4 `OptimusPrime` plus the issues in this
   repository. The CSV board repository, `GeraldPinkney/scripts-board`, was archived on
   17 Nov 2026 and is read-only; this repo keeps only the code the board talks about.
@@ -219,8 +251,10 @@ jq -r 'select(.level!="INFO") | "\(.ts) \(.level) \(.script) \(.event)"' logs/lu
   read-only) — that directory is Hermes's, not a repo artefact, and deleting it only makes
   Hermes re-copy it. The stale duplicate at `/opt/data/whatsapp-bridge` was removed on
   12 Nov 2026; nothing read it.
-- [Historical refactoring review](docs/refactoring-review.md) and
-  [historical installer handoff](docs/installer-battery-fault-checklist.md).
+- [Historical refactoring review](docs/archive/refactoring-review-2026-11.md),
+  [historical repo-structure review](docs/archive/repo-structure-review-2026-11.md),
+  [historical installer handoff](docs/installer-battery-fault-checklist.md),
+  and [dated code reviews](docs/reviews/README.md).
 
 Cron executes the **working tree** at `/opt/data/scripts`, not an abstract commit.
 Keep it on `main`; make changes in a separate worktree, test, use a PR, then
@@ -231,111 +265,6 @@ carries a literal (TASK-36). A missing key fails the job with one line naming th
 rather than logging in with an empty password. The old literals remain in git history
 by owner decision - rotation, not deletion, is what would retire them.
 
-Run the suite from the worktree under test. pytest lives in its own venv on the
-same interpreter as cron (3.13.5) so the runtime packages are present without
-adding test tooling to the Hermes venv:
-
-```sh
-/opt/data/venvs/luxpower-tests/bin/python -m pytest -q
-```
-
-Run it from a **worktree**, not the deployment checkout: the suites resolve their
-state files relative to the repo root, so running them in `/opt/data/scripts` rewrites
-live `.luxpower_*.json`. The shim skips in the deployment tree for that reason. The
-deployment tree's own gate is the P-64 close-out check and cron itself.
-
-Converted so far: `test_ha_sync_guard`, `test_portal_credentials`,
-`test_ha_primitives` (TASK-39) and the watchdog + heartbeat family (TASK-40) -
-`test_luxpower_watch`, `test_faulted_quarantine`, and `test_trial_heartbeat` split
-three ways by concern: core alert lifecycle and `main()` persistence,
-`test_trial_heartbeat_passes` for the operating-day `pass_missing` state machine, and
-`test_trial_heartbeat_fault` for the derived known-fault window. These run as
-ordinary pytest cases; the shared scenario harness is `tests/heartbeat_harness.py`,
-because each case owns its tmp tree instead of inheriting the state the previous
-case wrote.
-
-Optimizer core (TASK-41): `test_luxpower_optimizer` (the twelve numbered blocks, with
-cases 3 and 4 marked `live` because they exercise the real pipeline - `-m "not live"`
-runs the rest offline), `test_luxpower_optimizer_trial_log`, `test_history_csv_schema`,
-`test_stage1_gate_parser`, and `test_planner_golden`, whose seven scenarios are now
-seven cases against an untouched fixture (`python3 tests/test_planner_golden.py
---update` still re-captures it, manually). Converting the optimizer suite also
-stopped it writing real backups into `/opt/data/scripts/backups` - `BACKUP_DIR` is
-sandboxed to `tmp_path` now, which is where the 250-odd accumulated files came from.
-
-The store family (TASK-42): `test_db_mirror` and `test_phase2_forecast_store`
-(the migration suite went with its tool in TASK-60). These used to seed
-themselves from the live tree, so on a clean checkout they skipped and their case count
-depended on production data. They now run against `tests/fixtures/store_sample` - a
-frozen, reviewed slice of real artifacts plus four deliberately constructed rows (see
-that directory's README for provenance and for which rows are load-bearing). One case
-keeps a live view: `test_the_live_tree_still_imports_cleanly` is marked `liveseed`, reads
-`LUXPOWER_LIVE` read-only, skips when there is no deployment tree, and is deselected by
-`-m "not live and not liveseed"`.
-
-The forecast family (TASK-43): `test_forecast_plane_probe` and
-`test_forecast_daily_review` were already written as test functions and only needed
-`tmp_path` and their runners removed. `test_shadow_forecast`,
-`test_forecast_group_filter` and `test_luxpower_optimizer_forecast` were `check()`
-runners and are now ordinary cases. `test_forecast_live_shadow` was one 483-line
-unittest module covering three concerns, and is split accordingly:
-`test_forecast_live_shadow_capture` (the operating window, the incumbent curve, the
-Open-Meteo request, the measured actuals), `..._fit` (which days may train the candidate
-and the curve it produces) and `..._score` (pairing both forecasts to one measured curve,
-the comparison summary, the idempotent run). Two things in that family were not doing
-what they claimed: `test_luxpower_optimizer_forecast` put `/opt/data/scripts` on
-`sys.path`, so in a worktree it verified the deployment module rather than the checkout,
-and the group-filter check labelled "the live group config resolves" re-read the runner's
-own temp config, so it would have passed with the deployed config missing. The first now
-imports from the checkout; the second is a `liveseed` case that reads the deployment file
-by path and skips without one.
-
-The board and platform family (TASK-44): `test_repo_boundary`, `test_atomic_write_json` and
-`test_p64_catchup`. The board's own suites (`test_kanban`, `test_board_render`) left with the
-board in TASK-59. Three things changed beyond the mechanics:
-
-- **The board of record is no longer in this repo.** `board/` was a stale copy (62 cards
-  against 78) and `test_board_render` was asserting that a stale copy was
-  self-consistent. The board then left entirely in TASK-59: it is its own repository,
-  `GeraldPinkney/scripts-board` (archived 17 Nov 2026 — the board is now GitHub Project #4
-  `OptimusPrime`), and this repo no longer carries the renderer or its tests.
-- **`test_p64_catchup` no longer writes to the live tree.** It used to append a byte to
-  the live `logs/luxpower_optimizer_trial.csv`, bump its mtime and rewrite the live
-  baseline, restoring in a `finally` — a crash there left the live trial CSV modified.
-  The frozen-file cases now run on a tmp root with its own `logs/` and baseline, and the
-  parity cases run on the `store_sample` fixture. The healthy-store verdict stays a
-  `liveseed` monitor and is expected to be red while P-62 keeps the jobs paused.
-- **`test_repo_boundary` has tests of its own.** It is still a gate script (`check()` and
-  `main()` unchanged, the shim and manual runs still call it), but each error class is
-  now pinned by a case on a synthetic repo. Writing them found that the `JOB_DRIFT`
-  branch is unreachable: a file whose job runs it is reachable, so it never reaches the
-  classification loop.
-
-## The conversion scaffolding is gone (TASK-37 close-out)
-
-`tests/test_legacy_shim.py`, the `LEGACY_SUITES` list, `collect_ignore`, the `CONVERTED`
-registry and the autouse `isolated_state_paths` redirect have all been deleted.
-
-What replaced the redirect is an **opt-in** fixture, `isolated_state`, and six files
-declare that they need it with `pytestmark = pytest.mark.usefixtures("isolated_state")`:
-`test_luxpower_watch`, `test_db_mirror`, `test_luxpower_optimizer_trial_log`,
-`test_trial_heartbeat`, `test_forecast_daily_review` and `test_luxpower_optimizer`. The
-dependency is now visible per file instead of global.
-
-That distinction is the whole point of the close-out. Deleting the autouse fixture and
-running in a worktree still passed - and running in the **deployment** tree failed 15
-cases, because the production code resolves these paths at call time from the repo root:
-a real `.luxpower_alert_mute.json`, a real store, real logs. The redirect had been hiding that ambient dependency, not
-preventing a write. Two smaller leaks surfaced the same way:
-`test_ha_sync_guard.test_stdout_contract` calls `run_cli()`, which takes no state path and
-resolves `sync.STATE_FILE` at call time, so it wrote `.luxpower_sync_state.json` into the
-repo root; it now monkeypatches that constant to `tmp_path`.
-
-The proof is now both trees: `pytest -q` in a worktree and in the deployment tree both
-give 392 passed / 1 failed (the real P-62 store verdict), and the deployment tree's state
-files, logs, store row counts and backups directory are byte-identical across the run.
-
-The golden planner fixture must remain byte-identical for documentation-only or
-behaviour-preserving work. `tests/test_repo_boundary.py` checks that each tracked
-Python/shell script is reachable from cron or classified; untracked files are not
-covered.
+How each legacy suite became a pytest case, and the leaks that conversion
+exposed, is recorded in
+[docs/archive/test-conversion-history.md](docs/archive/test-conversion-history.md).

@@ -1,11 +1,10 @@
 # Script inventory and repository boundary (P-37)
 
-This directory is a **deploy target**, not a single system. On 7 Nov 2026 Hermes
-cron had 13 script-backed jobs here, belonging to the LuxPower optimizer and
-other home infrastructure; job states below are a dated snapshot, not live status.
-Until P-37 that boundary was not documented, and the refactoring round
-(R1–R7) could not see it because it asked "is this code good?", never "is this code part of this
-system?".
+This directory is a **deploy target**, not a single system. Hermes cron runs
+17 jobs from 16 scripts here (19 Nov 2026), belonging to the LuxPower
+optimizer and other home infrastructure. Until P-37 that boundary was not
+documented, and the refactoring round (R1-R7) could not see it because it
+asked "is this code good?", never "is this code part of this system?".
 
 `tests/test_repo_boundary.py` now enforces the answer. Every tracked `.py`/`.sh` must be reachable
 by import from a cron entry point or classified in `tests/repo_boundary_allowlist.json` with a role
@@ -14,36 +13,27 @@ and a file nothing runs or owns.
 
 ## Cron-deployed (the reason this matters)
 
-| script | job | schedule | domain |
-|---|---|---|---|
-| `bin/watch.py` | `6ae0822d5f69` LuxPower active-event alert | hourly *(paused)* | optimizer |
-| `bin/ha_sync.py` | `142cc16de963` LuxPower HA Sync | every 2m | optimizer |
-| `bin/trial_heartbeat.py` | `f225ccf978c6` trial heartbeat | hourly | optimizer |
-| `bin/shadow_forecast.py` | `7ffcd69b9010` shadow forecast score | 09:00 daily | optimizer |
-| `forecast_plane_probe_daily.sh` | `8d9a3e13be9b` per-plane scoring | 00:10 daily | optimizer |
-| `forecast_daily_review.sh` | `8ba21e13338e` forecast evidence review | 09:20 daily | optimizer |
-| `luxpower_sim_pass1.sh` | `3b8531604bb2` Pass 1 *(paused)* | 02:00 | optimizer |
-| `luxpower_sim_pass2.sh` | `cad8602a8489` Pass 2 *(paused)* | 15:30 | optimizer |
-| `luxpower_trial_log.sh` | `63a580a194b9` Trial log *(paused)* | 08:00 | optimizer |
-| `bin/charts.py` | `b632e71e891c` Solar dashboard render + Nextcloud publish | 21:05 daily | optimizer |
-| `bin/verify_daily_catchup.py` | `05bb3fc9f833` P-64 close-out check | one-shot | optimizer |
-| `backup_watchdog.py` | `638b38e25a40` Backup watchdog | 04:00 daily | home-infra |
-| `container_update_check.py` | `32bc5dfc4bce` Container Update Watchdog | 06:00 daily | home-infra |
-| `container_log_watchdog.py` | `a57e764fb3fa` Container log watchdog | every 30m | home-infra |
-| `bin/sync_nextcloud_log.py` | `7ae80a8095ae` Nextcloud log sync | every 2m | home-infra (shim) |
+The scheduler's contract is the README's "Scheduled jobs" table, which
+`tests/test_readme_jobs.py` fails if it drifts from `/opt/data/cron/jobs.json`,
+and the job store itself for ids, schedules and enabled state. This document
+records the boundary instead: which scripts belong to which system.
 
-Times above are scheduler-local and switch between GMT and BST. The daily kanban
-review (`a3abce4f95dd`, 08:30) is a prompt-only job, not a script-backed job; it reads GitHub
-Project #4 `OptimusPrime` (issues in `GeraldPinkney/luxpower-optimizer`) through `gh`. The old CSV
-board repository `/opt/data/scripts-board` is archived and read-only.
+| domain | scripts |
+|---|---|
+| optimizer (solar) | `luxpower_sim_pass1.sh`, `luxpower_sim_pass2.sh`, `luxpower_trial_log.sh`, `bin/watch.py`, `bin/ha_sync.py`, `bin/trial_heartbeat.py`, `bin/optimizer.py`, `bin/trial_log.py`, `bin/shadow_forecast.py`, `forecast_plane_probe_daily.sh`, `forecast_daily_review.sh`, `bin/charts.py`, `bin/post_analysis.py`, `kitchen_solar_publish.sh`, `bin/verify_daily_catchup.py` (manual gate, no job) |
+| home-infra (shims) | `backup_watchdog.py`, `container_update_check.py`, `container_log_watchdog.py`, `bin/sync_nextcloud_log.py` |
 
-The 09:00 shadow forecast job also runs the read-only P-60 live Open-Meteo
-comparison described in [forecast-live-shadow.md](forecast-live-shadow.md).
+The home-infrastructure entries are **shims**: Hermes cron resolves a job's
+`script` inside this directory and rejects a target or symlink outside it. The
+original filenames, schedules and delivery targets stay unchanged;
+`runpy.run_path(..., run_name="__main__")` forwards arguments, stdout, stderr
+and exit status, and a missing target fails loudly. The logic lives in
+`/opt/data/ops/` and `/opt/data/nextcloud-tools/`, not here.
 
-The four non-solar scheduled entries are **shims**: Hermes cron resolves a job's `script`
-inside this directory and rejects a target or symlink outside it. The original filenames,
-schedules and delivery targets stay unchanged; `runpy.run_path(..., run_name="__main__")`
-forwards arguments, stdout, stderr and exit status, and a missing target fails loudly.
+Prompt-only jobs - the daily kanban review and the Nextcloud log reviews - run
+no script here and are out of scope. The 09:00 shadow forecast job also runs the
+read-only P-60 live Open-Meteo comparison described in
+[forecast-live-shadow.md](forecast-live-shadow.md).
 
 ## Extracted — `/opt/data/ops/` (its own local git repo)
 
@@ -83,12 +73,14 @@ All are stdlib-only with no imports from this repo, which is why the move needed
 
 - **Entry points (`bin/`):** thin cron shims (`watch.py`, `ha_sync.py`, `optimizer.py`,
   `trial_log.py`, `trial_heartbeat.py`, `shadow_forecast.py`, `charts.py`,
-  `sync_nextcloud_log.py`, `verify_daily_catchup.py`, `forecast_plane_probe.py`,
-  `forecast_daily_review.py`).
+  `sync_nextcloud_log.py`, `forecast_plane_probe.py`,
+  `forecast_daily_review.py`) and `verify_daily_catchup.py` (manual store gate;
+  no cron job, the one-shot job was removed).
 - **Libraries (`src/luxpower/`):** `optimizer.py` (planner), `common.py` (HA/history/tariff
   primitives), `db.py` (SQLite store), `trial_log.py` (trial harness), `ha.py` (HA env/publish),
   `ha_sync.py`, `watch.py`, `trial_heartbeat.py`, `shadow_forecast.py`, `forecast_live_shadow.py`,
-  `forecast_plane_probe.py`, `forecast_daily_review.py`, `charts.py`, `verify_daily_catchup.py`.
+  `forecast_plane_probe.py`, `forecast_daily_review.py`, `charts.py`,
+  `verify_daily_catchup.py` (manual store gate).
 - **CLI tools (`tools/`):** write-path probes (`probe_write_path.py`,
   `test_write_propagation.py`, `test_forced_discharge_write.py`). The one-off CSV/SQLite
   migration and repair tools were retired in TASK-60 (`docs/archive/retired-tools.md`).

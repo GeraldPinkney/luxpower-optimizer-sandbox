@@ -45,18 +45,20 @@ settings are unchanged, and these `SHADOW` records are not Stage 1 trial rows.
   differ from the older retrospective Open-Meteo results in the P-41 report;
   those are not evidence of live forecast performance.
 
-Records are append-only in `logs/forecast_live_shadow_capture.csv` and
-`logs/forecast_live_shadow_score.csv`; rows carry the parser/model version and
-code revision. The capture stores the actual hourly curves and fit used, not just
-totals. No existing shadow or trial CSV is rewritten.
+Records are append-only in the store of record: `forecast_live_shadow_capture`
+and `forecast_live_shadow_score` in `logs/luxpower.db`. Rows carry the
+parser/model version and code revision. The capture stores the actual hourly
+curves and fit used, not just totals. No existing shadow or trial row is
+rewritten, and no CSV is written or read (TASK-54/55).
 
 ## Operational checks and decision
 
-Run `/opt/hermes/.venv/bin/python3 forecast_live_shadow.py --dry-run` from the
-live scripts directory to check live access without appending records. Inspect
-the two CSVs and the 09:00 shadow job report for warm-up, missing data and paired
-days. An API or configuration failure emits `LIVE SHADOW FAILED` rather than
-substituting a forecast; it does not mark the existing shadow job as failed.
+Run `bin/shadow_forecast.py --no-write` from a worktree, or from
+`/opt/data/scripts` if you intend the live store reads, to check live access
+without appending records. Inspect the two tables and the 09:00 shadow job
+report for warm-up, missing data and paired days. An API or configuration failure
+emits `LIVE SHADOW FAILED` rather than substituting a forecast; it does not mark
+the existing shadow job as failed.
 
 Collect 7–10 **paired candidate days after warm-up** before considering a switch;
 this takes more than 7–10 calendar days from startup. Assess daily bias, absolute
