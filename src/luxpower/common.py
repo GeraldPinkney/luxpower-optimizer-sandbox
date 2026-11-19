@@ -55,6 +55,7 @@ def code_version(repo_dir=None):
 # starts printing.
 LOG_CANONICAL_DIR = "/opt/data/scripts/logs"
 LOG_FILENAME = "luxpower.log"
+FORECAST_GROUPS_FILENAME = "forecast_plane_groups.json"
 LOG_FILE_ENV = "LUXPOWER_LOG"           # explicit file (tests, probes)
 LOG_LEVEL_ENV = "LUXPOWER_LOG_LEVEL"    # DEBUG/INFO/WARNING/ERROR, default INFO
 LOG_MAX_BYTES = 5 * 1024 * 1024         # roll at 5 MB, keep three generations
@@ -73,6 +74,11 @@ def log_path():
     if explicit:
         return explicit
     return os.path.join(data_dir(), LOG_FILENAME)
+
+
+def forecast_groups_path():
+    """The per-plane forecast groups config, resolved per call so LUXPOWER_DATA_DIR wins."""
+    return os.path.join(data_dir(), FORECAST_GROUPS_FILENAME)
 
 
 def log_level():
