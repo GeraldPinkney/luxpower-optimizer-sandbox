@@ -305,13 +305,15 @@ def get_historical_load_profile(ha_env, days=28, recent_days=7, recent_weight=0.
             if len(in_window) < 2:
                 continue
             kwh, _ = lpc.integrate_kwh(in_window, w_start, w_end)
-            per_hour[h].append(kwh)
+            per_hour[h].append((day_offset, kwh))
 
     profile = {}
     for h in range(24):
         vals = per_hour[h]
-        recent_med = lpc.median(vals[:recent_days])
-        baseline_med = lpc.median(vals)
+        recent_vals = [kwh for offset, kwh in vals if offset <= recent_days]
+        baseline_vals = [kwh for _, kwh in vals]
+        recent_med = lpc.median(recent_vals)
+        baseline_med = lpc.median(baseline_vals)
         if recent_med is not None and baseline_med is not None:
             profile[h] = round(recent_weight * recent_med + (1.0 - recent_weight) * baseline_med, 3)
         elif recent_med is not None:
