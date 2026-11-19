@@ -67,19 +67,19 @@
   - **Concrete fix**: Update the `post_analysis.py` reason to mention SQLite/kiosk publishing instead of CSV writer, and align `owner` (`"optimizer"`) and `reason` on the two new test entries.
 
 - **Non-wrapped wide lines (>120 chars)**:
-  - [src/luxpower/post_analysis.py](file://commit 4cda51e/src/luxpower/post_analysis.py#L287) (153 chars)
-  - [src/luxpower/post_analysis.py](file://commit 4cda51e/src/luxpower/post_analysis.py#L290) (140 chars)
-  - [src/luxpower/post_analysis.py](file://commit 4cda51e/src/luxpower/post_analysis.py#L302) (132 chars)
-  - [src/luxpower/post_analysis.py](file://commit 4cda51e/src/luxpower/post_analysis.py#L349) (133 chars)
-  - [src/luxpower/post_analysis.py](file://commit 4cda51e/src/luxpower/post_analysis.py#L352) (129 chars)
-  - [src/luxpower/post_analysis.py](file://commit 4cda51e/src/luxpower/post_analysis.py#L438) (155 chars)
-  - [src/luxpower/post_analysis.py](file://commit 4cda51e/src/luxpower/post_analysis.py#L441) (141 chars)
-  - [src/luxpower/charts.py](file://commit 4cda51e/src/luxpower/charts.py#L76) (148 chars)
-  - [src/luxpower/charts.py](file://commit 4cda51e/src/luxpower/charts.py#L97) (148 chars)
-  - [src/luxpower/charts.py](file://commit 4cda51e/src/luxpower/charts.py#L118) (138 chars)
-  - [src/luxpower/charts.py](file://commit 4cda51e/src/luxpower/charts.py#L215) (128 chars)
-  - [src/luxpower/charts.py](file://commit 4cda51e/src/luxpower/charts.py#L219) (124 chars)
-  - [tests/test_task76_load_profile.py](file://commit 4cda51e/tests/test_task76_load_profile.py#L51) (128 chars)
+  - [src/luxpower/post_analysis.py](https://github.com/GeraldPinkney/luxpower-optimizer/blob/4cda51e/src/luxpower/post_analysis.py#L287) (153 chars)
+  - [src/luxpower/post_analysis.py](https://github.com/GeraldPinkney/luxpower-optimizer/blob/4cda51e/src/luxpower/post_analysis.py#L290) (140 chars)
+  - [src/luxpower/post_analysis.py](https://github.com/GeraldPinkney/luxpower-optimizer/blob/4cda51e/src/luxpower/post_analysis.py#L302) (132 chars)
+  - [src/luxpower/post_analysis.py](https://github.com/GeraldPinkney/luxpower-optimizer/blob/4cda51e/src/luxpower/post_analysis.py#L349) (133 chars)
+  - [src/luxpower/post_analysis.py](https://github.com/GeraldPinkney/luxpower-optimizer/blob/4cda51e/src/luxpower/post_analysis.py#L352) (129 chars)
+  - [src/luxpower/post_analysis.py](https://github.com/GeraldPinkney/luxpower-optimizer/blob/4cda51e/src/luxpower/post_analysis.py#L438) (155 chars)
+  - [src/luxpower/post_analysis.py](https://github.com/GeraldPinkney/luxpower-optimizer/blob/4cda51e/src/luxpower/post_analysis.py#L441) (141 chars)
+  - [src/luxpower/charts.py](https://github.com/GeraldPinkney/luxpower-optimizer/blob/4cda51e/src/luxpower/charts.py#L76) (148 chars)
+  - [src/luxpower/charts.py](https://github.com/GeraldPinkney/luxpower-optimizer/blob/4cda51e/src/luxpower/charts.py#L97) (148 chars)
+  - [src/luxpower/charts.py](https://github.com/GeraldPinkney/luxpower-optimizer/blob/4cda51e/src/luxpower/charts.py#L118) (138 chars)
+  - [src/luxpower/charts.py](https://github.com/GeraldPinkney/luxpower-optimizer/blob/4cda51e/src/luxpower/charts.py#L215) (128 chars)
+  - [src/luxpower/charts.py](https://github.com/GeraldPinkney/luxpower-optimizer/blob/4cda51e/src/luxpower/charts.py#L219) (124 chars)
+  - [tests/test_task76_load_profile.py](https://github.com/GeraldPinkney/luxpower-optimizer/blob/4cda51e/tests/test_task76_load_profile.py#L51) (128 chars)
   - **Concrete fix**: Wrap these lines to ≤100–120 characters.
 
 ---

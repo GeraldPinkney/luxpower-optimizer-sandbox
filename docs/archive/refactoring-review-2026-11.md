@@ -10,8 +10,8 @@ reasoning, not as a description of the tree.
 > below describe that snapshot; its recommendations are superseded. The
 > deployment checkout stays on `main` and changes use separate worktrees.
 > The old worktree paths in the review are historical, not current guidance.
-> For current boundaries see [script inventory](script-inventory.md) and
-> [README](../README.md); consult the board for current task status.
+> For current boundaries see the [script inventory](../script-inventory.md) and
+> the [README](../../README.md); consult the board for current task status.
 
 **Revision reviewed:** `feature/stage1-twin-accuracy` @ `11ced81` (cron's checkout at the time).
 **Scope:** `/opt/data/scripts` — 19 Python files, ~3,100 lines.
