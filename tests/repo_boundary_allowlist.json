@@ -528,5 +528,11 @@
     "role": "test",
     "owner": "optimizer",
     "reason": "P-72: every bin/ entry point must import in a fresh interpreter - cron's import order, which the suite never exercised"
+  },
+  "verify_daily_catchup_daily.sh": {
+    "role": "cron_entry",
+    "owner": "optimizer",
+    "cron_job": "a493964768da",
+    "reason": "P-64 daily store-freshness gate at 09:40: silent on success, prints the problems and exits 1, so a stale store or a failed daily job surfaces within a day instead of at the next manual review (P-72 item 4)"
   }
 }
