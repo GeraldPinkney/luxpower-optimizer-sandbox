@@ -586,3 +586,77 @@ def test_load_comparison_history_fit_warmup_and_live_fallback(tmp_path):
     assert d["ew_kwh"] == 1.0
     assert d["om_kwh"] is None
     assert d["data_quality"] == "FIT_WARMUP"
+
+
+def test_load_comparison_history_live_data_defaults_to_current_operating_day(monkeypatch, tmp_path):
+    from luxpower import common as lpc
+
+    # Empty store: yesterday has no rows at all in solar_yield_history or solar_forecast_history.
+    db_file = str(tmp_path / "empty.db")
+    con = ldb.connect(db_file)
+    ldb.ensure_schema(con)
+    con.close()
+
+    # Patch operating_day_for so default_operating_day() would yield 2026-11-18 (yesterday).
+    monkeypatch.setattr(lpc, "operating_day_for", lambda now=None: datetime.date(2026, 11, 19))
+
+    live = {
+        "actual_solar": {12: 0.75},
+        "solar_forecast": {12: 1.1},
+    }
+    res = gsc.load_comparison_history(db_path=db_file, live_data=live)
+    assert [d["day"] for d in res["days"]] == ["2026-11-19"]
+    assert res["days"][0]["actual_kwh"] == 0.75
+    assert res["days"][0]["ew_kwh"] == 1.1
+
+
+def test_load_comparison_history_explicit_today_still_overrides(monkeypatch, tmp_path):
+    from luxpower import common as lpc
+
+    monkeypatch.setattr(lpc, "operating_day_for", lambda now=None: datetime.date(2026, 11, 19))
+
+    live = {
+        "actual_solar": {12: 0.6},
+        "solar_forecast": {12: 0.9},
+    }
+    res = gsc.load_comparison_history(
+        db_path=str(tmp_path / "missing.db"),
+        today=datetime.date(2026, 11, 15),
+        live_data=live,
+    )
+    assert [d["day"] for d in res["days"]] == ["2026-11-15"]
+    assert res["days"][0]["actual_kwh"] == 0.6
+
+
+@pytest.mark.parametrize(
+    "qualities",
+    [
+        ("FAULTED", "HELD"),
+        ("HELD", "FAULTED"),
+    ],
+)
+def test_load_comparison_history_faulted_beats_held_in_both_orders(tmp_path, qualities):
+    db_file = str(tmp_path / "qual.db")
+    con = ldb.connect(db_file)
+    ldb.ensure_schema(con)
+    try:
+        con.executemany(
+            """
+            INSERT INTO solar_yield_history
+                (timestamp, sample_source, operating_day, inverter_sn, yield_kwh, data_quality)
+            VALUES (?, 'ha_history', '2026-11-16', '2232005016', ?, ?)
+            """,
+            [
+                ("2026-11-16T10:00:00+00:00", 0.4, qualities[0]),
+                ("2026-11-16T11:00:00+00:00", 0.6, qualities[1]),
+            ],
+        )
+        con.commit()
+    finally:
+        con.close()
+
+    res = gsc.load_comparison_history(db_path=db_file, today=datetime.date(2026, 11, 17))
+    assert len(res["days"]) == 1
+    assert res["days"][0]["day"] == "2026-11-16"
+    assert res["days"][0]["actual_kwh"] == 1.0
+    assert res["days"][0]["data_quality"] == "FAULTED"
