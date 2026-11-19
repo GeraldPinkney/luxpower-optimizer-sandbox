@@ -1,3 +1,6 @@
+import datetime
+import xml.etree.ElementTree as ET
+
 import pytest
 
 
@@ -205,3 +208,166 @@ def test_render_performance_page_includes_chart_legends():
     )
     for label in ("Expected £", "Realized £", "Solar Δ", "Load Δ", "Expected kWh/h", "Actual kWh/h"):
         assert label in html
+
+
+def _init_temp_db(tmp_path):
+    from luxpower import db as ldb
+
+    db_file = str(tmp_path / "test.db")
+    con = ldb.connect(db_file)
+    try:
+        ldb.ensure_schema(con)
+    finally:
+        con.close()
+    return db_file
+
+
+def test_evaluate_day_missing_p1_returns_none_expectations_and_deltas(tmp_path, monkeypatch):
+    from luxpower import post_analysis as pa
+    from luxpower import trial_log as tl
+
+    db_file = _init_temp_db(tmp_path)
+    day = datetime.date(2026, 11, 18)
+
+    monkeypatch.setattr(pa.opt, "get_historical_load_profile", lambda env, now=None: {h: 0.5 for h in range(24)})
+
+    def fake_fetch(env, entity, start, end):
+        if entity == tl.ENTITY_SOC:
+            return [
+                (datetime.datetime(2026, 11, 18, 10, 0, tzinfo=datetime.timezone.utc), 40.0),
+                (datetime.datetime(2026, 11, 18, 14, 0, tzinfo=datetime.timezone.utc), 55.0),
+            ]
+        if entity == tl.ENTITY_SOLAR:
+            return [(datetime.datetime(2026, 11, 18, 12, 0, tzinfo=datetime.timezone.utc), 1000.0)]
+        return []
+
+    monkeypatch.setattr(pa.lpc, "fetch_history", fake_fetch)
+
+    row = pa.evaluate_day({"HA_URL": "http://ha.test", "HA_TOKEN": "tok"}, day, db_path=db_file)
+    assert row["expected_solar_kwh"] is None
+    assert row["delta_solar_kwh"] is None
+    assert row["expected_soc_pct"] is None
+    assert row["actual_soc_pct"] == 55.0
+    assert row["delta_soc_pct"] is None
+    assert row["expected_gbp"] is None
+    assert row["realization_ratio"] is None
+
+
+def test_evaluate_day_no_soc_before_1530_leaves_actual_and_delta_soc_none(tmp_path, monkeypatch):
+    from luxpower import db as ldb
+    from luxpower import post_analysis as pa
+    from luxpower import trial_log as tl
+
+    db_file = _init_temp_db(tmp_path)
+    con = ldb.connect(db_file)
+    try:
+        ldb.upsert_history(
+            con,
+            {
+                "timestamp": "2026-11-18T02:00:00+00:00",
+                "execution_pass": "PASS_1_MORNING",
+                "solar_forecast_today_kwh": 5.0,
+                "expected_soc_1530": 60.0,
+                "estimated_savings_gbp": 1.20,
+            },
+        )
+        con.commit()
+    finally:
+        con.close()
+
+    day = datetime.date(2026, 11, 18)
+    monkeypatch.setattr(pa.opt, "get_historical_load_profile", lambda env, now=None: {h: 0.5 for h in range(24)})
+
+    def fake_fetch(env, entity, start, end):
+        if entity == tl.ENTITY_SOC:
+            return [
+                (datetime.datetime(2026, 11, 18, 16, 0, tzinfo=datetime.timezone.utc), 50.0),
+                (datetime.datetime(2026, 11, 18, 17, 0, tzinfo=datetime.timezone.utc), 45.0),
+            ]
+        return []
+
+    monkeypatch.setattr(pa.lpc, "fetch_history", fake_fetch)
+
+    row = pa.evaluate_day({"HA_URL": "http://ha.test", "HA_TOKEN": "tok"}, day, db_path=db_file)
+    assert row["expected_soc_pct"] == 60.0
+    assert row["actual_soc_pct"] is None
+    assert row["delta_soc_pct"] is None
+
+    pa.upsert_row(row, db_path=db_file)
+    stored = ldb.post_analysis_rows(db_file)
+    assert len(stored) == 1
+    assert stored[0]["actual_soc_pct"] is None
+    assert stored[0]["delta_soc_pct"] is None
+
+    html = pa.render_performance_page(stored)
+    assert "SoC \u2014" in html
+
+
+def test_evaluate_day_dst_window_bounds_utc(tmp_path, monkeypatch):
+    from luxpower import post_analysis as pa
+    from luxpower import trial_log as tl
+
+    db_file = _init_temp_db(tmp_path)
+    monkeypatch.setattr(pa.opt, "get_historical_load_profile", lambda env, now=None: {h: 0.5 for h in range(24)})
+
+    cases = [
+        (
+            datetime.date(2026, 3, 29),
+            datetime.datetime(2026, 3, 30, 1, 0, tzinfo=datetime.timezone.utc),
+            datetime.datetime(2026, 3, 29, 0, 0, tzinfo=datetime.timezone.utc),
+            datetime.datetime(2026, 3, 29, 23, 0, tzinfo=datetime.timezone.utc),
+        ),
+        (
+            datetime.date(2026, 10, 25),
+            datetime.datetime(2026, 10, 26, 2, 0, tzinfo=datetime.timezone.utc),
+            datetime.datetime(2026, 10, 24, 23, 0, tzinfo=datetime.timezone.utc),
+            datetime.datetime(2026, 10, 26, 0, 0, tzinfo=datetime.timezone.utc),
+        ),
+    ]
+
+    for day, exp_day_end_utc, exp_solar_start_utc, exp_solar_end_utc in cases:
+        seen = {}
+
+        def fake_fetch(env, entity, start, end):
+            seen[entity] = (start, end)
+            return []
+
+        monkeypatch.setattr(pa.lpc, "fetch_history", fake_fetch)
+        pa.evaluate_day({"HA_URL": "http://ha.test", "HA_TOKEN": "tok"}, day, db_path=db_file)
+
+        _, day_end = seen[tl.ENTITY_SOC]
+        solar_start, solar_end = seen[tl.ENTITY_SOLAR]
+        assert day_end.astimezone(datetime.timezone.utc) == exp_day_end_utc
+        assert solar_start.astimezone(datetime.timezone.utc) == exp_solar_start_utc
+        assert solar_end.astimezone(datetime.timezone.utc) == exp_solar_end_utc
+
+
+def test_render_gbp_svg_negative_realized_stays_inside_plot_bounds():
+    from luxpower import post_analysis as pa
+
+    svg = pa._render_gbp_svg(
+        [
+            {
+                "day": "2026-11-17",
+                "expected_gbp": 0.41,
+                "realized_gbp": -2.50,
+                "realization_ratio": None,
+                "data_quality": "MEASURED",
+            },
+            {
+                "day": "2026-11-18",
+                "expected_gbp": 2.00,
+                "realized_gbp": 1.50,
+                "realization_ratio": 0.75,
+                "data_quality": "MEASURED",
+            },
+        ]
+    )
+    root = ET.fromstring(svg)
+    rects = root.findall(".//rect")
+    assert len(rects) == 4
+    for rect in rects:
+        y = float(rect.attrib["y"])
+        h = float(rect.attrib["height"])
+        assert y >= 20.0
+        assert y + h <= 195.0

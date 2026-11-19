@@ -134,15 +134,11 @@ def evaluate_day(env, day, db_path=None):
     """Build the post-analysis row for operating `day` from store expectations and HA history."""
     day = _resolve_day(day)
     local_tz = lpc.LONDON_TZ
-    day_start = datetime.datetime.combine(day, datetime.time(lpc.DAY_START_HOUR), tzinfo=local_tz)
-    day_end = day_start + datetime.timedelta(days=1)
-    solar_start = datetime.datetime.combine(day, datetime.time(0, 0), tzinfo=local_tz)
-    solar_end = solar_start + datetime.timedelta(days=1)
+    day_start, day_end = lpc.window_bounds(day, lpc.DAY_START_HOUR, lpc.DAY_START_HOUR + 24, tz=local_tz)
+    solar_start, solar_end = lpc.window_bounds(day, 0, 24, tz=local_tz)
     p15_30 = datetime.datetime.combine(day, datetime.time(15, 30), tzinfo=local_tz)
-    peak_start = datetime.datetime.combine(day, datetime.time(lpc.PEAK_WINDOW[0], 0), tzinfo=local_tz)
-    peak_end = datetime.datetime.combine(day, datetime.time(lpc.PEAK_WINDOW[1], 0), tzinfo=local_tz)
-    offpeak_start = datetime.datetime.combine(day, datetime.time(lpc.DAY_START_HOUR, 0), tzinfo=local_tz)
-    offpeak_end = datetime.datetime.combine(day, datetime.time(5, 0), tzinfo=local_tz)
+    peak_start, peak_end = lpc.window_bounds(day, lpc.PEAK_WINDOW[0], lpc.PEAK_WINDOW[1], tz=local_tz)
+    offpeak_start, offpeak_end = lpc.window_bounds(day, lpc.OFFPEAK_WINDOW[0], lpc.OFFPEAK_WINDOW[1], tz=local_tz)
 
     history = ldb.history_rows(db_path) if db_path else lpc.db_history_rows()
     by_pass = {"PASS_1_MORNING": [], "PASS_2_EVENING": []}
@@ -156,14 +152,14 @@ def evaluate_day(env, day, db_path=None):
     p1 = tl._select_pass_row(by_pass["PASS_1_MORNING"], day, "PASS_1_MORNING")
     p2 = tl._select_pass_row(by_pass["PASS_2_EVENING"], day, "PASS_2_EVENING")
 
-    expected_solar = tl.fnum(p1, "solar_forecast_today_kwh", 0.0)
-    expected_soc = tl.fnum(p1, "expected_soc_1530", 0.0)
-    expected_gbp = 0.0
+    expected_solar = tl.fnum(p1, "solar_forecast_today_kwh", None)
+    expected_soc = tl.fnum(p1, "expected_soc_1530", None)
+    gbp_parts = []
     for r in (p1, p2):
         v = tl.fnum(r, "estimated_savings_gbp")
         if v is not None:
-            expected_gbp += v
-    expected_gbp = round(expected_gbp, 2)
+            gbp_parts.append(v)
+    expected_gbp = round(sum(gbp_parts), 2) if gbp_parts else None
 
     load_profile = opt.get_historical_load_profile(env, now=day_start)
     expected_load = round(sum(load_profile.values()), 3)
@@ -177,8 +173,6 @@ def evaluate_day(env, day, db_path=None):
     actual_solar, _ = lpc.integrate_kwh(solar_hist, solar_start, solar_end)
     actual_load, _ = lpc.integrate_kwh(cons_hist, solar_start, solar_end)
     actual_soc = lpc.value_at(soc_hist, p15_30)
-    if actual_soc is None:
-        actual_soc = expected_soc
     actual_export, _ = lpc.integrate_kwh(exp_hist, peak_start, peak_end)
     offpeak_import, _ = lpc.integrate_kwh(imp_off_hist, offpeak_start, offpeak_end)
 
@@ -248,7 +242,7 @@ def _render_gbp_svg(rows):
     left, right, top, bottom = 48, 536, 20, 195
     plot_w = right - left
     plot_h = bottom - top
-    mid_y = top + plot_h * 0.65
+    mid_y = top + plot_h * 0.5
 
     vals = []
     for r in recent:
@@ -257,13 +251,14 @@ def _render_gbp_svg(rows):
             if v is not None:
                 vals.append(abs(v))
     max_val = max(vals + [1.0])
-    scale = (plot_h * 0.55) / max_val
+    scale = (plot_h * 0.44) / max_val
 
     parts = [
         f'<svg viewBox="0 0 {width} {height}" preserveAspectRatio="xMidYMid meet">',
         f'<line x1="{left}" y1="{mid_y:.1f}" x2="{right}" y2="{mid_y:.1f}" stroke="#475569" stroke-width="1" />',
         f'<text x="{left - 6}" y="{top + 10}" text-anchor="end" class="axis-label">\u00a3{max_val:.1f}</text>',
         f'<text x="{left - 6}" y="{mid_y + 4:.1f}" text-anchor="end" class="axis-label">\u00a30</text>',
+        f'<text x="{left - 6}" y="{bottom}" text-anchor="end" class="axis-label">-\u00a3{max_val:.1f}</text>',
     ]
     n = max(1, len(recent))
     slot_w = plot_w / n
