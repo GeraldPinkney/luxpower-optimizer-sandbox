@@ -24,6 +24,7 @@ import urllib.parse
 import urllib.request
 
 from luxpower import common as lpc  # noqa: E402
+from luxpower.fault_window import faulted_day  # noqa: E402
 
 HA_ENV_FILE = "/opt/data/.homeassistant.env"
 OPT_HISTORY_CSV = "/opt/data/scripts/logs/luxpower_optimizer_history.csv"
@@ -270,7 +271,13 @@ def report_logged_day(day):
     return True
 
 
-def evaluate(env, day, force=False):
+def _fetch_portal_events():
+    """Fetch raw portal events lazily so trial_log has no module-level edge to watch."""
+    from luxpower.watch import fetch_events_via_portal
+    return fetch_events_via_portal()
+
+
+def evaluate(env, day, force=False, events=None):
     """Score one operating day: the planner's published expectation against what HA recorded.
     """
     if already_logged(day) and not force:
@@ -311,7 +318,21 @@ def evaluate(env, day, force=False):
 
     # P-39: is the SoC series an observation or a stuck number?
     liveness_status, liveness_detail = soc_liveness(soc_hist, solar_start, day_end)
-    quality = data_quality_for(liveness_status)
+    liveness_quality = data_quality_for(liveness_status)
+
+    portal_error = None
+    if events is None:
+        try:
+            events = _fetch_portal_events()
+        except Exception as exc:  # noqa: BLE001 - fail closed as FAULTED
+            portal_error = exc
+            events = []
+    if portal_error is not None:
+        portal_faulted = True
+        fault_note = f"PORTAL_UNREADABLE: {portal_error}"
+    else:
+        portal_faulted, fault_note = faulted_day(events, day_start, day_end)
+    quality = "FAULTED" if (liveness_quality != "MEASURED" or portal_faulted) else "MEASURED"
 
     expected_solar = fnum(p1, "solar_forecast_today_kwh")
     expected_soc_1530 = fnum(p1, "expected_soc_1530")
@@ -349,14 +370,16 @@ def evaluate(env, day, force=False):
         notes.append("NO_SOC_AT_1530")
     if min_soc_evening is None:
         notes.append("NO_EVENING_SOC")
-    if quality != "MEASURED":
+    if liveness_status != "MEASURED":
         notes.append(f"SOC_{liveness_status}")
-        if expected_soc_1530 is not None and actual_soc_1530 is not None:
-            notes.append("SOC_UNSCORED")
+    if quality != "MEASURED" and expected_soc_1530 is not None and actual_soc_1530 is not None:
+        notes.append("SOC_UNSCORED")
     if held_solar:
         notes.append(f"solar held {int(held_solar)}s")
     if held_export_peak:
         notes.append(f"export held {int(held_export_peak)}s")
+    if fault_note:
+        notes.append(fault_note)
 
     forecast_ok = None
     soc_err = None
@@ -396,6 +419,10 @@ def evaluate(env, day, force=False):
         "soc_liveness": f"{liveness_status}: {liveness_detail}",
         "notes": "; ".join(notes),
     }
+    if quality == "FAULTED":
+        for col in ("solar_err_pct", "soc_err_pts", "export_err_pct",
+                    "cash_err_gbp", "forecast_ok", "stage1_gate"):
+            row[col] = None
     append_row(row)
     report(row, day, actual_cons)
     return row

@@ -1,0 +1,195 @@
+"""Tests for P-71 pure portal fault-window overlap logic."""
+import datetime
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from luxpower import fault_window as fw
+from luxpower import trial_heartbeat as hb
+
+# Measured W000 portal records from the P-71 incident evidence.
+PORTAL_RECORDS = [
+    {
+        "id": "71085187",
+        "event": "W000",
+        "status": "OPEN",
+        "startTime": "2026-11-19 09:32:30",
+        "renormalTime": "",
+        "faultDuration": "_",
+    },
+    {
+        "id": "71007422",
+        "event": "W000",
+        "status": "CLOSE",
+        "startTime": "2026-11-18 11:19:59",
+        "renormalTime": "2026-11-19 08:59:42",
+        "faultDuration": "21.66",
+    },
+    {
+        "id": "70471779",
+        "event": "W000",
+        "status": "CLOSE",
+        "startTime": "2026-11-11 20:19:26",
+        "renormalTime": "2026-11-18 10:50:07",
+        "faultDuration": "158.51",
+    },
+    {
+        "id": "70450983",
+        "event": "W000",
+        "status": "CLOSE",
+        "startTime": "2026-11-11 13:19:14",
+        "renormalTime": "2026-11-11 19:49:32",
+        "faultDuration": "6.51",
+    },
+]
+
+
+def test_known_fault_codes_shared_with_heartbeat():
+    assert fw.KNOWN_FAULT_CODES == ("W000",)
+    assert fw.FAULT_DAY_HOURS == 1.0
+    assert hb.KNOWN_FAULT_CODES is fw.KNOWN_FAULT_CODES
+
+
+def test_nov_18_overlap_is_faulted_with_both_event_ids():
+    start = datetime.datetime(2026, 11, 18, 2, 0)
+    end = datetime.datetime(2026, 11, 19, 2, 0)
+
+    hours = fw.overlap_hours(PORTAL_RECORDS, start, end)
+    faulted, note = fw.faulted_day(PORTAL_RECORDS, start, end)
+
+    assert hours == pytest.approx(23.5022, abs=0.01)
+    assert faulted is True
+    assert note == "W000 23.5h in day (#70471779, #71007422)"
+
+
+def test_nov_18_accepts_tz_aware_operating_day_bounds():
+    london = ZoneInfo("Europe/London")
+    start = datetime.datetime(2026, 11, 18, 2, 0, tzinfo=london)
+    end = datetime.datetime(2026, 11, 19, 2, 0, tzinfo=london)
+
+    faulted, note = fw.faulted_day(PORTAL_RECORDS, start, end)
+
+    assert faulted is True
+    assert note == "W000 23.5h in day (#70471779, #71007422)"
+
+
+def test_open_event_ends_at_window_end():
+    start = datetime.datetime(2026, 11, 19, 2, 0)
+    end = datetime.datetime(2026, 11, 20, 2, 0)
+    open_only = [
+        {
+            "id": "71085187",
+            "event": "W000",
+            "status": "OPEN",
+            "startTime": "2026-11-19 09:32:30",
+            "renormalTime": "_",
+            "faultDuration": "_",
+        }
+    ]
+
+    hours = fw.overlap_hours(open_only, start, end)
+    faulted, note = fw.faulted_day(open_only, start, end)
+
+    assert hours >= 14.5
+    assert hours == pytest.approx(16.4583, abs=0.001)
+    assert faulted is True
+    assert note == "W000 16.5h in day (#71085187)"
+
+
+def test_event_entirely_outside_window_gives_zero():
+    start = datetime.datetime(2026, 11, 18, 2, 0)
+    end = datetime.datetime(2026, 11, 19, 2, 0)
+    outside = [PORTAL_RECORDS[3]]  # 70450983 on 2026-11-11
+
+    assert fw.overlap_hours(outside, start, end) == 0.0
+    assert fw.faulted_day(outside, start, end) == (False, "")
+
+
+def test_unknown_code_is_ignored():
+    start = datetime.datetime(2026, 11, 18, 2, 0)
+    end = datetime.datetime(2026, 11, 19, 2, 0)
+    events = [
+        {
+            "id": "99999999",
+            "event": "W001",
+            "status": "OPEN",
+            "startTime": "2026-11-18 03:00:00",
+            "renormalTime": "",
+        }
+    ]
+
+    assert fw.overlap_hours(events, start, end) == 0.0
+    assert fw.faulted_day(events, start, end) == (False, "")
+
+
+def test_two_sub_hour_events_sum_past_threshold():
+    start = datetime.datetime(2026, 11, 18, 2, 0)
+    end = datetime.datetime(2026, 11, 19, 2, 0)
+    events = [
+        {
+            "id": "1002",
+            "event": "W000",
+            "startTime": "2026-11-18 14:00:00",
+            "renormalTime": "2026-11-18 14:36:00",
+        },
+        {
+            "id": "1001",
+            "event": "W000",
+            "startTime": "2026-11-18 08:00:00",
+            "renormalTime": "2026-11-18 08:36:00",
+        },
+    ]
+
+    hours = fw.overlap_hours(events, start, end)
+    faulted, note = fw.faulted_day(events, start, end)
+
+    assert hours == pytest.approx(1.2, abs=1e-6)
+    assert faulted is True
+    assert note == "W000 1.2h in day (#1001, #1002)"
+
+
+def test_sub_hour_blip_below_threshold_is_not_faulted():
+    start = datetime.datetime(2026, 11, 18, 2, 0)
+    end = datetime.datetime(2026, 11, 19, 2, 0)
+    events = [
+        {
+            "id": "1003",
+            "event": "W000",
+            "startTime": "2026-11-18 10:00:00",
+            "renormalTime": "2026-11-18 10:43:12",  # 0.72 h
+        }
+    ]
+
+    assert fw.overlap_hours(events, start, end) == pytest.approx(0.72, abs=1e-4)
+    assert fw.faulted_day(events, start, end) == (False, "")
+
+
+def test_malformed_records_and_timestamps_skipped_without_raising():
+    start = datetime.datetime(2026, 11, 18, 2, 0)
+    end = datetime.datetime(2026, 11, 19, 2, 0)
+    events = [
+        None,
+        "bad-entry",
+        {"id": "bad1", "event": "W000", "startTime": "not-a-timestamp", "renormalTime": ""},
+        {"id": "bad2", "event": "W000", "startTime": "2026-11-18 04:00:00", "renormalTime": "garbage"},
+        {"id": "bad3", "event": "W000", "startTime": 12345, "renormalTime": ""},
+        {"id": "good1", "event": "W000", "startTime": "2026-11-18 05:00:00", "renormalTime": "2026-11-18 06:30:00"},
+    ]
+
+    hours = fw.overlap_hours(events, start, end)
+    faulted, note = fw.faulted_day(events, start, end)
+
+    assert hours == pytest.approx(1.5, abs=1e-6)
+    assert faulted is True
+    assert note == "W000 1.5h in day (#good1)"
+
+
+def test_fault_duration_agrees_with_computed_hours_for_closed_records():
+    span_start = datetime.datetime(2026, 11, 1, 0, 0)
+    span_end = datetime.datetime(2026, 11, 30, 0, 0)
+    by_id = {rec["id"]: rec for rec in PORTAL_RECORDS}
+
+    for eid, expected_duration in (("71007422", 21.66), ("70471779", 158.51)):
+        rec = by_id[eid]
+        computed = fw.overlap_hours([rec], span_start, span_end)
+        assert round(computed, 2) == float(rec["faultDuration"]) == expected_duration

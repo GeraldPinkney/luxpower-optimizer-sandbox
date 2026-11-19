@@ -49,6 +49,7 @@ import urllib.request
 from luxpower import common as lpc  # noqa: E402
 from luxpower import watch as luxpower_watch  # noqa: E402
 from luxpower.common import load_ha_env  # noqa: E402
+from luxpower.fault_window import KNOWN_FAULT_CODES  # noqa: E402
 
 # The data this check reads is NOT the code it ships with. Resolving paths from
 # __file__ meant that running the same code from a git worktree looked in the
@@ -74,10 +75,6 @@ def resolve_paths(data_dir=None, jobs_file=None):
 
 # Conditions that are the *expected* state while the known fault is open.
 OUTAGE_SUPPRESSED = ("jobs_paused", "soc_stale", "pass_missing")
-# The event code that defines the known fault: battery BMS comms failure. Matched
-# on the code, not on the code+text mute key, so a portal text rewrite can never
-# switch the suppression off (or a mute on).
-KNOWN_FAULT_CODES = ("W000",)
 # How long a last successful portal read may stand in for a failed one. Three
 # hourly runs: one blip is tolerated, a real portal outage surfaces within a
 # morning, and silence never rests on an unverifiable reading.

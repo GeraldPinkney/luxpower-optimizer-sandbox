@@ -161,7 +161,7 @@ def test_a_frozen_soc_keeps_the_value_but_withholds_the_score(monkeypatch):
         lambda env, entity, start, end: samples if entity == tl.ENTITY_SOC else [],
     )
 
-    row = tl.evaluate({}, day)
+    row = tl.evaluate({}, day, events=[])
     assert row["data_quality"] == "FAULTED", "a frozen SoC is quarantined"
     assert row["actual_soc_1530"] == 21.0, "the measured value is still stored as provenance"
     assert row["expected_soc_1530"] == 58.4, "the plan's expectation is still stored"
@@ -182,7 +182,7 @@ def test_a_measured_soc_still_scores(monkeypatch):
         lambda env, entity, start, end: samples if entity == tl.ENTITY_SOC else [],
     )
 
-    row = tl.evaluate({}, day)
+    row = tl.evaluate({}, day, events=[])
     assert row["data_quality"] == "MEASURED"
     assert row["soc_err_pts"] == 1.6, "a measured series still scores against the expectation"
     assert row["forecast_ok"] is True
