@@ -36,6 +36,16 @@ def test_curve_accumulates_duplicate_hour_stamps():
     assert probe.curve_for_day(r, DAY) == {10: 1000.0}
 
 
+def test_entries_falls_back_to_the_planner_without_an_explicit_fetch(monkeypatch):
+    """The planner import inside _entries() is local, so probe-first import stays legal (P-72)."""
+    from luxpower import optimizer as opt
+
+    seen = []
+    monkeypatch.setattr(opt, "fetch_forecast_entries", lambda env: seen.append(env) or [("entry", {})])
+    assert probe._entries({"k": "v"}) == [("entry", {})]
+    assert seen == [{"k": "v"}], seen
+
+
 def test_label_names_the_plane_settings():
     label = probe.label_for("01M33W72VYB0GG6", {"azimuth": 200, "declination": 25, "modules_power": 4000,
                                                 "damping_morning": 0.35, "damping_evening": 0.0,

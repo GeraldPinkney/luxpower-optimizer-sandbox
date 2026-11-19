@@ -523,5 +523,10 @@
   "tests/test_task76_load_profile.py": {
     "role": "test",
     "owner": "luxpower"
+  },
+  "tests/test_bin_entrypoints_import.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "P-72: every bin/ entry point must import in a fresh interpreter - cron's import order, which the suite never exercised"
   }
 }

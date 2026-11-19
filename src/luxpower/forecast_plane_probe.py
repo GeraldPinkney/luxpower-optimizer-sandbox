@@ -25,14 +25,13 @@ import os
 import sys
 import urllib.request
 
-from luxpower import optimizer as opt                      # noqa: E402
 from luxpower import common as lpc                          # noqa: E402
 from luxpower.ha import load_env                           # noqa: E402
 
 LOGS = lpc.data_dir()   # env-overridable via LUXPOWER_DATA_DIR; was a private root derivation
 CAPTURE_CSV = os.path.join(LOGS, "forecast_planes_capture.csv")
 SCORE_CSV = os.path.join(LOGS, "forecast_planes_scores.csv")
-GROUPS_JSON = os.path.join(LOGS, "forecast_plane_groups.json")
+GROUPS_JSON = lpc.forecast_groups_path()
 SOLAR_POWER_ENTITY = "sensor.luxpower_solar_power"
 
 CAPTURE_FIELDS = [
@@ -80,7 +79,9 @@ def entry_planes(env):
 
 def _entries(env, fetch_fn=None):
     """(entry_id, forecast_response) pairs, one per config entry."""
-    fetch_fn = fetch_fn or opt.fetch_forecast_entries
+    if fetch_fn is None:
+        from luxpower import optimizer as opt   # local: keeps the module import graph one-way
+        fetch_fn = opt.fetch_forecast_entries
     return list(fetch_fn(env))
 
 

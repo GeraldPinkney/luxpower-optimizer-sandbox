@@ -43,7 +43,8 @@ FORECAST_PARSER_VERSION = lpc.FORECAST_PARSER_VERSION
 
 # Only this group's entries contribute to the planner's solar forecast.
 FORECAST_GROUP_NAME = "EW"
-from luxpower.forecast_plane_probe import GROUPS_JSON as FORECAST_GROUPS_JSON
+# Tuned, gitignored per-plane config.
+FORECAST_GROUPS_JSON = lpc.forecast_groups_path()
 
 # P-65: the forecast group must never fail open. If the config is missing,
 # corrupt or lacks the EW group, the planner narrows to this EW entry list held
