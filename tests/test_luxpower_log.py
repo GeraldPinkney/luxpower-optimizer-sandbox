@@ -242,4 +242,4 @@ def test_a_healthy_run_logs_one_info_record_and_stays_silent(sync_module, capsys
     record = runs[0]
     assert record["level"] == "INFO" and record["ok"] is True, record
     assert record["soc"] == 68 and record["vbat"] == 52.2, record
-    assert record["published"] == 7 and record["sensors"] == 7, record
+    assert record["published"] == 8 and record["sensors"] == 8, record

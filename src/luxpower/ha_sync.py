@@ -34,6 +34,7 @@ import urllib.parse
 import urllib.request
 
 from luxpower import common as lpc
+from luxpower import db as ldb
 
 HA_ENV_FILE = "/opt/data/.homeassistant.env"
 
@@ -291,6 +292,48 @@ def _fetch_runtime_http():
     return post_lux(opener, RUNTIME_API, {"serialNum": INVERTER_SN})
 
 
+_BMS_QUALITY = {
+    "failed": (1, "BMS_DOWN"),
+    "ok": (0, "OK"),
+    "unknown": (None, "UNKNOWN"),
+}
+
+
+def _bms_link(data):
+    """Decode BMS communication state from runtime payload `warningCode` bit 0."""
+    raw = data.get("warningCode") if isinstance(data, dict) else None
+    if raw is None or isinstance(raw, bool):
+        return "unknown", ""
+    try:
+        code = int(float(raw))
+    except (TypeError, ValueError, OverflowError):
+        return "unknown", ""
+    if code & 1:
+        return "failed", "battery communication failure (W000)"
+    return "ok", ""
+
+
+def _soc_history_row(data, now=None, bms_state=None):
+    """Build one `soc_history` row dict for a usable 2-minute sync sample."""
+    when = now or datetime.datetime.now(datetime.timezone.utc)
+    if bms_state is None:
+        bms_state, _ = _bms_link(data)
+    is_held, data_quality = _BMS_QUALITY.get(bms_state, (None, "UNKNOWN"))
+    return {
+        "timestamp": when.isoformat(timespec="seconds"),
+        "sample_source": "ha_sync",
+        "operating_day": lpc.operating_day_for(when).isoformat(),
+        "inverter_sn": INVERTER_SN,
+        "physical_soc": float(data["soc"]),
+        "virtual_soc": None,
+        "drift_pct": None,
+        "calibration_triggered": None,
+        "is_held": is_held,
+        "fresh_seconds": None,
+        "data_quality": data_quality,
+    }
+
+
 def sync_luxpower(state_path=None, now=None, fetch=None, ha_env_file=None):
     """Poll once and mirror telemetry into HA.
 
@@ -313,7 +356,8 @@ def sync_luxpower(state_path=None, now=None, fetch=None, ha_env_file=None):
         # publish nothing, alert only once the streak is real.
         data, attempts, usable, reason = {}, exc.attempts, False, exc.reason
 
-    stamp = (now or datetime.datetime.now(datetime.timezone.utc)).isoformat(timespec="seconds")
+    now_dt = now or datetime.datetime.now(datetime.timezone.utc)
+    stamp = now_dt.isoformat(timespec="seconds")
     state = load_state()
     state, event = next_state(state, usable, reason, stamp,
                               soc=data.get("soc") if usable else None, attempts=attempts)
@@ -327,6 +371,8 @@ def sync_luxpower(state_path=None, now=None, fetch=None, ha_env_file=None):
                       consecutive_rejections=state.get("consecutive_rejections"))
         return True, event, state
 
+    bms_state, bms_meaning = _bms_link(data)
+
     # 3. Map & Push to Home Assistant
     sensors = [
         ("sensor.luxpower_battery_soc", data.get("soc"), {
@@ -334,7 +380,8 @@ def sync_luxpower(state_path=None, now=None, fetch=None, ha_env_file=None):
             "unit_of_measurement": "%",
             "device_class": "battery",
             "state_class": "measurement",
-            "icon": "mdi:battery-high"
+            "icon": "mdi:battery-high",
+            "estimate": bms_state == "failed",
         }),
         ("sensor.luxpower_solar_power", data.get("ppv"), {
             "friendly_name": "LuxPower Solar Generation",
@@ -378,13 +425,28 @@ def sync_luxpower(state_path=None, now=None, fetch=None, ha_env_file=None):
             "warning_code": data.get("warningCode", 0),
             "fw_code": data.get("fwCode", ""),
             "serial_num": INVERTER_SN
-        })
+        }),
+        ("sensor.luxpower_battery_comms", bms_state, {
+            "friendly_name": "LuxPower Battery Comms",
+            "icon": "mdi:battery-heart-variant",
+            "warning_code": data.get("warningCode"),
+            "fault_code": data.get("faultCode"),
+            "battery_color": data.get("batteryColor"),
+            "status_text": data.get("statusText"),
+            "warning_meaning": bms_meaning,
+        }),
     ]
 
     success_count = 0
     for entity_id, val, attrs in sensors:
         if update_ha_sensor(ha_cfg, entity_id, val, attrs):
             success_count += 1
+
+    try:
+        ldb.write("soc_history", [_soc_history_row(data, now=now_dt, bms_state=bms_state)])
+    except Exception as exc:
+        print(f"Warning: soc_history write failed ({exc})", file=sys.stderr)
+        lpc.log_event("WARNING", "soc_history_write_failed", error=str(exc))
 
     # TASK-32: the run record. Silent on success to the scheduler, but a healthy run
     # still leaves evidence here - the fault on 11 Nov looked identical to a healthy

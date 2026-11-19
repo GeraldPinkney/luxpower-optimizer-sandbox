@@ -637,6 +637,50 @@ def upsert_solar_yield_rows(con, rows):
     return len(rows)
 
 
+def upsert_soc_history_rows(con, rows):
+    """Upsert a batch of soc_history rows in one transaction."""
+    rows = list(rows or ())
+    if not rows:
+        return 0
+    sql = (
+        "insert into soc_history "
+        "(timestamp, sample_source, operating_day, execution_pass, run_id, "
+        "inverter_sn, bank_epoch, physical_soc, virtual_soc, drift_pct, "
+        "calibration_triggered, is_held, fresh_seconds, data_quality) "
+        "values (?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+        "on conflict(timestamp, sample_source) "
+        "do update set physical_soc=excluded.physical_soc, "
+        "is_held=excluded.is_held, "
+        "fresh_seconds=excluded.fresh_seconds, "
+        "data_quality=excluded.data_quality, "
+        "operating_day=excluded.operating_day, "
+        "inverter_sn=excluded.inverter_sn"
+    )
+    con.executemany(
+        sql,
+        [
+            (
+                _text(r.get("timestamp")),
+                _text(r.get("sample_source")) or "ha_sync",
+                _text(r.get("operating_day")),
+                r.get("execution_pass"),
+                r.get("run_id"),
+                _text(r.get("inverter_sn")) or "2232005016",
+                _epoch(r),
+                coerce_float(r.get("physical_soc")),
+                coerce_float(r.get("virtual_soc")),
+                coerce_float(r.get("drift_pct")),
+                r.get("calibration_triggered"),
+                r.get("is_held"),
+                r.get("fresh_seconds"),
+                r.get("data_quality"),
+            )
+            for r in rows
+        ],
+    )
+    return len(rows)
+
+
 _MIRRORS = {
     **{_t: (lambda con, payload, _t=_t: upsert_phase2_row(con, _t, payload)) for _t in PHASE2},
     "history": upsert_history,
@@ -648,6 +692,7 @@ _MIRRORS = {
     "audit": insert_audit,
     "solar_forecast": upsert_solar_forecast_rows,
     "solar_yield": upsert_solar_yield_rows,
+    "soc_history": upsert_soc_history_rows,
 }
 
 

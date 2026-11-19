@@ -237,3 +237,50 @@ def test_a_record_with_only_its_key_columns_is_accepted(mirror):
     rows = ldb.phase2_rows("luxpower_shadow_score")
     assert [r["operating_day"] for r in rows] == ["2026-11-01"], \
         "a key-only record still lands its key"
+
+
+def test_soc_history_upsert_updates_in_place(mirror):
+    first = {
+        "timestamp": "2026-11-19T12:00:00+00:00",
+        "sample_source": "ha_sync",
+        "operating_day": "2026-11-19",
+        "inverter_sn": "2232005016",
+        "physical_soc": 20.0,
+        "is_held": 1,
+        "fresh_seconds": None,
+        "data_quality": "BMS_DOWN",
+    }
+    second = {
+        "timestamp": "2026-11-19T12:00:00+00:00",
+        "sample_source": "ha_sync",
+        "operating_day": "2026-11-19",
+        "inverter_sn": "2232005016",
+        "physical_soc": 24.5,
+        "is_held": 0,
+        "fresh_seconds": 120,
+        "data_quality": "OK",
+    }
+    assert ldb.write("soc_history", [first]) is True
+    assert ldb.write("soc_history", [second]) is True
+    rows = mirror.execute(
+        "select timestamp, sample_source, operating_day, inverter_sn, bank_epoch, "
+        "physical_soc, is_held, fresh_seconds, data_quality from soc_history"
+    ).fetchall()
+    assert rows == [(
+        "2026-11-19T12:00:00+00:00",
+        "ha_sync",
+        "2026-11-19",
+        "2232005016",
+        "unassigned",
+        24.5,
+        0,
+        120,
+        "OK",
+    )]
+
+
+def test_soc_history_empty_and_invalid_rows(mirror):
+    assert ldb.upsert_soc_history_rows(mirror, []) == 0
+    assert mirror.execute("select count(*) from soc_history").fetchone()[0] == 0
+    with pytest.raises(RuntimeError):
+        ldb.write("soc_history", [{"timestamp": "2026-11-19T12:00:00+00:00", "operating_day": "bad"}])
