@@ -277,6 +277,11 @@ def _fetch_portal_events():
     return fetch_events_via_portal()
 
 
+def fetch_portal_events():
+    """Public reader for raw portal events; delegates to `_fetch_portal_events`."""
+    return _fetch_portal_events()
+
+
 def evaluate(env, day, force=False, events=None):
     """Score one operating day: the planner's published expectation against what HA recorded.
     """
@@ -323,7 +328,7 @@ def evaluate(env, day, force=False, events=None):
     portal_error = None
     if events is None:
         try:
-            events = _fetch_portal_events()
+            events = fetch_portal_events()
         except Exception as exc:  # noqa: BLE001 - fail closed as FAULTED
             portal_error = exc
             events = []

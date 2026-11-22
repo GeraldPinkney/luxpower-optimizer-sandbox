@@ -19,6 +19,7 @@ import sys
 
 from luxpower import common as lpc
 from luxpower import db as ldb
+from luxpower import fault_window as fw
 from luxpower import optimizer as opt
 from luxpower import solar_page as sp
 from luxpower import trial_log as tl
@@ -102,23 +103,29 @@ def compute_metrics(
 
 
 def upsert_row(row, db_path=None):
-    """Upsert `row` into SQLite `post_analysis`, withholding realization_ratio when FAULTED."""
+    """Upsert `row` into SQLite `post_analysis`, withholding derived SoC/ratio metrics when FAULTED."""
     payload = dict(row or {})
     quality = (payload.get("data_quality") or "MEASURED").strip().upper()
     payload["data_quality"] = quality
     if quality == "FAULTED":
         payload["realization_ratio"] = None
+        payload["delta_soc_pct"] = None
     ldb.upsert_post_analysis(payload, db_path=db_path)
     return payload
 
 
 def publish_performance_sensor(env, row):
     """Publish sensor.luxpower_optimizer_performance to Home Assistant."""
+    payload = dict(row or {})
+    quality = (payload.get("data_quality") or "MEASURED").strip().upper()
+    if quality == "FAULTED":
+        payload["realization_ratio"] = None
+        payload["delta_soc_pct"] = None
     return lpc.update_ha_sensor(
         env,
         PERFORMANCE_ENTITY_ID,
-        row.get("realization_ratio"),
-        row,
+        payload.get("realization_ratio"),
+        payload,
     )
 
 
@@ -130,7 +137,7 @@ def _resolve_day(day):
     return datetime.date.fromisoformat(str(day).strip())
 
 
-def evaluate_day(env, day, db_path=None):
+def evaluate_day(env, day, db_path=None, events=None):
     """Build the post-analysis row for operating `day` from store expectations and HA history."""
     day = _resolve_day(day)
     local_tz = lpc.LONDON_TZ
@@ -177,7 +184,27 @@ def evaluate_day(env, day, db_path=None):
     offpeak_import, _ = lpc.integrate_kwh(imp_off_hist, offpeak_start, offpeak_end)
 
     liveness_status, _ = tl.soc_liveness(soc_hist, solar_start, day_end)
-    data_quality = tl.data_quality_for(liveness_status)
+    liveness_quality = tl.data_quality_for(liveness_status)
+
+    portal_error = None
+    if events is None:
+        try:
+            events = tl.fetch_portal_events()
+        except Exception as exc:  # noqa: BLE001 - fail closed as FAULTED
+            portal_error = exc
+            events = []
+    if portal_error is not None:
+        portal_faulted = True
+        fault_note = f"PORTAL_UNREADABLE: {portal_error}"
+    else:
+        portal_faulted, fault_note = fw.faulted_day(events, day_start, day_end)
+    data_quality = "FAULTED" if (liveness_quality != "MEASURED" or portal_faulted) else "MEASURED"
+
+    notes = []
+    if liveness_status != "MEASURED":
+        notes.append(f"SOC_{liveness_status}")
+    if fault_note:
+        notes.append(fault_note)
 
     tariffs = lpc.tariff_for(day)
     realized_gbp = round(
@@ -195,6 +222,7 @@ def evaluate_day(env, day, db_path=None):
         expected_gbp=expected_gbp,
         realized_gbp=realized_gbp,
     )
+    delta_soc_pct = None if data_quality == "FAULTED" else metrics["delta_soc_pct"]
     realization_ratio = None if data_quality == "FAULTED" else metrics["realization_ratio"]
     return {
         "day": day.isoformat(),
@@ -206,11 +234,12 @@ def evaluate_day(env, day, db_path=None):
         "delta_load_kwh": metrics["delta_load_kwh"],
         "expected_soc_pct": expected_soc,
         "actual_soc_pct": actual_soc,
-        "delta_soc_pct": metrics["delta_soc_pct"],
+        "delta_soc_pct": delta_soc_pct,
         "expected_gbp": expected_gbp,
         "realized_gbp": realized_gbp,
         "realization_ratio": realization_ratio,
         "data_quality": data_quality,
+        "notes": "; ".join(notes),
     }
 
 
@@ -483,7 +512,8 @@ def render_performance_page(rows, rolling_24h=None, now=None) -> str:
 
     latest_solar_delta = _fmt_signed(_to_float(latest.get("delta_solar_kwh")), dp=2, unit=" kWh")
     latest_load_delta = _fmt_signed(_to_float(latest.get("delta_load_kwh")), dp=2, unit=" kWh")
-    latest_soc_delta = _fmt_signed(_to_float(latest.get("delta_soc_pct")), dp=1, unit=" pts")
+    latest_soc_delta_val = None if latest_quality == "FAULTED" else _to_float(latest.get("delta_soc_pct"))
+    latest_soc_delta = _fmt_signed(latest_soc_delta_val, dp=1, unit=" pts")
 
     badge_html = (
         f'<span class="badge badge-faulted">FAULTED ({len(faulted_days)}d quarantined)</span>'
@@ -837,6 +867,7 @@ def main(day=None, ha_env_file=None, db_path=None):
             day=row.get("day"),
             realization_ratio=row.get("realization_ratio"),
             data_quality=row.get("data_quality"),
+            notes=row.get("notes") or None,
         )
         return 0
     except Exception as exc:
