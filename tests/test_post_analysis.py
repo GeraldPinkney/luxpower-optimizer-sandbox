@@ -243,7 +243,7 @@ def test_evaluate_day_missing_p1_returns_none_expectations_and_deltas(tmp_path, 
 
     monkeypatch.setattr(pa.lpc, "fetch_history", fake_fetch)
 
-    row = pa.evaluate_day({"HA_URL": "http://ha.test", "HA_TOKEN": "tok"}, day, db_path=db_file)
+    row = pa.evaluate_day({"HA_URL": "http://ha.test", "HA_TOKEN": "tok"}, day, db_path=db_file, events=[])
     assert row["expected_solar_kwh"] is None
     assert row["delta_solar_kwh"] is None
     assert row["expected_soc_pct"] is None
@@ -288,7 +288,7 @@ def test_evaluate_day_no_soc_before_1530_leaves_actual_and_delta_soc_none(tmp_pa
 
     monkeypatch.setattr(pa.lpc, "fetch_history", fake_fetch)
 
-    row = pa.evaluate_day({"HA_URL": "http://ha.test", "HA_TOKEN": "tok"}, day, db_path=db_file)
+    row = pa.evaluate_day({"HA_URL": "http://ha.test", "HA_TOKEN": "tok"}, day, db_path=db_file, events=[])
     assert row["expected_soc_pct"] == 60.0
     assert row["actual_soc_pct"] is None
     assert row["delta_soc_pct"] is None
@@ -333,7 +333,7 @@ def test_evaluate_day_dst_window_bounds_utc(tmp_path, monkeypatch):
             return []
 
         monkeypatch.setattr(pa.lpc, "fetch_history", fake_fetch)
-        pa.evaluate_day({"HA_URL": "http://ha.test", "HA_TOKEN": "tok"}, day, db_path=db_file)
+        pa.evaluate_day({"HA_URL": "http://ha.test", "HA_TOKEN": "tok"}, day, db_path=db_file, events=[])
 
         _, day_end = seen[tl.ENTITY_SOC]
         solar_start, solar_end = seen[tl.ENTITY_SOLAR]
@@ -371,3 +371,302 @@ def test_render_gbp_svg_negative_realized_stays_inside_plot_bounds():
         h = float(rect.attrib["height"])
         assert y >= 20.0
         assert y + h <= 195.0
+
+
+def _seed_post_analysis_expectations(db_file, day):
+    from luxpower import db as ldb
+
+    local = datetime.datetime.now().astimezone().tzinfo
+    con = ldb.connect(db_file)
+    try:
+        ldb.upsert_history(
+            con,
+            {
+                "timestamp": datetime.datetime.combine(day, datetime.time(2, 0), tzinfo=local).isoformat(),
+                "execution_pass": "PASS_1_MORNING",
+                "solar_forecast_today_kwh": 6.0,
+                "expected_soc_1530": 60.0,
+                "estimated_savings_gbp": 0.50,
+            },
+        )
+        ldb.upsert_history(
+            con,
+            {
+                "timestamp": datetime.datetime.combine(day, datetime.time(15, 30), tzinfo=local).isoformat(),
+                "execution_pass": "PASS_2_EVENING",
+                "solar_forecast_today_kwh": 6.0,
+                "expected_soc_1530": 60.0,
+                "estimated_savings_gbp": 0.70,
+            },
+        )
+        con.commit()
+    finally:
+        con.close()
+
+
+def _mock_pa_ha_history(day, soc_hm_vals):
+    local = datetime.datetime.now().astimezone().tzinfo
+
+    def at(hh, mm):
+        return datetime.datetime.combine(day, datetime.time(hh, mm), tzinfo=local)
+
+    soc_samples = [(at(hh, mm), val) for hh, mm, val in soc_hm_vals]
+    solar_samples = [(at(10, 0), 2000.0), (at(12, 0), 0.0)]
+    cons_samples = [(at(8, 0), 1000.0), (at(12, 0), 0.0)]
+    export_samples = [(at(16, 0), 1000.0), (at(18, 0), 0.0)]
+    import_samples = [(at(2, 0), 500.0), (at(4, 0), 0.0)]
+
+    def fetch(env, entity, start, end):
+        from luxpower import trial_log as tl
+
+        if entity == tl.ENTITY_SOC:
+            return soc_samples
+        if entity == tl.ENTITY_SOLAR:
+            return solar_samples
+        if entity == tl.ENTITY_CONSUMPTION:
+            return cons_samples
+        if entity == tl.ENTITY_EXPORT:
+            return export_samples
+        if entity == tl.ENTITY_IMPORT:
+            return import_samples
+        return []
+
+    return fetch
+
+
+def test_evaluate_day_w000_faulted_grades_faulted_and_nulls_derived_fields(tmp_path, monkeypatch):
+    from luxpower import db as ldb
+    from luxpower import post_analysis as pa
+
+    db_file = _init_temp_db(tmp_path)
+    day = datetime.date(2026, 11, 18)
+    _seed_post_analysis_expectations(db_file, day)
+
+    monkeypatch.setattr(pa.opt, "get_historical_load_profile", lambda env, now=None: {h: 0.5 for h in range(24)})
+    monkeypatch.setattr(
+        pa.lpc,
+        "fetch_history",
+        _mock_pa_ha_history(day, [(2, 0, 21.0), (10, 51, 18.0), (15, 30, 20.0), (18, 0, 25.0)]),
+    )
+    events = [
+        {
+            "id": "71007422",
+            "event": "W000",
+            "status": "CLOSE",
+            "startTime": "2026-11-18 02:00:00",
+            "renormalTime": "2026-11-18 22:00:00",
+        }
+    ]
+    env = {"HA_URL": "http://ha.test", "HA_TOKEN": "tok"}
+    row = pa.evaluate_day(env, day, db_path=db_file, events=events)
+
+    assert row["data_quality"] == "FAULTED"
+    assert row["realization_ratio"] is None
+    assert row["delta_soc_pct"] is None
+    assert row["actual_soc_pct"] == 20.0
+    assert row["actual_solar_kwh"] == 4.0
+    assert row["actual_load_kwh"] == 4.0
+    assert row["expected_solar_kwh"] == 6.0
+    assert row["expected_load_kwh"] == 12.0
+    assert row["expected_soc_pct"] == 60.0
+    assert row["expected_gbp"] == 1.2
+    assert row["realized_gbp"] is not None
+    assert "W000 20.0h in day (#71007422)" in row["notes"]
+
+    pa.upsert_row(row, db_path=db_file)
+    stored = ldb.post_analysis_rows(db_file)
+    assert len(stored) == 1
+    assert stored[0]["data_quality"] == "FAULTED"
+    assert stored[0]["realization_ratio"] is None
+    assert stored[0]["delta_soc_pct"] is None
+    assert stored[0]["actual_soc_pct"] == 20.0
+    assert stored[0]["actual_solar_kwh"] == 4.0
+    assert stored[0]["actual_load_kwh"] == 4.0
+    assert stored[0]["realized_gbp"] == row["realized_gbp"]
+
+    posted = []
+    monkeypatch.setattr(
+        pa.lpc,
+        "update_ha_sensor",
+        lambda e, entity_id, state, attrs: posted.append((entity_id, state, attrs)) or True,
+    )
+    pa.publish_performance_sensor(env, row)
+    assert len(posted) == 1
+    assert posted[0][0] == "sensor.luxpower_optimizer_performance"
+    assert posted[0][1] is None
+    assert posted[0][2]["realization_ratio"] is None
+    assert posted[0][2]["delta_soc_pct"] is None
+
+
+def test_upsert_and_publish_withhold_faulted_ratio_and_delta_soc(tmp_path, monkeypatch):
+    from luxpower import db as ldb
+    from luxpower import post_analysis as pa
+
+    db_file = _init_temp_db(tmp_path)
+    faulted_payload = {
+        "day": "2026-11-18",
+        "expected_solar_kwh": 6.0,
+        "actual_solar_kwh": 4.0,
+        "delta_solar_kwh": -2.0,
+        "expected_load_kwh": 12.0,
+        "actual_load_kwh": 4.0,
+        "delta_load_kwh": -8.0,
+        "expected_soc_pct": 60.0,
+        "actual_soc_pct": 20.0,
+        "delta_soc_pct": -40.0,
+        "expected_gbp": 1.2,
+        "realized_gbp": 0.44,
+        "realization_ratio": 0.3667,
+        "data_quality": "FAULTED",
+    }
+    res = pa.upsert_row(faulted_payload, db_path=db_file)
+    assert res["realization_ratio"] is None
+    assert res["delta_soc_pct"] is None
+
+    stored = ldb.post_analysis_rows(db_file)
+    assert len(stored) == 1
+    assert stored[0]["realization_ratio"] is None
+    assert stored[0]["delta_soc_pct"] is None
+    assert stored[0]["actual_soc_pct"] == 20.0
+
+    posted = []
+    monkeypatch.setattr(
+        pa.lpc,
+        "update_ha_sensor",
+        lambda e, entity_id, state, attrs: posted.append((entity_id, state, attrs)) or True,
+    )
+    pa.publish_performance_sensor({"HA_URL": "http://ha.test", "HA_TOKEN": "tok"}, faulted_payload)
+    assert posted[0][1] is None
+    assert posted[0][2]["realization_ratio"] is None
+    assert posted[0][2]["delta_soc_pct"] is None
+
+
+def test_evaluate_day_clean_day_grades_measured_with_ratio(tmp_path, monkeypatch):
+    from luxpower import post_analysis as pa
+
+    db_file = _init_temp_db(tmp_path)
+    day = datetime.date(2026, 11, 16)
+    _seed_post_analysis_expectations(db_file, day)
+
+    monkeypatch.setattr(pa.opt, "get_historical_load_profile", lambda env, now=None: {h: 0.5 for h in range(24)})
+    monkeypatch.setattr(
+        pa.lpc,
+        "fetch_history",
+        _mock_pa_ha_history(day, [(2, 0, 25.0), (10, 0, 40.0), (15, 30, 55.0), (18, 0, 35.0)]),
+    )
+
+    row = pa.evaluate_day({"HA_URL": "http://ha.test", "HA_TOKEN": "tok"}, day, db_path=db_file, events=[])
+    assert row["data_quality"] == "MEASURED"
+    assert row["realization_ratio"] is not None
+    assert row["delta_soc_pct"] == pytest.approx(-5.0)
+    assert row["notes"] == ""
+
+
+def test_evaluate_day_portal_error_fails_closed_as_faulted(tmp_path, monkeypatch):
+    from luxpower import post_analysis as pa
+    from luxpower import trial_log as tl
+
+    db_file = _init_temp_db(tmp_path)
+    day = datetime.date(2026, 11, 18)
+    _seed_post_analysis_expectations(db_file, day)
+
+    monkeypatch.setattr(pa.opt, "get_historical_load_profile", lambda env, now=None: {h: 0.5 for h in range(24)})
+    monkeypatch.setattr(
+        pa.lpc,
+        "fetch_history",
+        _mock_pa_ha_history(day, [(2, 0, 25.0), (10, 0, 40.0), (15, 30, 55.0), (18, 0, 35.0)]),
+    )
+
+    def boom():
+        raise RuntimeError("portal unreachable")
+
+    monkeypatch.setattr(tl, "fetch_portal_events", boom, raising=False)
+    monkeypatch.setattr(tl, "_fetch_portal_events", boom)
+
+    row = pa.evaluate_day({"HA_URL": "http://ha.test", "HA_TOKEN": "tok"}, day, db_path=db_file)
+    assert row["data_quality"] == "FAULTED"
+    assert row["realization_ratio"] is None
+    assert row["delta_soc_pct"] is None
+    assert "PORTAL_UNREADABLE: portal unreachable" in row["notes"]
+
+
+@pytest.mark.usefixtures("isolated_state")
+def test_post_analysis_and_trial_log_agree_on_fault_verdict(monkeypatch):
+    from luxpower import post_analysis as pa
+    from luxpower import trial_log as tl
+
+    monkeypatch.setattr(pa.opt, "get_historical_load_profile", lambda env, now=None: {h: 0.5 for h in range(24)})
+
+    cases = [
+        (
+            "clean",
+            datetime.date(2026, 11, 14),
+            [(2, 0, 25.0), (10, 0, 40.0), (15, 30, 55.0), (18, 0, 35.0)],
+            [],
+            "MEASURED",
+        ),
+        (
+            "1h_overlap",
+            datetime.date(2026, 11, 15),
+            [(2, 0, 25.0), (10, 0, 40.0), (15, 30, 55.0), (18, 0, 35.0)],
+            [
+                {
+                    "id": "1001",
+                    "event": "W000",
+                    "status": "CLOSE",
+                    "startTime": "2026-11-15 10:00:00",
+                    "renormalTime": "2026-11-15 11:00:00",
+                }
+            ],
+            "FAULTED",
+        ),
+        (
+            "20h_overlap",
+            datetime.date(2026, 11, 16),
+            [(2, 0, 25.0), (10, 0, 40.0), (15, 30, 55.0), (18, 0, 35.0)],
+            [
+                {
+                    "id": "1002",
+                    "event": "W000",
+                    "status": "CLOSE",
+                    "startTime": "2026-11-16 02:00:00",
+                    "renormalTime": "2026-11-16 22:00:00",
+                }
+            ],
+            "FAULTED",
+        ),
+        (
+            "frozen_soc",
+            datetime.date(2026, 11, 17),
+            [(2, 0, 50.0), (15, 30, 50.0)],
+            [],
+            "FAULTED",
+        ),
+        (
+            "unreadable_portal",
+            datetime.date(2026, 11, 18),
+            [(2, 0, 25.0), (10, 0, 40.0), (15, 30, 55.0), (18, 0, 35.0)],
+            None,
+            "FAULTED",
+        ),
+    ]
+
+    def boom():
+        raise RuntimeError("portal unreachable")
+
+    monkeypatch.setattr(tl, "fetch_portal_events", boom, raising=False)
+    monkeypatch.setattr(tl, "_fetch_portal_events", boom)
+
+    env = {"HA_URL": "http://ha.test", "HA_TOKEN": "tok"}
+    for label, day, soc_hm, events, expected_verdict in cases:
+        _seed_post_analysis_expectations(None, day)
+        fetch = _mock_pa_ha_history(day, soc_hm)
+        monkeypatch.setattr(pa.lpc, "fetch_history", fetch)
+        monkeypatch.setattr(tl, "fetch_history", fetch)
+
+        pa_row = pa.evaluate_day(env, day, events=events)
+        tl_row = tl.evaluate(env, day, events=events)
+
+        assert pa_row["data_quality"] == tl_row["data_quality"] == expected_verdict, (
+            f"{label}: post_analysis={pa_row['data_quality']} vs trial_log={tl_row['data_quality']}"
+        )
