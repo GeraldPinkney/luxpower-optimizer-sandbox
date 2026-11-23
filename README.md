@@ -167,6 +167,7 @@ deliberately absent — it changes without a commit, so read it from the job sto
 | every 2m | `bin/ha_sync.py` | LuxPower HA Sync Service |
 | every 2m | `bin/sync_nextcloud_log.py` | Nextcloud Log Sync for CrowdSec |
 | every 15m | `kitchen_solar_publish.sh` | Kitchen panel solar page publish |
+| every 15m | `kitchen_panel_watch.py` | Kitchen panel health watchdog (#11 K9) |
 | every 30m | `container_log_watchdog.py` | Container log watchdog (P-53) |
 | every 60m | `bin/watch.py` | LuxPower active-event alert |
 | every 60m | `bin/trial_heartbeat.py` | LuxPower trial heartbeat |

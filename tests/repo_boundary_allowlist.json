@@ -12,6 +12,12 @@
     "cron_job": "638b38e25a40",
     "reason": "compatibility shim only; backup status checks implementation and tests live in /opt/data/ops"
   },
+  "kitchen_panel_watch.py": {
+    "role": "shim_external",
+    "owner": "kiosk",
+    "cron_job": "981ed65dcda9",
+    "reason": "compatibility shim only; the panel health watchdog implementation and its specs live in /opt/data/ops (kitchen-display #11, K9)"
+  },
   "container_log_watchdog.py": {
     "role": "shim_external",
     "owner": "home-infra",
