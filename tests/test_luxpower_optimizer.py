@@ -190,6 +190,7 @@ def test_the_twin_anchors_on_physical_soc(monkeypatch):
 # --- 9. infeasible forecast fails safe --------------------------------------------
 
 def test_an_infeasible_forecast_does_not_silently_plan_nothing(monkeypatch):
+    monkeypatch.setattr(lpo, "fetch_physical_soc", lambda env: 42.0)
     monkeypatch.setattr(lpo, "fetch_forecast_entries", lambda env: [("e1", {})])  # zero solar
     monkeypatch.setattr(lpo, "get_historical_load_profile",
                         lambda env, days=7: {h: 2.0 for h in range(24)})  # heavy load
@@ -207,6 +208,7 @@ def test_an_infeasible_forecast_does_not_silently_plan_nothing(monkeypatch):
 
 def test_the_plan_artifact_carries_the_allowlist(monkeypatch):
     # Stage 2 reads this artefact, so it must describe an infeasible plan as one.
+    monkeypatch.setattr(lpo, "fetch_physical_soc", lambda env: 42.0)
     monkeypatch.setattr(lpo, "fetch_forecast_entries", lambda env: [("e1", {})])
     monkeypatch.setattr(lpo, "get_historical_load_profile",
                         lambda env, days=7: {h: 2.0 for h in range(24)})
@@ -235,6 +237,7 @@ def test_the_plan_artifact_carries_the_allowlist(monkeypatch):
 # --- 11. calibration factor is recorded -------------------------------------------
 
 def test_the_calibration_factor_is_recorded(monkeypatch):
+    monkeypatch.setattr(lpo, "fetch_physical_soc", lambda env: 42.0)
     monkeypatch.setattr(lpo, "get_historical_load_profile",
                         lambda env, days=7: {h: 0.3 for h in range(24)})
     monkeypatch.setattr(lpo, "fetch_forecast_entries", _flat_solar(1200.0))
