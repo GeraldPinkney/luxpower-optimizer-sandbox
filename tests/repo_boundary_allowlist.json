@@ -12,24 +12,6 @@
     "cron_job": "638b38e25a40",
     "reason": "compatibility shim only; backup status checks implementation and tests live in /opt/data/ops"
   },
-  "kitchen_panel_watch.py": {
-    "role": "shim_external",
-    "owner": "kiosk",
-    "cron_job": "981ed65dcda9",
-    "reason": "compatibility shim only; the panel health watchdog implementation and its specs live in /opt/data/ops (kitchen-display #11, K9)"
-  },
-  "container_log_watchdog.py": {
-    "role": "shim_external",
-    "owner": "home-infra",
-    "cron_job": "a57e764fb3fa",
-    "reason": "compatibility shim only; Docker stdout/access-log watchdog implementation and tests live in /opt/data/ops"
-  },
-  "container_update_check.py": {
-    "role": "shim_external",
-    "owner": "home-infra",
-    "cron_job": "32bc5dfc4bce",
-    "reason": "compatibility shim only; Docker registry update checks implementation and tests live in /opt/data/ops"
-  },
   "bin/charts.py": {
     "role": "cron_entry",
     "owner": "optimizer",
@@ -101,6 +83,18 @@
     "cron_job": "6ae0822d5f69",
     "reason": "entry point: hourly inverter active-event watcher"
   },
+  "container_log_watchdog.py": {
+    "role": "shim_external",
+    "owner": "home-infra",
+    "cron_job": "a57e764fb3fa",
+    "reason": "compatibility shim only; Docker stdout/access-log watchdog implementation and tests live in /opt/data/ops"
+  },
+  "container_update_check.py": {
+    "role": "shim_external",
+    "owner": "home-infra",
+    "cron_job": "32bc5dfc4bce",
+    "reason": "compatibility shim only; Docker registry update checks implementation and tests live in /opt/data/ops"
+  },
   "forecast_daily_review.sh": {
     "role": "cron_entry",
     "owner": "optimizer",
@@ -117,6 +111,12 @@
     "role": "cli_tool",
     "owner": "dev-tooling",
     "reason": "manual compatibility shim only; device-flow helper lives in /opt/data/ops"
+  },
+  "kitchen_panel_watch.py": {
+    "role": "shim_external",
+    "owner": "kiosk",
+    "cron_job": "981ed65dcda9",
+    "reason": "compatibility shim only; the panel health watchdog implementation and its specs live in /opt/data/ops (kitchen-display #11, K9)"
   },
   "kitchen_solar_publish.sh": {
     "role": "cron_entry",
@@ -277,6 +277,16 @@
     "owner": "optimizer",
     "reason": "TASK-34 atomic artifact writes"
   },
+  "tests/test_bin_entrypoints_import.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "P-72: every bin/ entry point must import in a fresh interpreter - cron's import order, which the suite never exercised"
+  },
+  "tests/test_crosscutting_hazards.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "two concurrent writers, DST window arithmetic, integrate_kwh, declared CSV widths"
+  },
   "tests/test_db_mirror.py": {
     "role": "test",
     "owner": "optimizer",
@@ -322,6 +332,11 @@
     "owner": "optimizer",
     "reason": "P-43"
   },
+  "tests/test_generate_solar_charts.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "TASK-45 coverage for the dashboard renderer, twin series and Nextcloud publish"
+  },
   "tests/test_ha_primitives.py": {
     "role": "test",
     "owner": "optimizer",
@@ -332,10 +347,25 @@
     "owner": "optimizer",
     "reason": "P-58 empty-read guard, hold-last-value and once-per-episode alert contract"
   },
+  "tests/test_ha_transport.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "ha.py Home Assistant transport coverage"
+  },
   "tests/test_history_csv_schema.py": {
     "role": "test",
     "owner": "optimizer",
     "reason": "schema contract"
+  },
+  "tests/test_load_profile.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "load profile: energy integration, per-hour median, DST and spike handling"
+  },
+  "tests/test_luxpower_log.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "TASK-32 structured run log contract"
   },
   "tests/test_luxpower_optimizer.py": {
     "role": "test",
@@ -357,6 +387,11 @@
     "owner": "optimizer",
     "reason": "TASK-40: P-59 portal read, active definition and mute contract (stdout contract now with a tmp mute file and a stubbed login)"
   },
+  "tests/test_operating_day.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "P-70: the four consumers of the operating day (common, store, Stage 2 interlock, trial grading) must agree at the 02:00 London boundary, including BST and naive-datetime handling"
+  },
   "tests/test_p64_catchup.py": {
     "role": "test",
     "owner": "optimizer",
@@ -372,35 +407,108 @@
     "owner": "optimizer",
     "reason": "golden output fixture"
   },
-  "tests/test_operating_day.py": {
+  "tests/test_planner_state.py": {
     "role": "test",
     "owner": "optimizer",
-    "reason": "P-70: the four consumers of the operating day (common, store, Stage 2 interlock, trial grading) must agree at the 02:00 London boundary, including BST and naive-datetime handling"
+    "reason": "cover the optimiser persistence and inputs"
   },
   "tests/test_portal_credentials.py": {
     "role": "test",
     "owner": "optimizer",
     "reason": "TASK-36: env-file loader (0600, env wins, missing key names file and keys), no credential literal in any of the four call sites, tools no longer scrape the secret, sync exits 2 before a portal call, watchdog reports CHECK_FAILED"
   },
+  "tests/test_post_analysis.py": {
+    "role": "test",
+    "owner": "luxpower"
+  },
+  "tests/test_readme_jobs.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "TASK-58: the README job table must match the jobs that run a script in this repo"
+  },
   "tests/test_repo_boundary.py": {
     "role": "test",
     "owner": "optimizer",
     "reason": "this test"
+  },
+  "tests/test_schema_relax.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "schema version as a floor: a newer store is refused by migrate, not relabelled"
   },
   "tests/test_shadow_forecast.py": {
     "role": "test",
     "owner": "optimizer",
     "reason": "shadow scorer"
   },
+  "tests/test_shadow_pipeline_edges.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "invalid forecasts/groups, portal pagination and plane diagnostics failure paths"
+  },
+  "tests/test_soc_state.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "tests for soc_state sensor frozen check"
+  },
+  "tests/test_solar_history.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "TASK-73 offline unit and store tests for solar_history, live wiring and backfill"
+  },
+  "tests/test_solar_page.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "coverage for the kiosk solar page render, live tiles and atomic ssh publish"
+  },
   "tests/test_stage1_gate_parser.py": {
     "role": "test",
     "owner": "optimizer",
     "reason": "P-57 Stage 1 exit gate and planner share one forecast parser version stamp"
   },
+  "tests/test_stage2_executor.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "TASK-70 offline unit tests for Stage 2 dry-run executor"
+  },
+  "tests/test_stage2_interlocks.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "TASK-71 offline unit tests for Stage 2 safety interlocks"
+  },
+  "tests/test_stage2_rollback.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "TASK-72 offline unit tests for Stage 2 snapshot, read-back verify, and auto-revert drill"
+  },
+  "tests/test_store_cli.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "migrate/version CLI: per-version behaviour, refusals, lock contention"
+  },
+  "tests/test_store_read_degraded.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "store read failure must raise or be absent-and-None, never an empty result (F3/F5 of the v4 migration review)"
+  },
   "tests/test_store_readers.py": {
     "role": "test",
     "owner": "optimizer",
     "reason": "store readers vs the frozen sample (replaced test_db_read_switch's A/B)"
+  },
+  "tests/test_t82_pass1_efficiency.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "#234 PASS_1 estimate must price export at ETA_RTL"
+  },
+  "tests/test_t83_effective_export.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "#235 floor-aware effective export grading and schema v5"
+  },
+  "tests/test_task76_load_profile.py": {
+    "role": "test",
+    "owner": "luxpower"
   },
   "tests/test_trial_heartbeat.py": {
     "role": "test",
@@ -416,6 +524,16 @@
     "role": "test",
     "owner": "optimizer",
     "reason": "TASK-40: the operating-day pass_missing state machine (8a-8o) - 00:05 must not announce a recovery, the 02:00 rollover must not clear a miss, an aged-out row is reported unresolved, never recovered"
+  },
+  "tests/test_verify_daily_catchup.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "P-64 verify_daily_catchup tests"
+  },
+  "tests/test_wmanage_readonly.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "TASK-69 offline unit tests for read-only WManage client and fixtures"
   },
   "tools/backfill_solar_history.py": {
     "role": "cli_tool",
@@ -436,114 +554,6 @@
     "role": "cli_tool",
     "owner": "optimizer",
     "reason": "cloud write propagation test"
-  },
-  "tests/test_generate_solar_charts.py": {
-    "role": "test",
-    "owner": "optimizer",
-    "reason": "TASK-45 coverage for the dashboard renderer, twin series and Nextcloud publish"
-  },
-  "tests/test_readme_jobs.py": {
-    "role": "test",
-    "owner": "optimizer",
-    "reason": "TASK-58: the README job table must match the jobs that run a script in this repo"
-  },
-  "tests/test_schema_relax.py": {
-    "role": "test",
-    "owner": "optimizer",
-    "reason": "schema version as a floor: a newer store is refused by migrate, not relabelled"
-  },
-  "tests/test_store_read_degraded.py": {
-    "role": "test",
-    "owner": "optimizer",
-    "reason": "store read failure must raise or be absent-and-None, never an empty result (F3/F5 of the v4 migration review)"
-  },
-  "tests/test_soc_state.py": {
-    "role": "test",
-    "owner": "optimizer",
-    "reason": "tests for soc_state sensor frozen check"
-  },
-  "tests/test_verify_daily_catchup.py": {
-    "role": "test",
-    "owner": "optimizer",
-    "reason": "P-64 verify_daily_catchup tests"
-  },
-  "tests/test_ha_transport.py": {
-    "role": "test",
-    "owner": "optimizer",
-    "reason": "ha.py Home Assistant transport coverage"
-  },
-  "tests/test_planner_state.py": {
-    "role": "test",
-    "owner": "optimizer",
-    "reason": "cover the optimiser persistence and inputs"
-  },
-  "tests/test_load_profile.py": {
-    "role": "test",
-    "owner": "optimizer",
-    "reason": "load profile: energy integration, per-hour median, DST and spike handling"
-  },
-  "tests/test_store_cli.py": {
-    "role": "test",
-    "owner": "optimizer",
-    "reason": "migrate/version CLI: per-version behaviour, refusals, lock contention"
-  },
-  "tests/test_crosscutting_hazards.py": {
-    "role": "test",
-    "owner": "optimizer",
-    "reason": "two concurrent writers, DST window arithmetic, integrate_kwh, declared CSV widths"
-  },
-  "tests/test_shadow_pipeline_edges.py": {
-    "role": "test",
-    "owner": "optimizer",
-    "reason": "invalid forecasts/groups, portal pagination and plane diagnostics failure paths"
-  },
-  "tests/test_luxpower_log.py": {
-    "role": "test",
-    "owner": "optimizer",
-    "reason": "TASK-32 structured run log contract"
-  },
-  "tests/test_wmanage_readonly.py": {
-    "role": "test",
-    "owner": "optimizer",
-    "reason": "TASK-69 offline unit tests for read-only WManage client and fixtures"
-  },
-  "tests/test_stage2_executor.py": {
-    "role": "test",
-    "owner": "optimizer",
-    "reason": "TASK-70 offline unit tests for Stage 2 dry-run executor"
-  },
-  "tests/test_stage2_interlocks.py": {
-    "role": "test",
-    "owner": "optimizer",
-    "reason": "TASK-71 offline unit tests for Stage 2 safety interlocks"
-  },
-  "tests/test_stage2_rollback.py": {
-    "role": "test",
-    "owner": "optimizer",
-    "reason": "TASK-72 offline unit tests for Stage 2 snapshot, read-back verify, and auto-revert drill"
-  },
-  "tests/test_solar_page.py": {
-    "role": "test",
-    "owner": "optimizer",
-    "reason": "coverage for the kiosk solar page render, live tiles and atomic ssh publish"
-  },
-  "tests/test_solar_history.py": {
-    "role": "test",
-    "owner": "optimizer",
-    "reason": "TASK-73 offline unit and store tests for solar_history, live wiring and backfill"
-  },
-  "tests/test_post_analysis.py": {
-    "role": "test",
-    "owner": "luxpower"
-  },
-  "tests/test_task76_load_profile.py": {
-    "role": "test",
-    "owner": "luxpower"
-  },
-  "tests/test_bin_entrypoints_import.py": {
-    "role": "test",
-    "owner": "optimizer",
-    "reason": "P-72: every bin/ entry point must import in a fresh interpreter - cron's import order, which the suite never exercised"
   },
   "verify_daily_catchup_daily.sh": {
     "role": "cron_entry",

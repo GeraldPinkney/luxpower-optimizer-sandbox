@@ -209,7 +209,7 @@ db.migrate_v4(con)
     assert _view_columns(path) == []
     res = _run('migrate', '--db', path)
     assert res.returncode == 0, res.stderr
-    assert _version(path) == 4
+    assert _version(path) == 5
     rows = ldb.history_rows(path)
     assert len(rows) == 1 and rows[0]['physical_soc'] == 68
     assert rows[0]['expected_soc_1530'] is None

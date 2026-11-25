@@ -33,7 +33,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 SCHEMA_PATH = os.path.join(HERE, "docs", "db", "schema_v2.sql")
 PHASE2_SCHEMA_PATH = os.path.join(HERE, "docs", "db", "schema_phase2.sql")
 SCHEMA_V4_PATH = os.path.join(HERE, "docs", "db", "schema_v4.sql")
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 MIN_SCHEMA_VERSION = 2
 DEFAULT_DB = os.path.join(HERE, "logs", "luxpower.db")
 DAY_GLOB = "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]"
@@ -104,7 +104,7 @@ def migrate_v4(con: sqlite3.Connection) -> int:
         raise RuntimeError(f"missing schema file: {SCHEMA_V4_PATH}")
     con.executescript(Path(SCHEMA_V4_PATH).read_text(encoding="utf-8"))
     if schema_version(con) < 4:
-        con.execute(f"pragma user_version = {SCHEMA_VERSION}")
+        con.execute("pragma user_version = 4")
         try:
             con.execute(
                 "insert or ignore into schema_migration (version, applied_at, description)"
@@ -117,8 +117,45 @@ def migrate_v4(con: sqlite3.Connection) -> int:
     return changed
 
 
+def migrate_v5(con: sqlite3.Connection) -> int:
+    """Bring the store to v5: floor-aware effective export and reserve columns.
+
+    Idempotent on purpose: each column is added only when absent, because SQLite
+    has no ADD COLUMN IF NOT EXISTS. Safe to run repeatedly on a v5 store.
+    """
+    if schema_version(con) > SCHEMA_VERSION:
+        raise RuntimeError(f"database is schema v{schema_version(con)}, code is at v{SCHEMA_VERSION}")
+    migrations = (
+        ("trial_log", "expected_export_effective_kwh", "REAL"),
+        ("trial_log", "export_err_effective_pct", "REAL"),
+        ("post_analysis", "expected_gbp_effective", "REAL"),
+        ("optimizer_history", "forced_discharge_reserve_soc", "REAL"),
+    )
+    changed = 0
+    cols_by_table: dict[str, set[str]] = {}
+    for table, col, col_type in migrations:
+        if table not in cols_by_table:
+            cols_by_table[table] = {row[1] for row in con.execute(f"pragma table_info({table})")}
+        if col not in cols_by_table[table]:
+            con.execute(f"alter table {table} add column {col} {col_type}")
+            cols_by_table[table].add(col)
+            changed = 1
+    if schema_version(con) < 5:
+        con.execute("pragma user_version = 5")
+        try:
+            con.execute(
+                "insert or ignore into schema_migration (version, applied_at, description)"
+                " values (5, ?, 'floor-aware effective export and forced_discharge_reserve_soc')",
+                (dt.datetime.now(dt.timezone.utc).isoformat(),))
+        except sqlite3.Error:
+            pass                      # pre-v2 store with no migration table: version is enough
+        changed = 1
+    con.commit()
+    return changed
+
+
 def ensure_schema(con: sqlite3.Connection) -> None:
-    """Apply the schema files, base first, then the v4 migration.
+    """Apply the schema files, base first, then the v4 and v5 migrations.
 
     Both base scripts are idempotent (IF NOT EXISTS), so re-running also upgrades a
     v2 database to the current version without touching a row.
@@ -127,6 +164,7 @@ def ensure_schema(con: sqlite3.Connection) -> None:
     if os.path.exists(PHASE2_SCHEMA_PATH):
         con.executescript(Path(PHASE2_SCHEMA_PATH).read_text(encoding="utf-8"))
     migrate_v4(con)
+    migrate_v5(con)
 
 
 def parse_ts(raw):
@@ -213,7 +251,7 @@ def upsert_history(con, record, epoch=None):
             "arbitrage_viable", "estimated_savings_gbp", "status", "soc_drift_percent",
             "calibration_event", "forecast_parser_version", "anchor_soc", "anchor_source",
             "solar_calibration_factor", "calibration_days", "feasible", "code_version",
-            "expected_soc_1530"]
+            "expected_soc_1530", "forced_discharge_reserve_soc"]
     _upsert(con, "optimizer_history", cols, ("timestamp", "execution_pass"), (
         ts, _text(record.get("execution_pass")) or "UNKNOWN", day,
         _text(record.get("inverter_sn")) or "2232005016",
@@ -227,7 +265,8 @@ def upsert_history(con, record, epoch=None):
         _text(record.get("forecast_parser_version")), coerce_float(record.get("anchor_soc")),
         _text(record.get("anchor_source")), coerce_float(record.get("solar_calibration_factor")),
         coerce_int(record.get("calibration_days")), coerce_flag(record.get("feasible")),
-        _text(record.get("code_version")), coerce_float(record.get("expected_soc_1530"))))
+        _text(record.get("code_version")), coerce_float(record.get("expected_soc_1530")),
+        coerce_float(record.get("forced_discharge_reserve_soc"))))
 
 
 def upsert_virtual_state(con, state, epoch=None):
@@ -258,7 +297,8 @@ def upsert_trial(con, row, epoch=None):
         raise ValueError("trial row without an operating_day")
     cols = ["operating_day", "logged_at", "inverter_sn", "bank_epoch", "expected_solar_kwh",
             "actual_solar_kwh", "solar_err_pct", "expected_soc_1530", "actual_soc_1530",
-            "soc_err_pts", "expected_export_kwh", "actual_export_kwh_peak", "export_err_pct",
+            "soc_err_pts", "expected_export_kwh", "expected_export_effective_kwh",
+            "actual_export_kwh_peak", "export_err_pct", "export_err_effective_pct",
             "actual_export_total_kwh", "export_outside_peak_kwh", "expected_savings_gbp",
             "actual_cash_gbp", "cash_err_gbp", "peak_import_kwh", "min_soc_evening",
             "floor_breach", "ac_charge_action_expected", "forecast_ok",
@@ -269,8 +309,12 @@ def upsert_trial(con, row, epoch=None):
         coerce_float(row.get("expected_solar_kwh")), coerce_float(row.get("actual_solar_kwh")),
         coerce_float(row.get("solar_err_pct")), coerce_float(row.get("expected_soc_1530")),
         coerce_float(row.get("actual_soc_1530")), coerce_float(row.get("soc_err_pts")),
-        coerce_float(row.get("expected_export_kwh")), coerce_float(row.get("actual_export_kwh_peak")),
-        coerce_float(row.get("export_err_pct")), coerce_float(row.get("actual_export_total_kwh")),
+        coerce_float(row.get("expected_export_kwh")),
+        coerce_float(row.get("expected_export_effective_kwh")),
+        coerce_float(row.get("actual_export_kwh_peak")),
+        coerce_float(row.get("export_err_pct")),
+        coerce_float(row.get("export_err_effective_pct")),
+        coerce_float(row.get("actual_export_total_kwh")),
         coerce_float(row.get("export_outside_peak_kwh")), coerce_float(row.get("expected_savings_gbp")),
         coerce_float(row.get("actual_cash_gbp")), coerce_float(row.get("cash_err_gbp")),
         coerce_float(row.get("peak_import_kwh")), coerce_float(row.get("min_soc_evening")),
@@ -1030,6 +1074,21 @@ def history_rows(path=None):
     return _query(lambda con: _rows(con, "select * from v_optimizer_history_csv"), path)
 
 
+def reserve_by_day(path=None):
+    """operating_day -> forced_discharge_reserve_soc for the PASS_2 row, straight from the table."""
+    def run(con):
+        have = {row[1] for row in con.execute("pragma table_info(optimizer_history)")}
+        if "forced_discharge_reserve_soc" not in have:
+            return {}
+        rows = con.execute(
+            "select operating_day, forced_discharge_reserve_soc from optimizer_history"
+            " where execution_pass = 'PASS_2_EVENING'"
+            " order by timestamp asc"
+        ).fetchall()
+        return {day: val for day, val in rows if val is not None}
+    return _query(run, path)
+
+
 def trial_rows(path=None):
     """Trial log as the CSV would render it (v_trial_csv, 26 columns)."""
     return _query(lambda con: _rows(con, "select * from v_trial_csv"), path)
@@ -1167,11 +1226,12 @@ def _ensure_post_analysis_table(con: sqlite3.Connection) -> None:
             expected_soc_pct   REAL,
             actual_soc_pct     REAL,
             delta_soc_pct      REAL,
-            expected_gbp       REAL,
-            realized_gbp       REAL,
-            realization_ratio  REAL,
-            data_quality       TEXT,
-            updated_at         TEXT
+            expected_gbp           REAL,
+            expected_gbp_effective REAL,
+            realized_gbp           REAL,
+            realization_ratio      REAL,
+            data_quality           TEXT,
+            updated_at             TEXT
         )
         """
     )
@@ -1201,6 +1261,7 @@ def upsert_post_analysis(row: dict, db_path: str | None = None) -> None:
         "actual_soc_pct",
         "delta_soc_pct",
         "expected_gbp",
+        "expected_gbp_effective",
         "realized_gbp",
         "realization_ratio",
         "data_quality",
@@ -1218,6 +1279,7 @@ def upsert_post_analysis(row: dict, db_path: str | None = None) -> None:
         coerce_float(row.get("actual_soc_pct")),
         coerce_float(row.get("delta_soc_pct")),
         coerce_float(row.get("expected_gbp")),
+        coerce_float(row.get("expected_gbp_effective")),
         coerce_float(row.get("realized_gbp")),
         coerce_float(row.get("realization_ratio")),
         _text(row.get("data_quality")) or "MEASURED",

@@ -39,6 +39,7 @@ DEFAULT_FIELDS = (
     "actual_soc_pct",
     "delta_soc_pct",
     "expected_gbp",
+    "expected_gbp_effective",
     "realized_gbp",
     "realization_ratio",
     "data_quality",
@@ -63,8 +64,9 @@ def compute_metrics(
     actual_soc_pct,
     expected_gbp,
     realized_gbp,
+    expected_gbp_effective=None,
 ):
-    """Compute delta metrics (actual - expected) and realization_ratio (None if expected_gbp <= 0)."""
+    """Compute delta metrics (actual - expected) and realization_ratio (None if denominator <= 0)."""
     exp_solar = _to_float(expected_solar_kwh)
     act_solar = _to_float(actual_solar_kwh)
     exp_load = _to_float(expected_load_kwh)
@@ -72,6 +74,7 @@ def compute_metrics(
     exp_soc = _to_float(expected_soc_pct)
     act_soc = _to_float(actual_soc_pct)
     exp_gbp = _to_float(expected_gbp)
+    exp_gbp_eff = _to_float(expected_gbp_effective)
     real_gbp = _to_float(realized_gbp)
 
     delta_solar = (
@@ -89,15 +92,18 @@ def compute_metrics(
         if (exp_soc is not None and act_soc is not None)
         else None
     )
-    if exp_gbp is None or exp_gbp <= 0 or real_gbp is None:
+    denom = exp_gbp_eff if (exp_gbp_eff is not None and exp_gbp_eff > 0) else exp_gbp
+    if denom is None or denom <= 0 or real_gbp is None:
         realization_ratio = None
     else:
-        realization_ratio = round(real_gbp / exp_gbp, 4)
+        realization_ratio = round(real_gbp / denom, 4)
 
     return {
         "delta_solar_kwh": delta_solar,
         "delta_load_kwh": delta_load,
         "delta_soc_pct": delta_soc,
+        "expected_gbp": exp_gbp,
+        "expected_gbp_effective": exp_gbp_eff,
         "realization_ratio": realization_ratio,
     }
 
@@ -159,6 +165,7 @@ def evaluate_day(env, day, db_path=None, events=None):
     p1 = tl._select_pass_row(by_pass["PASS_1_MORNING"], day, "PASS_1_MORNING")
     p2 = tl._select_pass_row(by_pass["PASS_2_EVENING"], day, "PASS_2_EVENING")
 
+    tariffs = lpc.tariff_for(day)
     expected_solar = tl.fnum(p1, "solar_forecast_today_kwh", None)
     expected_soc = tl.fnum(p1, "expected_soc_1530", None)
     gbp_parts = []
@@ -167,6 +174,25 @@ def evaluate_day(env, day, db_path=None, events=None):
         if v is not None:
             gbp_parts.append(v)
     expected_gbp = round(sum(gbp_parts), 2) if gbp_parts else None
+
+    gbp_eff_parts = []
+    p1_gbp = tl.fnum(p1, "estimated_savings_gbp")
+    if p1_gbp is not None:
+        gbp_eff_parts.append(p1_gbp)
+    if p2 is not None:
+        p2_exportable = tl.fnum(p2, "exportable_surplus_kwh")
+        p2_soc = tl.fnum(p2, "virtual_soc")
+        if p2_soc is None:
+            p2_soc = tl.fnum(p2, "expected_soc_1530")
+        floor = tl.export_floor_percent(ldb.reserve_by_day(db_path).get(day.isoformat()))
+        eff_export = opt.effective_export_kwh(p2_exportable, p2_soc, floor)
+        if eff_export is not None:
+            gbp_eff_parts.append(
+                opt.arbitrage_savings_gbp(
+                    eff_export, tariffs["export_peak_p"], tariffs["import_offpeak_p"]
+                )
+            )
+    expected_gbp_effective = round(sum(gbp_eff_parts), 2) if gbp_eff_parts else None
 
     load_profile = opt.get_historical_load_profile(env, now=day_start)
     expected_load = round(sum(load_profile.values()), 3)
@@ -206,7 +232,6 @@ def evaluate_day(env, day, db_path=None, events=None):
     if fault_note:
         notes.append(fault_note)
 
-    tariffs = lpc.tariff_for(day)
     realized_gbp = round(
         (actual_export * tariffs["export_peak_p"] - offpeak_import * tariffs["import_offpeak_p"]) / 100.0,
         2,
@@ -221,6 +246,7 @@ def evaluate_day(env, day, db_path=None, events=None):
         actual_soc_pct=actual_soc,
         expected_gbp=expected_gbp,
         realized_gbp=realized_gbp,
+        expected_gbp_effective=expected_gbp_effective,
     )
     delta_soc_pct = None if data_quality == "FAULTED" else metrics["delta_soc_pct"]
     realization_ratio = None if data_quality == "FAULTED" else metrics["realization_ratio"]
@@ -236,6 +262,7 @@ def evaluate_day(env, day, db_path=None, events=None):
         "actual_soc_pct": actual_soc,
         "delta_soc_pct": delta_soc_pct,
         "expected_gbp": expected_gbp,
+        "expected_gbp_effective": expected_gbp_effective,
         "realized_gbp": realized_gbp,
         "realization_ratio": realization_ratio,
         "data_quality": data_quality,

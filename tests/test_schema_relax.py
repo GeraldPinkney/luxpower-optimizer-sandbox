@@ -9,14 +9,14 @@ def test_v5_store_refused_by_migration(tmp_path):
     con = sqlite3.connect(db_path)
     
     ldb.ensure_schema(con)
-    con.execute("pragma user_version = 5")
+    con.execute("pragma user_version = 6")
     con.execute("CREATE VIEW IF NOT EXISTS dummy_csv AS SELECT 1")
     con.commit()
     
-    with pytest.raises(RuntimeError, match="database is schema v5, code is at v4"):
+    with pytest.raises(RuntimeError, match="database is schema v6, code is at v5"):
         ldb.ensure_schema(con)
     
-    assert ldb.schema_version(con) == 5
+    assert ldb.schema_version(con) == 6
     con.close()
 
 class TrackingConnection:
@@ -44,13 +44,13 @@ def test_ensure_schema_on_v4_does_not_downgrade(tmp_path):
     db_path = tmp_path / "test.db"
     con = sqlite3.connect(db_path)
     ldb.ensure_schema(con)
-    assert ldb.schema_version(con) == 4
+    assert ldb.schema_version(con) == 5
     
     tracker = TrackingConnection(con)
     ldb.ensure_schema(tracker)
         
-    assert ldb.schema_version(con) == 4
-    assert not any(v < 4 for v in tracker.observed_versions)
+    assert ldb.schema_version(con) == 5
+    assert not any(v < 5 for v in tracker.observed_versions)
     con.close()
 
 def test_query_readers_work_on_newer_store(tmp_path, monkeypatch):

@@ -102,9 +102,36 @@ WRITE_ALLOWLIST = ["ac_charge_enable", "ac_charge_window", "ac_charge_soc_limit"
 # falls under the Stage 1 gate threshold - until then the executor must refuse
 # to command any limit below this, whatever the arithmetic says.
 FORCED_DISCHARGE_MIN_SOC_PERCENT = 25.0
+DEVICE_FORCED_DISCHARGE_SOC_LIMIT = 70.0   # HOLD_FORCED_DISCHG_SOC_LIMIT value pre-Stage-2
 ETA_CHARGE = 0.94                # Battery charge efficiency
 ETA_DISCHARGE = 0.92             # Battery discharge efficiency
 ETA_RTL = ETA_CHARGE * ETA_DISCHARGE # Round-trip efficiency (~86.5%)
+
+
+def arbitrage_savings_gbp(energy_kwh, export_peak_p, import_offpeak_p):
+    """Cash value of moving `energy_kwh` from off-peak import to peak export.
+
+    Only ETA_RTL of a charged kWh reaches the grid, so the export leg is worth
+    export_peak_p * ETA_RTL; the import leg was paid at the full meter price. May be
+    negative - a real loss, reported not clamped.
+    """
+    return round((energy_kwh * (export_peak_p * ETA_RTL - import_offpeak_p)) / 100.0, 2)
+
+
+def effective_export_kwh(exportable_kwh, eval_soc, floor_percent,
+                         capacity_kwh=BATTERY_CAPACITY_KWH,
+                         eta_discharge=ETA_DISCHARGE):
+    """Export achievable from `eval_soc` while respecting `floor_percent`.
+
+    None if any input is None (unknown is not zero), else
+    max(0, min(exportable_kwh, capacity_kwh * (eval_soc - floor_percent) / 100 * eta_discharge)),
+    rounded to 3 dp. Discharge efficiency, not round trip.
+    """
+    if (exportable_kwh is None or eval_soc is None or floor_percent is None
+            or capacity_kwh is None or eta_discharge is None):
+        return None
+    floor_cap = max(0.0, capacity_kwh * (eval_soc - floor_percent) / 100.0 * eta_discharge)
+    return round(max(0.0, min(float(exportable_kwh), floor_cap)), 3)
 
 
 def forced_discharge_reserve_soc(load_profile, solar_forecast, solar_factor,
@@ -741,8 +768,8 @@ def _run_pass1(ctx):
         "virtual_soc_1530": virtual_soc_1530,
     }
 
-    est_savings = round(
-        (required_grid_charge * (ctx["export_peak_p"] - ctx["import_offpeak_p"])) / 100.0, 2)
+    est_savings = arbitrage_savings_gbp(
+        required_grid_charge, ctx["export_peak_p"], ctx["import_offpeak_p"])
 
     record = {
         "timestamp": timestamp, "execution_pass": mode, "physical_soc": physical_soc,
@@ -757,6 +784,7 @@ def _run_pass1(ctx):
         "solar_calibration_factor": solar_factor, "calibration_days": ctx["calibration_days"],
         "feasible": feasible,
         "expected_soc_1530": virtual_soc_1530,
+        "forced_discharge_reserve_soc": ctx["forced_discharge_reserve"],
         "code_version": ctx["code_version"],
     }
     plan = _build_plan_artifact(
@@ -834,8 +862,8 @@ def _run_pass2(ctx):
         "target_cutoff_soc": eval_soc, "ac_charge_action": "DISABLED",
         "exportable_surplus_kwh": round(exportable_kwh, 2),
         "export_target_watts": export_watts, "arbitrage_viable": is_profitable,
-        "estimated_savings_gbp": round(
-            (exportable_kwh * (ctx["export_peak_p"] * ETA_RTL - ctx["import_offpeak_p"])) / 100.0, 2),
+        "estimated_savings_gbp": arbitrage_savings_gbp(
+            exportable_kwh, ctx["export_peak_p"], ctx["import_offpeak_p"]),
         "status": status,
         "soc_drift_percent": drift_percent,
         "calibration_event": calibration_event,
@@ -843,6 +871,7 @@ def _run_pass2(ctx):
         "anchor_soc": physical_soc, "anchor_source": ANCHOR_SOURCE_PHYSICAL,
         "solar_calibration_factor": solar_factor, "calibration_days": ctx["calibration_days"],
         "feasible": True,
+        "forced_discharge_reserve_soc": ctx["forced_discharge_reserve"],
         "code_version": ctx["code_version"],
     }
     plan = _build_plan_artifact(

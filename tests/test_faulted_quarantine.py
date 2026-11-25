@@ -211,4 +211,4 @@ def test_fields_carries_the_new_columns():
 
     assert "data_quality" in tl.FIELDS, "FIELDS carries data_quality"
     assert "soc_liveness" in tl.FIELDS, "FIELDS carries soc_liveness"
-    assert len(tl.FIELDS) == 26, "FIELDS is 26 wide"
+    assert len(tl.FIELDS) == 28, "FIELDS is 28 wide"

@@ -24,6 +24,8 @@ import urllib.parse
 import urllib.request
 
 from luxpower import common as lpc  # noqa: E402
+from luxpower import db as ldb  # noqa: E402
+from luxpower import optimizer as lpo  # noqa: E402
 from luxpower.fault_window import faulted_day  # noqa: E402
 
 HA_ENV_FILE = "/opt/data/.homeassistant.env"
@@ -48,7 +50,8 @@ ENTITY_IMPORT = "sensor.luxpower_grid_import"
 FIELDS = [
     "operating_day", "logged_at", "expected_solar_kwh", "actual_solar_kwh", "solar_err_pct",
     "expected_soc_1530", "actual_soc_1530", "soc_err_pts",
-    "expected_export_kwh", "actual_export_kwh_peak", "export_err_pct",
+    "expected_export_kwh", "expected_export_effective_kwh", "actual_export_kwh_peak",
+    "export_err_pct", "export_err_effective_pct",
     "actual_export_total_kwh", "export_outside_peak_kwh",
     "expected_savings_gbp", "actual_cash_gbp", "cash_err_gbp",
     "peak_import_kwh", "min_soc_evening", "floor_breach",
@@ -58,6 +61,31 @@ FIELDS = [
     # say the SoC series was actually alive; a frozen reading is not a measurement.
     "data_quality", "soc_liveness",
 ]
+
+UNSCORED_FIELDS = (
+    "solar_err_pct",
+    "soc_err_pts",
+    "export_err_pct",
+    "expected_export_effective_kwh",
+    "export_err_effective_pct",
+    "cash_err_gbp",
+    "forecast_ok",
+    "stage1_gate",
+)
+
+
+def export_floor_percent(plan_reserve=None, device_limit=lpo.DEVICE_FORCED_DISCHARGE_SOC_LIMIT):
+    """Highest floor in force: the plan's reserve, the device limit, else the 25 % command floor."""
+    if plan_reserve is None and device_limit is None:
+        return lpo.FORCED_DISCHARGE_MIN_SOC_PERCENT
+    return max(plan_reserve or 0, device_limit or lpo.FORCED_DISCHARGE_MIN_SOC_PERCENT)
+
+
+def null_unscored_fields(row):
+    """Clear derived score columns on a FAULTED day; raw provenance stays populated."""
+    for col in UNSCORED_FIELDS:
+        row[col] = None
+    return row
 
 MAX_SAMPLE_GAP_S = lpc.MAX_SAMPLE_GAP_S
 
@@ -346,6 +374,11 @@ def evaluate(env, day, force=False, events=None):
     # against a baseline that never existed, and made an aborted pass look like
     # a successful forecast.
     expected_export = fnum(p2, "exportable_surplus_kwh")
+    eval_soc = fnum(p2, "virtual_soc")
+    if eval_soc is None:
+        eval_soc = fnum(p2, "expected_soc_1530")
+    floor = export_floor_percent(ldb.reserve_by_day().get(day.isoformat()))
+    expected_export_effective = lpo.effective_export_kwh(expected_export, eval_soc, floor)
     expected_savings = None
     for r in (p1, p2):
         v = fnum(r, "estimated_savings_gbp")
@@ -402,11 +435,16 @@ def evaluate(env, day, force=False, events=None):
         "actual_soc_1530": actual_soc_1530,
         "soc_err_pts": soc_err,
         "expected_export_kwh": expected_export,
+        "expected_export_effective_kwh": expected_export_effective,
         "actual_export_kwh_peak": actual_export,
         "actual_export_total_kwh": actual_export_day,
         "export_outside_peak_kwh": round(actual_export_day - actual_export, 3),
         "export_err_pct": (round((actual_export - expected_export) / expected_export * 100.0, 1)
                            if expected_export else None),
+        "export_err_effective_pct": (
+            round((actual_export - expected_export_effective) / expected_export_effective * 100.0, 1)
+            if expected_export_effective else None
+        ),
         "expected_savings_gbp": round(expected_savings, 2) if expected_savings is not None else None,
         "actual_cash_gbp": actual_cash,
         "cash_err_gbp": round(actual_cash - expected_savings, 2) if expected_savings is not None else None,
@@ -425,9 +463,7 @@ def evaluate(env, day, force=False, events=None):
         "notes": "; ".join(notes),
     }
     if quality == "FAULTED":
-        for col in ("solar_err_pct", "soc_err_pts", "export_err_pct",
-                    "cash_err_gbp", "forecast_ok", "stage1_gate"):
-            row[col] = None
+        null_unscored_fields(row)
     append_row(row)
     report(row, day, actual_cons)
     return row
