@@ -27,24 +27,6 @@ from luxpower import trial_log as tl
 PERFORMANCE_ENTITY_ID = "sensor.luxpower_optimizer_performance"
 DEFAULT_KIOSK_PERF_REMOTE_PATH = ".local/share/kitchen-display/performance.html"
 
-DEFAULT_FIELDS = (
-    "day",
-    "expected_solar_kwh",
-    "actual_solar_kwh",
-    "delta_solar_kwh",
-    "expected_load_kwh",
-    "actual_load_kwh",
-    "delta_load_kwh",
-    "expected_soc_pct",
-    "actual_soc_pct",
-    "delta_soc_pct",
-    "expected_gbp",
-    "expected_gbp_effective",
-    "realized_gbp",
-    "realization_ratio",
-    "data_quality",
-)
-
 
 def _to_float(val):
     if val in (None, ""):

@@ -506,6 +506,11 @@
     "owner": "optimizer",
     "reason": "#235 floor-aware effective export grading and schema v5"
   },
+  "tests/test_t84_grading_view.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "v_trial_grading view created on every ensure_schema; v_trial_csv stays 26 columns"
+  },
   "tests/test_task76_load_profile.py": {
     "role": "test",
     "owner": "luxpower"

@@ -33,6 +33,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 SCHEMA_PATH = os.path.join(HERE, "docs", "db", "schema_v2.sql")
 PHASE2_SCHEMA_PATH = os.path.join(HERE, "docs", "db", "schema_phase2.sql")
 SCHEMA_V4_PATH = os.path.join(HERE, "docs", "db", "schema_v4.sql")
+SCHEMA_V5_PATH = os.path.join(HERE, "docs", "db", "schema_v5.sql")
 SCHEMA_VERSION = 5
 MIN_SCHEMA_VERSION = 2
 DEFAULT_DB = os.path.join(HERE, "logs", "luxpower.db")
@@ -165,6 +166,8 @@ def ensure_schema(con: sqlite3.Connection) -> None:
         con.executescript(Path(PHASE2_SCHEMA_PATH).read_text(encoding="utf-8"))
     migrate_v4(con)
     migrate_v5(con)
+    if os.path.exists(SCHEMA_V5_PATH):
+        con.executescript(Path(SCHEMA_V5_PATH).read_text(encoding="utf-8"))
 
 
 def parse_ts(raw):
@@ -1092,6 +1095,11 @@ def reserve_by_day(path=None):
 def trial_rows(path=None):
     """Trial log as the CSV would render it (v_trial_csv, 26 columns)."""
     return _query(lambda con: _rows(con, "select * from v_trial_csv"), path)
+
+
+def trial_grading_rows(path=None):
+    """Trial grading rows (v_trial_grading): raw+effective companion to the 26-column published view."""
+    return _query(lambda con: _rows(con, "select * from v_trial_grading"), path)
 
 
 def virtual_state(path=None):
