@@ -10,5 +10,7 @@ import runpy
 import sys
 
 REAL = "/opt/data/nextcloud-tools/sync_nextcloud_log.py"
-sys.argv = [REAL]
-runpy.run_path(REAL, run_name="__main__")
+
+if __name__ == "__main__":
+    sys.argv = [REAL]
+    runpy.run_path(REAL, run_name="__main__")
