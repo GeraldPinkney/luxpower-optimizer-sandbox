@@ -6,11 +6,13 @@ description: "Invariants for planner golden fixtures and any other captured-outp
 
 # Golden fixtures are byte-identical, always
 
-`tests/fixtures/planner_golden.json` (md5 `c0f7943dd7ebd68aa47bb957233e1ab5`) is
+`tests/fixtures/planner_golden.json` (md5 `0ae7450c65493499b040254dc86d6725`, LF bytes) is
 a **contract, not an output artefact**.
 
 Approved changes to the hash (each needs its own owner sign-off, recorded here):
 
+- `c0f7943…` → `0ae7450…`, commit `3f867c6` (PR #236): `PASS_1` export priced at
+  `ETA_RTL` and export graded floor-aware.
 - `03e7a729…` → `c0f7943…`, 17 Nov 2026, card P-70: `operating_day` left
   `NORMALISE_KEYS` so every scenario pins a literal date, plus one new
   `pass1_pre_0200_boundary` scenario. No plan number, key or rounding moved —

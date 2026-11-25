@@ -40,10 +40,11 @@ Read this before touching anything here. It is the brief for any coding agent
   at.
 - **The planner golden fixture is byte-identical.** Never run
   `tests/test_planner_golden.py --update`. md5 of
-  `tests/fixtures/planner_golden.json` is `c0f7943dd7ebd68aa47bb957233e1ab5`,
-  and every scenario now pins `operating_day` to a literal date (P-70, owner
-  approved 17 Nov 2026 — the diff added the `pass1_pre_0200_boundary` scenario
-  and the day literals, nothing else).
+  `tests/fixtures/planner_golden.json` (LF bytes) is
+  `0ae7450c65493499b040254dc86d6725` (updated from `c0f7943dd7ebd68aa47bb957233e1ab5`
+  in PR #236 / commit `3f867c6` for `ETA_RTL` PASS_1 export pricing; previously
+  updated in P-70, owner approved 17 Nov 2026, adding `pass1_pre_0200_boundary`
+  and pinning `operating_day` literals).
   Only a deliberate, owner-approved behaviour change justifies a new fixture,
   and the diff is reviewed before commit.
 - **Every tracked `.py`/`.sh` needs an entry** in
@@ -163,3 +164,40 @@ Change only the files the task names. If the work needs a new file, a new
 dependency, a cron change or a fixture update, stop and ask. Behave as if the
 gates above are the definition of done, and paste their output rather than
 describing it.
+
+## Antigravity / Sandbox Workflow
+
+When working interactively in the isolated `luxpower-optimizer-sandbox` checkout
+(instead of a Hermes-managed worktree on `/opt/data/scripts`):
+
+### Local Dev Commands (`uv`)
+- Sync dev environment: `uv sync`
+- Offline test suite: `uv run pytest -m "not live and not liveseed"`
+- Repo boundary gate: `uv run python tests/test_repo_boundary.py`
+- Lint touched files: `uv run ruff check <files>`
+- Type check baseline: `uv run mypy src/luxpower`
+
+*(Production cron still runs under `/opt/hermes/.venv/bin/python3` and Linux tests
+under `/opt/data/venvs/luxpower-tests/bin/python` using `requirements-dev.txt`.
+Keep production code free of new runtime dependencies.)*
+
+### Project Skills & Rules
+- `.agents/rules/golden-fixture.md` — byte-identical contract for `tests/fixtures/`.
+- `.agents/skills/issue-tdd-workflow/SKILL.md` — Plan -> Branch -> TDD (Red/Green/Refactor) -> Verify -> Local Commit handoff.
+- `.agents/skills/github-tracking/SKILL.md` — GitHub Issues, PRs, CI watch, and rebase-merge workflow for `luxpower-optimizer-sandbox`.
+- `.agents/skills/review-diff/SKILL.md` — read-only diff auditor.
+- `.agents/skills/fix-one-card/SKILL.md` — Hermes-managed Linux worktree loop.
+
+### Delegation, Scope, Branching & Approval Gates
+- **One issue per branch:** Scope every change to a single GitHub Issue on a dedicated branch (`issue-<N>-<slug>`). Log out-of-scope bugs or refactors as follow-up issues instead of mixing them in.
+- **Clarify & plan first:** For non-trivial changes, present a concise plan (target files, edge cases, and TDD test cases) before editing code.
+- **TDD (Red -> Green -> Refactor):** Write failing `pytest` test(s) first, implement the minimal change to pass, then refactor while staying green. Never skip, weaken, or delete existing assertions. *(Mark TDD N/A for docs-, config-, or CI-only tasks.)*
+- **Local commits:** Commit verified changes locally on the issue branch using Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`, `test:`, `refactor:`) with `Closes #<N>` in the body.
+- **PR & merge convention:** Once approved, open a PR on `origin` (`luxpower-optimizer-sandbox`) linked via `Closes #<N>`, wait for GitHub Actions CI (`check`) to pass, and merge with `--rebase --delete-branch`.
+- **Approval gates:** Always ask before adding new dependencies, changing public APIs/architecture, modifying fixtures or `WRITE_ALLOWLIST`, touching cron jobs, deleting files or data, pushing branches, opening/merging PRs, closing issues, or touching upstream `GeraldPinkney/luxpower-optimizer`.
+
+### Definition of Done (Sandbox)
+1. `uv run python tests/test_repo_boundary.py` passes.
+2. `uv run pytest -m "not live and not liveseed"` passes with zero failures and zero `ResourceWarning` leaks (plus full deployment-host gates before promoting upstream).
+3. `uv run ruff check` is clean on touched files and `tests/fixtures/planner_golden.json` is untouched unless owner-approved.
+4. Changes are scoped to the active issue, committed locally on the issue branch, and handed off with real command outputs and any follow-up issues logged.

@@ -1,6 +1,10 @@
 __pycache__/
 *.pyc
 *.pyo
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
 logs/
 backups/
 cache/
@@ -25,6 +29,8 @@ logs/luxpower.db-shm
 # coverage/spike artefacts
 .coverage
 .coverage.*
+coverage.xml
+pytest-report.xml
 htmlcov/
 # tests/fixtures/store_sample is checked-in fixture data (TASK-42), not runtime state:
 # re-include it under the fixture path only, so the live tree's own logs/state stay ignored
