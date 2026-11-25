@@ -744,27 +744,41 @@ def _check_jobs(state: dict) -> Check:
                 f"{WATCH_SCRIPT} not scheduled and no scheduled RESUME job found"
             )
 
+    # A snapshot only matters when a migration is about to touch the store. Once the store is
+    # current, a stale local sibling is not a defect: the real backup is the off-box rsync on
+    # dockerpi, and logs/ only ever holds ad-hoc snapshots. Failing there would be red forever,
+    # which is how a gate stops being read.
+    warnings: list[str] = []
     backup_age_h = state.get("backup_age_h")
-    if backup_age_h is None:
-        problems.append("no recent backup sibling found")
-    else:
-        try:
-            age_val = float(backup_age_h)
-        except (TypeError, ValueError):
-            problems.append("backup age unreadable")
-        else:
-            if age_val > BACKUP_MAX_AGE_H:
-                problems.append(
-                    f"newest backup is {age_val:.1f}h old (> {BACKUP_MAX_AGE_H:.0f}h)"
-                )
+    try:
+        age_val = None if backup_age_h is None else float(backup_age_h)
+    except (TypeError, ValueError):
+        age_val = None
+        problems.append("backup age unreadable")
 
+    pending_from = state.get("user_version")
+    migration_pending = isinstance(pending_from, int) and pending_from < ldb.SCHEMA_VERSION
+    age_text = "none found" if age_val is None else f"{age_val:.1f}h old"
+
+    if migration_pending:
+        window = f"migration pending (v{pending_from} -> v{ldb.SCHEMA_VERSION})"
+        if age_val is None:
+            problems.append(f"{window}: no logs/luxpower.db.bak.* sibling, take a snapshot first")
+        elif age_val > BACKUP_MAX_AGE_H:
+            problems.append(
+                f"{window}: newest backup is {age_val:.1f}h old "
+                f"(> {BACKUP_MAX_AGE_H:.0f}h), take a snapshot first"
+            )
+    elif age_val is None or age_val > BACKUP_MAX_AGE_H:
+        warnings.append(
+            f"no local backup in {BACKUP_MAX_AGE_H:.0f}h ({age_text}); "
+            "backups are off-box (rsync on dockerpi)"
+        )
     if problems:
         return Check("jobs", "FAIL", "; ".join(problems))
-    return Check(
-        "jobs",
-        "OK",
-        f"required jobs scheduled; backup {float(backup_age_h):.1f}h old",
-    )
+    if warnings:
+        return Check("jobs", "WARN", "; ".join(warnings))
+    return Check("jobs", "OK", f"required jobs scheduled; backup {age_text}")
 
 
 def evaluate(state: dict, now) -> Report:

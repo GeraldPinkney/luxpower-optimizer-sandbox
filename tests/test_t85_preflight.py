@@ -224,9 +224,25 @@ def test_paused_watch_is_acceptable_only_with_a_resume_job():
     assert by_key(pf.evaluate(good_state(jobs=no_resume), NOW))["jobs"].status == "FAIL"
 
 
-def test_stale_backup_fails_jobs_check():
-    c = by_key(pf.evaluate(good_state(backup_age_h=50.0), NOW))["jobs"]
-    assert c.status == "FAIL" and "backup" in c.detail
+def test_stale_backup_fails_only_while_a_migration_is_pending():
+    """A snapshot matters when a migration is about to touch the store, not afterwards."""
+    c = by_key(pf.evaluate(good_state(user_version=4, views={"v_trial_csv", "v_optimizer_history_csv"},
+                                     backup_age_h=50.0), NOW))["jobs"]
+    assert c.status == "FAIL" and "backup" in c.detail and "migration" in c.detail
+
+
+def test_stale_backup_on_a_current_store_warns_and_does_not_block():
+    """Backups are off-box (rsync on dockerpi); a stale logs/ sibling is not a defect."""
+    report = pf.evaluate(good_state(backup_age_h=66.8), NOW)
+    c = by_key(report)["jobs"]
+    assert c.status == "WARN" and "dockerpi" in c.detail
+    assert report.ok, "a warning must not fail the preflight"
+
+
+def test_missing_backup_before_a_migration_fails():
+    c = by_key(pf.evaluate(good_state(user_version=4, views={"v_trial_csv"}, backup_age_h=None),
+                           NOW))["jobs"]
+    assert c.status == "FAIL" and "snapshot" in c.detail
 
 
 # --------------------------------------------------------------------------- collect(): I/O only
