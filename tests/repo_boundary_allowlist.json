@@ -72,6 +72,11 @@
     "owner": "optimizer",
     "reason": "entry point invoked by luxpower_trial_log.sh"
   },
+  "bin/trial_preflight.py": {
+    "role": "cli_tool",
+    "owner": "optimizer",
+    "reason": "entry point: PREFLIGHT OK 9/9 gate before trial restart Stage 5 (#238)"
+  },
   "bin/verify_daily_catchup.py": {
     "role": "cli_tool",
     "owner": "optimizer",
@@ -201,6 +206,11 @@
     "role": "library",
     "owner": "optimizer",
     "reason": "TASK-5 post-pass analysis metrics, SQLite writer and HA performance sensor publisher"
+  },
+  "src/luxpower/preflight.py": {
+    "role": "library",
+    "owner": "optimizer",
+    "reason": "read-only trial restart preflight: collect() does I/O, evaluate() is pure (#238)"
   },
   "src/luxpower/shadow_forecast.py": {
     "role": "library",
@@ -510,6 +520,11 @@
     "role": "test",
     "owner": "optimizer",
     "reason": "v_trial_grading view created on every ensure_schema; v_trial_csv stays 26 columns"
+  },
+  "tests/test_t85_preflight.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "nine preflight checks green/red, WARN-until-day-closed rule, and no-write proof"
   },
   "tests/test_task76_load_profile.py": {
     "role": "test",

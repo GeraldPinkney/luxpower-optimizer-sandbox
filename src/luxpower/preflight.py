@@ -1,0 +1,802 @@
+#!/usr/bin/env python3
+"""Read-only trial restart preflight for HANCHU bank replacement (#238).
+
+Two layers so every rule is decidable without a live store:
+  * collect(db_path=None, log_path=None, cron_path=None, env=None) -> dict (I/O only, ro)
+  * evaluate(state, now) -> Report (pure)
+"""
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import datetime as dt
+import json
+import os
+import pathlib
+import sqlite3
+import sys
+import time
+
+from luxpower import common as lpc
+from luxpower import db as ldb
+from luxpower.fault_window import FAULT_DAY_HOURS
+from luxpower.trial_log import GATE_DAYS, SOC_FROZEN_HOURS, stage1_gate
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+CANONICAL_DATA_DIR = "/opt/data/scripts"
+CANONICAL_CRON_PATH = "/opt/data/cron/jobs.json"
+
+SYNC_STALE_MIN = 45
+BACKUP_MAX_AGE_H = 24.0
+POWER_ACTIVE_W = 10.0
+
+CHECK_ORDER = (
+    "store",
+    "epoch",
+    "epoch_rows",
+    "sync",
+    "liveness",
+    "fault",
+    "estimator",
+    "counting",
+    "jobs",
+)
+
+REQUIRED_SCRIPTS = (
+    "bin/ha_sync.py",
+    "bin/trial_heartbeat.py",
+    "luxpower_sim_pass1.sh",
+    "luxpower_sim_pass2.sh",
+    "luxpower_trial_log.sh",
+)
+WATCH_SCRIPT = "bin/watch.py"
+
+
+@dataclasses.dataclass(frozen=True)
+class Check:
+    """Single preflight check outcome."""
+
+    key: str
+    status: str
+    detail: str
+
+
+@dataclasses.dataclass
+class Report:
+    """Ordered preflight verdict across all checks."""
+
+    checks: list[Check]
+
+    @property
+    def ok(self) -> bool:
+        return not any(c.status == "FAIL" for c in self.checks)
+
+    def as_dict(self) -> dict:
+        return {
+            "ok": self.ok,
+            "checks": [
+                {"key": c.key, "status": c.status, "detail": c.detail}
+                for c in self.checks
+            ],
+        }
+
+    def render(self) -> str:
+        total = len(self.checks)
+        ok_count = sum(1 for c in self.checks if c.status == "OK")
+        warn_count = sum(1 for c in self.checks if c.status == "WARN")
+        fail_count = sum(1 for c in self.checks if c.status == "FAIL")
+        if fail_count == 0 and warn_count == 0:
+            return f"PREFLIGHT OK {total}/{total}"
+        lines = [
+            f"{c.status} {c.key}: {c.detail}"
+            for c in self.checks
+            if c.status != "OK"
+        ]
+        if fail_count:
+            lines.append(
+                f"PREFLIGHT FAIL {ok_count}/{total} OK "
+                f"({fail_count} fail, {warn_count} warn)"
+            )
+        else:
+            lines.append(
+                f"PREFLIGHT OK {ok_count}/{total} ({warn_count} warn)"
+            )
+        return "\n".join(lines)
+
+
+def _resolve_db_path(db_path: str | None) -> str:
+    if db_path is not None:
+        return db_path
+    env_db = os.environ.get("LUXPOWER_DB")
+    if env_db:
+        return env_db
+    repo_db = os.path.join(REPO_ROOT, "logs", "luxpower.db")
+    if os.path.exists(repo_db):
+        return repo_db
+    live_db = os.path.join(CANONICAL_DATA_DIR, "logs", "luxpower.db")
+    if os.path.exists(live_db):
+        return live_db
+    return repo_db
+
+
+def _resolve_log_path(log_path: str | None) -> str:
+    if log_path is not None:
+        return log_path
+    env_log = os.environ.get("LUXPOWER_LOG")
+    if env_log:
+        return env_log
+    env_dir = os.environ.get("LUXPOWER_DATA_DIR")
+    if env_dir:
+        return os.path.join(env_dir, lpc.LOG_FILENAME)
+    repo_log = os.path.join(REPO_ROOT, "logs", lpc.LOG_FILENAME)
+    if os.path.exists(repo_log):
+        return repo_log
+    live_log = os.path.join(CANONICAL_DATA_DIR, "logs", lpc.LOG_FILENAME)
+    if os.path.exists(live_log):
+        return live_log
+    return repo_log
+
+
+def _resolve_cron_path(cron_path: str | None) -> str:
+    if cron_path is not None:
+        return cron_path
+    return os.environ.get("LUXPOWER_CRON_JOBS") or CANONICAL_CRON_PATH
+
+
+def _backup_age_hours(resolved_db: str) -> float | None:
+    if not resolved_db:
+        return None
+    db_file = pathlib.Path(os.path.abspath(resolved_db))
+    search_dirs = [db_file.parent]
+    if db_file.parent.name != "logs" and (db_file.parent / "logs").is_dir():
+        search_dirs.append(db_file.parent / "logs")
+    prefixes = tuple({f"{db_file.name}.bak.", "luxpower.db.bak."})
+    newest_mtime: float | None = None
+    for directory in search_dirs:
+        if not directory.is_dir():
+            continue
+        try:
+            entries = list(directory.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            name = entry.name
+            if not name.startswith(prefixes):
+                continue
+            if name.endswith(("-shm", "-wal", "-journal")):
+                continue
+            try:
+                if not entry.is_file():
+                    continue
+                mtime = entry.stat().st_mtime
+            except OSError:
+                continue
+            if newest_mtime is None or mtime > newest_mtime:
+                newest_mtime = mtime
+    if newest_mtime is None:
+        return None
+    return max(0.0, (time.time() - newest_mtime) / 3600.0)
+
+
+def _read_db_state(resolved_db: str) -> dict:
+    out = {
+        "db_present": False,
+        "user_version": 0,
+        "views": set(),
+        "epochs": [],
+        "trial_rows": [],
+        "history_rows": [],
+        "sync": {},
+    }
+    if not resolved_db or not os.path.isfile(resolved_db):
+        return out
+    out["db_present"] = True
+    uri = f"{pathlib.Path(os.path.abspath(resolved_db)).as_uri()}?mode=ro"
+    con: sqlite3.Connection | None = None
+    try:
+        con = sqlite3.connect(uri, uri=True, timeout=5.0)
+        con.row_factory = sqlite3.Row
+    except sqlite3.Error:
+        if con is not None:
+            con.close()
+        return out
+
+    try:
+        try:
+            row = con.execute("pragma user_version").fetchone()
+            out["user_version"] = int(row[0]) if row else 0
+        except sqlite3.Error:
+            out["user_version"] = 0
+
+        try:
+            out["views"] = {
+                r[0]
+                for r in con.execute(
+                    "select name from sqlite_master where type='view'"
+                )
+            }
+        except sqlite3.Error:
+            out["views"] = set()
+
+        try:
+            out["epochs"] = [
+                {
+                    "epoch": r["epoch"],
+                    "starts_on": r["starts_on"],
+                    "ends_on": r["ends_on"],
+                }
+                for r in con.execute("select epoch, starts_on, ends_on from bank_epoch")
+            ]
+        except sqlite3.Error:
+            out["epochs"] = []
+
+        if "v_trial_grading" in out["views"]:
+            meta_by_day: dict[str, dict] = {}
+            try:
+                for r in con.execute(
+                    "select operating_day, bank_epoch, forecast_parser_version from trial_log"
+                ):
+                    meta_by_day[r["operating_day"]] = dict(r)
+            except sqlite3.Error:
+                meta_by_day = {}
+            try:
+                rows = []
+                for r in con.execute("select * from v_trial_grading order by operating_day"):
+                    item = dict(r)
+                    meta = meta_by_day.get(item.get("operating_day"), {})
+                    item.setdefault("bank_epoch", meta.get("bank_epoch"))
+                    item.setdefault(
+                        "forecast_parser_version", meta.get("forecast_parser_version")
+                    )
+                    rows.append(item)
+                out["trial_rows"] = rows
+            except sqlite3.Error:
+                out["trial_rows"] = []
+        else:
+            try:
+                out["trial_rows"] = [
+                    dict(r)
+                    for r in con.execute("select * from trial_log order by operating_day")
+                ]
+            except sqlite3.Error:
+                out["trial_rows"] = []
+
+        try:
+            out["history_rows"] = [
+                dict(r)
+                for r in con.execute(
+                    "select * from optimizer_history "
+                    "order by operating_day desc, timestamp desc limit 50"
+                )
+            ]
+        except sqlite3.Error:
+            out["history_rows"] = []
+
+        try:
+            sync_row = con.execute(
+                "select * from sync_state order by updated_at desc limit 1"
+            ).fetchone()
+            out["sync"] = dict(sync_row) if sync_row is not None else {}
+        except sqlite3.Error:
+            out["sync"] = {}
+    finally:
+        con.close()
+    return out
+
+
+def _read_soc_series(resolved_log: str) -> list[dict]:
+    if not resolved_log or not os.path.isfile(resolved_log):
+        return []
+    parsed: list[tuple[dt.datetime, str, float, float]] = []
+    try:
+        with open(resolved_log, "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                text = line.strip()
+                if not text:
+                    continue
+                try:
+                    rec = json.loads(text)
+                except ValueError:
+                    continue
+                if not isinstance(rec, dict) or rec.get("event") != "sync_run":
+                    continue
+                ts_raw = rec.get("ts")
+                stamp = ldb.parse_ts(ts_raw)
+                if stamp is None:
+                    continue
+                soc_raw = rec.get("soc")
+                if soc_raw is None or isinstance(soc_raw, bool):
+                    continue
+                try:
+                    soc_val = float(soc_raw)
+                except (TypeError, ValueError):
+                    continue
+                power_val = 0.0
+                for key in ("power_w", "ppv", "power"):
+                    if key in rec and rec[key] not in (None, "") and not isinstance(rec[key], bool):
+                        try:
+                            power_val = float(rec[key])
+                            break
+                        except (TypeError, ValueError):
+                            continue
+                parsed.append((stamp, str(ts_raw), soc_val, power_val))
+    except OSError:
+        return []
+    if not parsed:
+        return []
+    parsed.sort(key=lambda item: item[0])
+    cutoff = parsed[-1][0] - dt.timedelta(hours=48)
+    return [
+        {"ts": ts_str, "soc": soc_val, "power_w": power_val}
+        for stamp, ts_str, soc_val, power_val in parsed
+        if stamp >= cutoff
+    ]
+
+
+def _read_jobs(resolved_cron: str) -> list[dict]:
+    if not resolved_cron or not os.path.isfile(resolved_cron):
+        return []
+    try:
+        with open(resolved_cron, "r", encoding="utf-8", errors="replace") as fh:
+            payload = json.load(fh)
+    except (OSError, ValueError):
+        return []
+    raw_jobs = payload.get("jobs", []) if isinstance(payload, dict) else payload
+    if not isinstance(raw_jobs, list):
+        return []
+    jobs = []
+    for item in raw_jobs:
+        if not isinstance(item, dict):
+            continue
+        state_val = item.get("state")
+        if state_val is None and "enabled" in item:
+            state_val = "scheduled" if item.get("enabled") else "paused"
+        jobs.append(
+            {
+                "id": item.get("id") or item.get("job_id"),
+                "script": item.get("script"),
+                "state": state_val,
+                "name": item.get("name"),
+            }
+        )
+    return jobs
+
+
+def _gate_summary(trial_rows: list[dict]) -> dict:
+    ok, considered, detail = stage1_gate(rows=trial_rows)
+    usable = [
+        r
+        for r in trial_rows
+        if r.get("soc_err_pts") not in (None, "")
+        and lpc.is_current_forecast_parser(r.get("forecast_parser_version"))
+        and (r.get("data_quality") or "MEASURED").strip().upper() != "FAULTED"
+    ][-GATE_DAYS:]
+    epochs_in_window = {
+        str(r.get("bank_epoch") or "unassigned")
+        for r in usable
+    }
+    return {
+        "ok": ok,
+        "considered": considered,
+        "detail": detail,
+        "epochs_in_window": epochs_in_window,
+    }
+
+
+def collect(
+    db_path: str | None = None,
+    log_path: str | None = None,
+    cron_path: str | None = None,
+    env: dict | None = None,
+) -> dict:
+    """Read-only I/O collector for all preflight inputs."""
+    resolved_db = _resolve_db_path(db_path)
+    resolved_log = _resolve_log_path(log_path)
+    resolved_cron = _resolve_cron_path(cron_path)
+
+    env_map = os.environ if env is None else env
+    env_epoch = str(env_map.get("LUXPOWER_BANK_EPOCH") or "").strip()
+
+    state = _read_db_state(resolved_db)
+    state["env_epoch"] = env_epoch
+    state["soc_series"] = _read_soc_series(resolved_log)
+    state["jobs"] = _read_jobs(resolved_cron)
+    state["backup_age_h"] = _backup_age_hours(resolved_db)
+    state["gate"] = _gate_summary(state["trial_rows"])
+    return state
+
+
+def _check_store(state: dict) -> Check:
+    if not state.get("db_present"):
+        return Check("store", "FAIL", "database file missing or unreadable")
+    ver = state.get("user_version")
+    views = set(state.get("views") or ())
+    missing_view = "v_trial_grading" not in views
+    if ver != ldb.SCHEMA_VERSION:
+        extra = "; v_trial_grading missing" if missing_view else ""
+        return Check(
+            "store",
+            "FAIL",
+            f"user_version={ver}, expected {ldb.SCHEMA_VERSION}{extra}",
+        )
+    if missing_view:
+        return Check(
+            "store",
+            "FAIL",
+            f"user_version={ver}, but view v_trial_grading is missing",
+        )
+    return Check(
+        "store",
+        "OK",
+        f"user_version={ver}, v_trial_grading present",
+    )
+
+
+def _find_epoch_entry(epochs: list[dict], env_epoch: str) -> dict | None:
+    for entry in epochs:
+        if isinstance(entry, dict) and entry.get("epoch") == env_epoch:
+            return entry
+    return None
+
+
+def _check_epoch(state: dict) -> Check:
+    env_epoch = str(state.get("env_epoch") or "").strip()
+    if not env_epoch or env_epoch == "unassigned":
+        label = env_epoch or "unset"
+        return Check(
+            "epoch",
+            "FAIL",
+            f"LUXPOWER_BANK_EPOCH is {label!r}; replacement bank epoch must be configured",
+        )
+    epochs = state.get("epochs") or []
+    entry = _find_epoch_entry(epochs, env_epoch)
+    if entry is None:
+        return Check(
+            "epoch",
+            "FAIL",
+            f"{env_epoch!r} is absent from bank_epoch; FK constraint would fail nightly writes",
+        )
+    starts_on = str(entry.get("starts_on") or "").strip()
+    if not starts_on:
+        return Check(
+            "epoch",
+            "FAIL",
+            f"bank_epoch row {env_epoch!r} has empty starts_on",
+        )
+    return Check("epoch", "OK", f"epoch={env_epoch} (starts_on={starts_on})")
+
+
+def _check_epoch_rows(state: dict, now_dt: dt.datetime | None) -> Check:
+    env_epoch = str(state.get("env_epoch") or "").strip()
+    if not env_epoch or env_epoch == "unassigned":
+        return Check(
+            "epoch_rows",
+            "FAIL",
+            f"cannot count epoch rows while LUXPOWER_BANK_EPOCH is {env_epoch or 'unset'!r}",
+        )
+    trial_rows = state.get("trial_rows") or []
+    history_rows = state.get("history_rows") or []
+    trial_count = sum(1 for r in trial_rows if r.get("bank_epoch") == env_epoch)
+    hist_count = sum(1 for r in history_rows if r.get("bank_epoch") == env_epoch)
+    total = trial_count + hist_count
+    if total > 0:
+        return Check(
+            "epoch_rows",
+            "OK",
+            f"{total} row(s) stamped {env_epoch} ({trial_count} trial, {hist_count} history)",
+        )
+    entry = _find_epoch_entry(state.get("epochs") or [], env_epoch)
+    starts_raw = str((entry or {}).get("starts_on") or "").strip()
+    starts_date: dt.date | None = None
+    if starts_raw:
+        try:
+            starts_date = dt.date.fromisoformat(starts_raw)
+        except ValueError:
+            starts_date = None
+    if starts_date is not None and now_dt is not None:
+        op_day = lpc.operating_day_for(now_dt)
+        if op_day <= starts_date:
+            return Check(
+                "epoch_rows",
+                "WARN",
+                f"0 rows for {env_epoch}: no write yet, no operating day has closed since {starts_date}",
+            )
+    return Check(
+        "epoch_rows",
+        "FAIL",
+        f"0 rows stamped {env_epoch} after operating day closed (starts_on={starts_raw or 'unset'})",
+    )
+
+
+def _check_sync(state: dict, now_dt: dt.datetime | None) -> Check:
+    sync = state.get("sync") or {}
+    last_good = ldb.parse_ts(sync.get("last_good_at"))
+    try:
+        rejections = int(sync.get("consecutive_rejections") or 0)
+    except (TypeError, ValueError):
+        rejections = 0
+    reason = str(sync.get("last_reason") or "").strip()
+
+    if last_good is None:
+        return Check(
+            "sync",
+            "FAIL",
+            f"sync_state missing last_good_at (limit {SYNC_STALE_MIN} min)",
+        )
+    if now_dt is None:
+        return Check("sync", "FAIL", "evaluation timestamp invalid")
+    age_min = (now_dt - last_good).total_seconds() / 60.0
+    if age_min > SYNC_STALE_MIN:
+        suffix = f"; consecutive_rejections={rejections}" if rejections > 0 else ""
+        if rejections > 0 and reason:
+            suffix += f" ({reason})"
+        return Check(
+            "sync",
+            "FAIL",
+            f"last_good_at is {age_min:.0f} min old (> {SYNC_STALE_MIN} min){suffix}",
+        )
+    if rejections > 0:
+        detail_reason = f" ({reason})" if reason else ""
+        return Check(
+            "sync",
+            "FAIL",
+            f"consecutive_rejections={rejections}{detail_reason}; last_good_at {age_min:.1f} min ago",
+        )
+    return Check(
+        "sync",
+        "OK",
+        f"last_good_at {age_min:.1f} min ago, consecutive_rejections=0",
+    )
+
+
+def _check_liveness(state: dict) -> Check:
+    series = state.get("soc_series") or []
+    points: list[tuple[dt.datetime, float, float]] = []
+    for item in series:
+        if not isinstance(item, dict):
+            continue
+        stamp = ldb.parse_ts(item.get("ts"))
+        soc_raw = item.get("soc")
+        if stamp is None or soc_raw is None or isinstance(soc_raw, bool):
+            continue
+        try:
+            soc_val = float(soc_raw)
+        except (TypeError, ValueError):
+            continue
+        pw_raw = item.get("power_w")
+        try:
+            pw_abs = abs(float(pw_raw)) if pw_raw is not None and not isinstance(pw_raw, bool) else 0.0
+        except (TypeError, ValueError):
+            pw_abs = 0.0
+        points.append((stamp, soc_val, pw_abs))
+
+    if not points:
+        return Check("liveness", "WARN", "no sync_run SoC samples in last 48h")
+
+    points.sort(key=lambda item: item[0])
+    distinct = {round(soc, 1) for _, soc, _ in points}
+    span_h = (points[-1][0] - points[0][0]).total_seconds() / 3600.0
+    max_abs_w = max(pw for _, _, pw in points)
+
+    if len(distinct) > 1:
+        return Check(
+            "liveness",
+            "OK",
+            f"{len(distinct)} distinct SoC values over {span_h:.1f}h ({len(points)} samples)",
+        )
+
+    only_soc = next(iter(distinct))
+    if max_abs_w > POWER_ACTIVE_W and span_h >= SOC_FROZEN_HOURS:
+        return Check(
+            "liveness",
+            "FAIL",
+            f"SoC frozen at {only_soc:.1f}% for {span_h:.1f}h (>= {SOC_FROZEN_HOURS:.1f}h) "
+            f"with max |power_w|={max_abs_w:.0f}W",
+        )
+    if max_abs_w <= POWER_ACTIVE_W:
+        return Check(
+            "liveness",
+            "OK",
+            f"SoC steady at {only_soc:.1f}% over {span_h:.1f}h with bank at rest "
+            f"(max |power_w|={max_abs_w:.0f}W)",
+        )
+    return Check(
+        "liveness",
+        "OK",
+        f"SoC at {only_soc:.1f}% over {span_h:.1f}h (< {SOC_FROZEN_HOURS:.1f}h freeze threshold)",
+    )
+
+
+def _newest_trial_row(trial_rows: list[dict]) -> dict | None:
+    if not trial_rows:
+        return None
+    return max(trial_rows, key=lambda r: str(r.get("operating_day") or ""))
+
+
+def _check_fault(state: dict) -> Check:
+    newest = _newest_trial_row(state.get("trial_rows") or [])
+    if newest is None:
+        return Check(
+            "fault",
+            "OK",
+            f"no trial rows recorded (W000 threshold {FAULT_DAY_HOURS:.1f}h)",
+        )
+    day = str(newest.get("operating_day") or "unknown")
+    quality = str(newest.get("data_quality") or "").strip().upper()
+    notes = str(newest.get("notes") or "").strip()
+    if quality == "FAULTED" or "W000" in notes:
+        note_part = f": {notes}" if notes else ""
+        return Check(
+            "fault",
+            "FAIL",
+            f"newest trial row {day} is {quality or 'FAULTED'} "
+            f"(threshold {FAULT_DAY_HOURS:.1f}h){note_part}",
+        )
+    return Check(
+        "fault",
+        "OK",
+        f"newest trial row {day} is {quality or 'OK'} (no W000 >= {FAULT_DAY_HOURS:.1f}h)",
+    )
+
+
+def _check_estimator(state: dict) -> Check:
+    history_rows = state.get("history_rows") or []
+    if history_rows:
+        newest_hist = history_rows[0]
+        if newest_hist.get("forced_discharge_reserve_soc") is None:
+            return Check(
+                "estimator",
+                "FAIL",
+                "newest optimizer_history row lacks forced_discharge_reserve_soc",
+            )
+
+    trial_rows = state.get("trial_rows") or []
+    if not trial_rows:
+        return Check("estimator", "WARN", "no trial rows yet to verify effective export")
+
+    env_epoch = str(state.get("env_epoch") or "").strip()
+    measured = [
+        r
+        for r in trial_rows
+        if str(r.get("data_quality") or "").strip().upper() == "MEASURED"
+        and (not env_epoch or env_epoch == "unassigned" or r.get("bank_epoch") == env_epoch)
+    ]
+    if not measured:
+        return Check(
+            "estimator",
+            "WARN",
+            f"no MEASURED trial rows yet for epoch {env_epoch or 'unset'}",
+        )
+    for row in measured:
+        if (
+            row.get("expected_export_effective_kwh") is None
+            or row.get("export_err_effective_pct") is None
+        ):
+            return Check(
+                "estimator",
+                "FAIL",
+                f"MEASURED row {row.get('operating_day')} missing "
+                "expected_export_effective_kwh or export_err_effective_pct",
+            )
+    return Check(
+        "estimator",
+        "OK",
+        f"reserve column present and {len(measured)} MEASURED row(s) carry effective export",
+    )
+
+
+def _check_counting(state: dict) -> Check:
+    env_epoch = str(state.get("env_epoch") or "").strip()
+    gate = state.get("gate") or {}
+    epochs_in_window = set(gate.get("epochs_in_window") or ())
+    foreign = sorted(str(e) for e in epochs_in_window if e != env_epoch)
+    if foreign:
+        return Check(
+            "counting",
+            "FAIL",
+            f"stage1_gate has no epoch filter; window includes foreign epoch(s): "
+            f"{', '.join(foreign)}",
+        )
+
+    trial_rows = state.get("trial_rows") or []
+    measured_days = sorted(
+        str(r.get("operating_day"))
+        for r in trial_rows
+        if r.get("bank_epoch") == env_epoch
+        and str(r.get("data_quality") or "").strip().upper() == "MEASURED"
+        and r.get("operating_day")
+    )
+    d1 = measured_days[0] if measured_days else "none"
+    ok_count = int(gate.get("ok") or 0)
+    considered = int(gate.get("considered") or 0)
+    return Check(
+        "counting",
+        "OK",
+        f"D1={d1}, stage1_gate {ok_count}/{GATE_DAYS} (considering {considered})",
+    )
+
+
+def _script_matches(job_script: object, target: str) -> bool:
+    if not job_script:
+        return False
+    text = str(job_script).strip()
+    return text == target or text.endswith("/" + target)
+
+
+def _check_jobs(state: dict) -> Check:
+    jobs = [j for j in (state.get("jobs") or []) if isinstance(j, dict)]
+    problems: list[str] = []
+
+    for script in REQUIRED_SCRIPTS:
+        matching = [j for j in jobs if _script_matches(j.get("script"), script)]
+        if not any(j.get("state") == "scheduled" for j in matching):
+            problems.append(f"{script} not scheduled")
+
+    watch_jobs = [j for j in jobs if _script_matches(j.get("script"), WATCH_SCRIPT)]
+    watch_scheduled = any(j.get("state") == "scheduled" for j in watch_jobs)
+    if not watch_scheduled:
+        has_resume = any(
+            j.get("state") == "scheduled" and "RESUME" in str(j.get("name") or "")
+            for j in jobs
+        )
+        if not has_resume:
+            problems.append(
+                f"{WATCH_SCRIPT} not scheduled and no scheduled RESUME job found"
+            )
+
+    backup_age_h = state.get("backup_age_h")
+    if backup_age_h is None:
+        problems.append("no recent backup sibling found")
+    else:
+        try:
+            age_val = float(backup_age_h)
+        except (TypeError, ValueError):
+            problems.append("backup age unreadable")
+        else:
+            if age_val > BACKUP_MAX_AGE_H:
+                problems.append(
+                    f"newest backup is {age_val:.1f}h old (> {BACKUP_MAX_AGE_H:.0f}h)"
+                )
+
+    if problems:
+        return Check("jobs", "FAIL", "; ".join(problems))
+    return Check(
+        "jobs",
+        "OK",
+        f"required jobs scheduled; backup {float(backup_age_h):.1f}h old",
+    )
+
+
+def evaluate(state: dict, now) -> Report:
+    """Pure preflight evaluator over collected state and timestamp `now`."""
+    state = state or {}
+    now_dt = ldb.parse_ts(now)
+    checks = [
+        _check_store(state),
+        _check_epoch(state),
+        _check_epoch_rows(state, now_dt),
+        _check_sync(state, now_dt),
+        _check_liveness(state),
+        _check_fault(state),
+        _check_estimator(state),
+        _check_counting(state),
+        _check_jobs(state),
+    ]
+    return Report(checks=checks)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Read-only trial restart preflight")
+    ap.add_argument("--db", default=None, help="path to luxpower.db")
+    ap.add_argument("--log", default=None, help="path to luxpower.log")
+    ap.add_argument("--cron", default=None, help="path to cron jobs.json")
+    ap.add_argument("--json", action="store_true", help="emit JSON report")
+    args = ap.parse_args(argv)
+
+    state = collect(db_path=args.db, log_path=args.log, cron_path=args.cron)
+    report = evaluate(state, dt.datetime.now(dt.timezone.utc))
+    if args.json:
+        print(json.dumps(report.as_dict(), indent=2))
+    else:
+        print(report.render())
+    return 0 if report.ok else 1

@@ -249,10 +249,14 @@ Source facts: `AGENTS.md`, `README.md`, `src/luxpower/db.py`,
    PYTHONPATH=src /opt/data/venvs/luxpower-tests/bin/python \
      src/luxpower/db.py migrate
    ```
-5. Record the replacement bank's `bank_epoch` in `logs/luxpower.db`
-   (`bank_epoch` table) and environment if configured (`[confirm: new
-   bank_epoch label and start date to insert into bank_epoch, and whether
-   LUXPOWER_BANK_EPOCH is set in cron env]`).
+5. Record the replacement bank's `bank_epoch` (`hanchu-2-2026-11`) in
+   `logs/luxpower.db` (`bank_epoch` table, setting `starts_on` to the actual
+   swap date) and set `LUXPOWER_BANK_EPOCH=hanchu-2-2026-11` in the cron env
+   file:
+   ```sql
+   INSERT INTO bank_epoch (epoch, starts_on, notes)
+   VALUES ('hanchu-2-2026-11', 'YYYY-MM-DD', 'HANCHU replacement bank');
+   ```
 6. Confirm `logs/forecast_plane_groups.json` exists and is readable in
    `/opt/data/scripts/logs/` (`README.md`: a missing file silently falls back
    to `FORECAST_FALLBACK_GROUP` at scale `1.0`).
@@ -268,10 +272,12 @@ Source facts: `AGENTS.md`, `README.md`, `src/luxpower/db.py`,
   skipped frozen-SoC test in the pytest gate is still skipped or unparked
   before deploy]`); `test_repo_boundary.py` prints `ALL BOUNDARY CHECKS PASSED`.
 - `db.py migrate` prints:
-  `/opt/data/scripts/logs/luxpower.db: schema v4 (expected v4)`
-  (`SCHEMA_VERSION = 4` in `src/luxpower/db.py`).
+  `/opt/data/scripts/logs/luxpower.db: schema v5 (expected v5)`
+  (`SCHEMA_VERSION = 5` in `src/luxpower/db.py`).
 - `bin/verify_daily_catchup.py` exits `0` (or only flags daily jobs that have
   not reached their scheduled time yet today).
+- `bin/trial_preflight.py` must print `PREFLIGHT OK 9/9` before Stage 5 is
+  started.
 
 ### What to do if you do not see it
 
@@ -344,10 +350,10 @@ not resume Tier 4 until Stages 1-4 are complete.
     from Tier 4); read-only display publish.
 
 **Tier 4 — Two-pass dry-run optimizer and trial/post-pass consumers (after 24 h
-liveness proof and schema v4)**
+liveness proof and schema v5)**
 13. `luxpower_sim_pass1.sh` (`02:00 daily`, job `3b8531604bb2`, runs
     `bin/optimizer.py PASS_1_MORNING`): resume **before** Pass 2 and Trial Log.
-    Requires live physical SoC (`ha_sync.py`), schema v4 (`expected_soc_1530`),
+    Requires live physical SoC (`ha_sync.py`), schema v5 (`expected_soc_1530`, `expected_export_effective_kwh`),
     and `trial_log` for `solar_calibration_factor()`. Remains **dry-run** (no
     `--execute`).
 14. `luxpower_sim_pass2.sh` (`15:30 daily`, job `cad8602a8489`, runs
@@ -472,6 +478,8 @@ Source facts: `src/luxpower/trial_log.py`, `src/luxpower/fault_window.py`,
   where `M` only counts `MEASURED` parser-v3 rows (`GATE_DAYS = 4`, need not
   be consecutive). Remember: even `4/4` is advisory, not Stage 2 write
   authorisation.
+- `D1` (the earliest `MEASURED` row for `hanchu-2-2026-11`) and the Stage 1 gate
+  verdict come from preflight check 8 (`counting`) in `bin/trial_preflight.py`.
 
 ### What to do if you do not see it
 
