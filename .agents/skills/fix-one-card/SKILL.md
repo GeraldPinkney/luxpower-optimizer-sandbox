@@ -5,9 +5,11 @@ description: "Use when asked to implement or fix one kanban card in this reposit
 
 # Fix one card
 
-You are working in a **git worktree** of the luxpower-optimizer repo. Hermes
-created it, owns git, and will review your diff. Do not commit, push, branch,
-or create worktrees — those are denied and are not your job.
+You are working in a **Hermes-managed git worktree** of the luxpower-optimizer
+repo. Hermes created it, owns git, and will review your diff. Do not commit,
+push, branch, or create worktrees — those are denied and are not your job.
+*(For interactive Antigravity work in `luxpower-optimizer-sandbox`, use
+`issue-tdd-workflow` + `github-tracking` instead.)*
 
 ## 1. Read the card, not the repo
 
@@ -48,9 +50,11 @@ Never run the full suite first — it costs minutes and tells you less.
 /opt/data/venvs/luxpower-tests/bin/python tests/test_repo_boundary.py
 ```
 
-Baseline is **473 passed, 1 skipped**. A second skip, a lower pass count, or a
-regenerated fixture is a regression, not progress. Quote the commit you measured
-on if the count moves.
+Baseline is an **invariant, not a hardcoded number** (`AGENTS.md`): `0 failed`
+and only expected environment/parked skips (on the deployment host: `0 failed`
+and `1 skipped` for the parked frozen-SoC check). A new skip, a lower pass
+count, or a regenerated fixture is a regression, not progress. Quote the commit
+you measured on when reporting counts.
 
 ## 5. Leave the tree clean
 

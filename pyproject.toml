@@ -1,0 +1,42 @@
+[project]
+name = "luxpower-optimizer"
+version = "0.1.0"
+description = "LuxPower inverter & battery optimizer suite and Home Assistant monitoring."
+requires-python = ">=3.12"
+# Production cron runs under /opt/hermes/.venv/bin/python3.
+# Everything in src/luxpower/ is stdlib-only except websockets (optimizer.py).
+dependencies = [
+    "websockets>=13.0",
+]
+
+[dependency-groups]
+# Matches requirements-dev.txt for the Linux test venv, plus local lint/type
+# tooling and Windows IANA timezone data for ZoneInfo("Europe/London").
+dev = [
+    "mypy>=1.13",
+    "pytest==9.2.0",
+    "pytest-cov==7.1.0",
+    "ruff>=0.8",
+    "tzdata>=2024.1; sys_platform == 'win32'",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/luxpower"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+# Legacy code has long strings/SQL/HTML lines; enforce wrapping incrementally on touched files.
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.12"
+warn_unused_configs = true
+ignore_missing_imports = true
