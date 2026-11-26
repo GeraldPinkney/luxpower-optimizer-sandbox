@@ -45,7 +45,10 @@ jobs:
         run: uv run python tests/test_repo_boundary.py
 
       - name: Lint floor (ruff syntax & fatal checks)
-        run: uv run ruff check --select E9,F63,F7 src tests bin
+        run: uv run ruff check --select E9,F63,F7,F82,B023 src tests bin
+
+      - name: Type check (mypy)
+        run: uv run mypy src/luxpower
 
       - name: Tests & coverage (pytest offline suite)
         run: >-

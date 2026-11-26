@@ -16,6 +16,7 @@ import pathlib
 import sqlite3
 import sys
 import time
+from typing import Any
 
 from luxpower import common as lpc
 from luxpower import db as ldb
@@ -178,8 +179,8 @@ def _backup_age_hours(resolved_db: str) -> float | None:
     return max(0.0, (time.time() - newest_mtime) / 3600.0)
 
 
-def _read_db_state(resolved_db: str) -> dict:
-    out = {
+def _read_db_state(resolved_db: str) -> dict[str, Any]:
+    out: dict[str, Any] = {
         "db_present": False,
         "user_version": 0,
         "views": set(),
@@ -243,7 +244,8 @@ def _read_db_state(resolved_db: str) -> dict:
                 rows = []
                 for r in con.execute("select * from v_trial_grading order by operating_day"):
                     item = dict(r)
-                    meta = meta_by_day.get(item.get("operating_day"), {})
+                    day_key = item.get("operating_day")
+                    meta = meta_by_day.get(day_key, {}) if isinstance(day_key, str) else {}
                     item.setdefault("bank_epoch", meta.get("bank_epoch"))
                     item.setdefault(
                         "forecast_parser_version", meta.get("forecast_parser_version")

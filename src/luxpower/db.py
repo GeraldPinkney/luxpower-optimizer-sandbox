@@ -27,7 +27,9 @@ import json
 import os
 import sqlite3
 import sys
+from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import Any
 
 HERE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SCHEMA_PATH = os.path.join(HERE, "docs", "db", "schema_v2.sql")
@@ -728,8 +730,14 @@ def upsert_soc_history_rows(con, rows):
     return len(rows)
 
 
-_MIRRORS = {
-    **{_t: (lambda con, payload, _t=_t: upsert_phase2_row(con, _t, payload)) for _t in PHASE2},
+def _phase2_writer(table: str) -> Callable[[sqlite3.Connection, Any], Any]:
+    def _write(con: sqlite3.Connection, payload: Any) -> Any:
+        return upsert_phase2_row(con, table, payload)
+    return _write
+
+
+_MIRRORS: dict[str, Callable[[sqlite3.Connection, Any], Any]] = {
+    **{_t: _phase2_writer(_t) for _t in PHASE2},
     "history": upsert_history,
     "virtual_state": upsert_virtual_state,
     "trial": upsert_trial,
@@ -773,7 +781,7 @@ def mirror(kind, payload, raw=None, path=None) -> bool:
                 warn_once(f"db mirror: {kind} needs schema v{SCHEMA_VERSION}; run the migration")
                 return False
         if kind == "audit":
-            fn(con, payload, raw)
+            insert_audit(con, payload, raw)
         else:
             fn(con, payload)
         con.commit()
@@ -915,7 +923,7 @@ SOURCES = (
 
 # Columns compared by the parity check, and the key that identifies a row.
 # Synthetic columns are excluded: sync_state.updated_at is stamped at write time.
-PARITY = {
+PARITY: dict[str, tuple[Sequence[str], tuple[str, ...] | None]] = {
     "optimizer_history": (
         ("timestamp", "execution_pass"),
         ("timestamp", "execution_pass", "operating_day", "inverter_sn", "bank_epoch",
@@ -1248,7 +1256,7 @@ def _ensure_post_analysis_table(con: sqlite3.Connection) -> None:
 def upsert_post_analysis(row: dict, db_path: str | None = None) -> None:
     """Upsert a post_analysis row keyed by day."""
     day_val = row.get("day")
-    if hasattr(day_val, "isoformat"):
+    if day_val is not None and hasattr(day_val, "isoformat"):
         day_val = day_val.isoformat()
     day = _text(day_val)
     if day is None:

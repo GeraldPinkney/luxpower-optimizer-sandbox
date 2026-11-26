@@ -152,9 +152,6 @@ def read_passes(day):
         return _passes_from_rows(lpc.db_history_rows(), day), None
     except Exception as exc:
         return set(), f"history store unreadable: {type(exc).__name__}"
-    # A legacy-width row read under a migrated header still yields a timestamp,
-    # so the pass check works even before the schema repair is applied.
-    return seen, None
 
 
 def due_at(day, after, now):

@@ -19,6 +19,8 @@ import sqlite3
 import sys
 import urllib.parse
 import urllib.request
+from typing import Any
+
 import websockets
 
 from luxpower import common as lpc
@@ -53,7 +55,7 @@ FORECAST_GROUPS_JSON = lpc.forecast_groups_path()
 # that can silently diverge from the config. cap_w is the physical AC ceiling,
 # not a fitted value, so it is mirrored. If this list is ever emptied,
 # load_forecast_group() raises: no forecast beats the P-46 all-entries doubling.
-FORECAST_FALLBACK_GROUP = ("EW", {
+FORECAST_FALLBACK_GROUP: tuple[str, dict[str, Any]] = ("EW", {
     "entries": ["01M5F9K2EB0JZNVT7YCVQAZV0M", "01M5F9K4DDRXFCVGXQK06D3G5B"],
     "forecast_scale": 1.0,
     "cap_w": 3600.0,
@@ -154,7 +156,7 @@ def forced_discharge_reserve_soc(load_profile, solar_forecast, solar_factor,
     hours = list(range(start_hour, 24)) + list(range(0, end_hour))
     demand_kwh = 0.0
     for h in hours:
-        net = (load_profile.get(h, DEFAULT_HOURLY_LOAD_KWH)
+        net = (load_profile.get(h, DEFAULT_HOUR_FALLBACK_LOAD_KWH)
                - solar_forecast.get(h, 0.0) * solar_factor)
         if net > 0:
             demand_kwh += net / ETA_DISCHARGE
@@ -169,7 +171,7 @@ INVERTER_MAX_POWER_W = 3000.0    # Max inverter charge/discharge power (W)
 # is the same threshold the Stage 1 exit gate uses - one number, one name.
 DRIFT_THRESHOLD_PCT = 5.0        # SoC drift (%) that triggers the calibration loop
 CHARGE_SEARCH_STEP_KWH = 0.1     # grid-charge search granularity
-DEFAULT_HOURLY_LOAD_KWH = 0.5    # used when history has no sample for that hour
+DEFAULT_HOUR_FALLBACK_LOAD_KWH = 0.5  # scalar fallback when a partial load profile omits hour h
 SIM_DAY_START_HOUR = 2           # trajectory simulation window start (02:00)
 SIM_DAY_END_HOUR = 22            # exclusive
 SIM_MORNING_END_HOUR = 16        # exclusive: morning plan -> 15:30 checkpoint
@@ -639,7 +641,7 @@ def required_grid_charge_for(start_soc, solar_forecast, load_profile, solar_fact
         valid = True
         for h in range(SIM_DAY_START_HOUR, SIM_DAY_END_HOUR):
             solar_kwh = solar_forecast.get(h, 0.0) * solar_factor
-            load_kwh = load_profile.get(h, DEFAULT_HOURLY_LOAD_KWH)
+            load_kwh = load_profile.get(h, DEFAULT_HOUR_FALLBACK_LOAD_KWH)
             net = solar_kwh - load_kwh
             if net >= 0:
                 e_bat = min(BATTERY_CAPACITY_KWH, e_bat + (net * ETA_CHARGE))
@@ -677,7 +679,7 @@ def _simulate_morning_to_1530(target_cutoff_soc, solar_forecast, load_profile,
     v_bat = (target_cutoff_soc / 100.0) * BATTERY_CAPACITY_KWH
     for h in range(5, SIM_MORNING_END_HOUR):
         solar_kwh = solar_forecast.get(h, 0.0) * solar_factor
-        load_kwh = load_profile.get(h, DEFAULT_HOURLY_LOAD_KWH)
+        load_kwh = load_profile.get(h, DEFAULT_HOUR_FALLBACK_LOAD_KWH)
         net = solar_kwh - load_kwh
         if net >= 0:
             v_bat = min(BATTERY_CAPACITY_KWH, v_bat + (net * ETA_CHARGE))
@@ -830,7 +832,7 @@ def _run_pass2(ctx):
     is_profitable = (ctx["export_peak_p"] * ETA_RTL) > ctx["import_offpeak_p"]
 
     net_demand_16_to_02 = sum(
-        max(0.0, load_profile.get(h, DEFAULT_HOURLY_LOAD_KWH)
+        max(0.0, load_profile.get(h, DEFAULT_HOUR_FALLBACK_LOAD_KWH)
             - (solar_forecast.get(h, 0.0) * solar_factor))
         for h in list(range(16, 24)) + [0, 1])
     virtual_bat_kwh = (eval_soc / 100.0) * BATTERY_CAPACITY_KWH

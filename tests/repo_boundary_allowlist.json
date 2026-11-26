@@ -429,7 +429,8 @@
   },
   "tests/test_post_analysis.py": {
     "role": "test",
-    "owner": "luxpower"
+    "owner": "optimizer",
+    "reason": "TASK-5 / P-73 / TASK-79: post-pass analysis metrics, DST windows, BMS fault grading, GBP SVG bounds, and kiosk publish"
   },
   "tests/test_readme_jobs.py": {
     "role": "test",
@@ -528,7 +529,8 @@
   },
   "tests/test_task76_load_profile.py": {
     "role": "test",
-    "owner": "luxpower"
+    "owner": "optimizer",
+    "reason": "TASK-76: time-weighted historical load profile recency blend and plausible-load glitch filter"
   },
   "tests/test_trial_heartbeat.py": {
     "role": "test",

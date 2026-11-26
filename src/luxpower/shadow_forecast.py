@@ -220,9 +220,9 @@ def score_pending(env, history_fn=None, dry_run=False, now=None, version=None):
         day = datetime.date.fromisoformat(cap["operating_day"])
         captured_samples = []
 
-        def _fetch(e, ent, s, t):
+        def _fetch(e, ent, s, t, _samples=captured_samples):
             res = base_history_fn(e, ent, s, t)
-            captured_samples.extend(res)
+            _samples.extend(res)
             return res
 
         row = build_score_row(day, cap.get("solar_forecast_kwh"),
