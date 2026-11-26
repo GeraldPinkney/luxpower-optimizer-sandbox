@@ -572,7 +572,7 @@ def main(argv=None) -> int:
         state, ok, now_dt, detail, host, remote_path, threshold
     )
 
-    if not no_state:
+    if not no_state and path is not None:
         try:
             lpc.atomic_write_json(os.path.abspath(path), new_state)
         except OSError as exc:

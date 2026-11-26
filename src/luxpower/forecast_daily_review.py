@@ -63,7 +63,7 @@ def om_historical_forecast(day, lat=LAT, lon=LON, fetch=None):
     return out
 
 
-_TABLES = {}
+_TABLES: dict[str, str] = {}
 
 
 def _table(path):

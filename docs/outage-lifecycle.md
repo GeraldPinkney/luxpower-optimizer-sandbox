@@ -87,12 +87,12 @@ A known-fault overlap of at least 1 hour (`>= 1.0 h`) over the operating day
 also marks the day `FAULTED` even when the SoC sensor moves, and `notes`
 carries the overlap hours and contributing portal event IDs.
 
-**Known blocker:** `stage1_gate()` currently accepts parser `2`/`2.0` only;
-`luxpower_optimizer.py` stamps new forecasts as version `3`. A v3 row cannot
-count, while an otherwise qualifying v2 row can. Fix and regression-test this
-separately before resuming the trial or relying on a gate result. A passing
-number without a healthy battery, valid data and explicit approval is not a
-write authorisation. Shadow rows live in separate files and do not count.
+**Parser-version filter:** `stage1_gate()` accepts rows stamped with the current
+forecast-parser version (`is_current_forecast_parser`, currently v3), so the old
+v2-versus-v3 mismatch no longer rejects qualifying days; rows stamped v1 or blank
+still do not qualify. A passing number without a healthy battery, valid data and
+explicit approval is not a write authorisation. Shadow rows live in separate
+tables and do not count.
 
 ## Return to service: owner decision, not automatic recovery
 

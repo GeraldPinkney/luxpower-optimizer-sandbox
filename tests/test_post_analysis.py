@@ -328,8 +328,8 @@ def test_evaluate_day_dst_window_bounds_utc(tmp_path, monkeypatch):
     for day, exp_day_end_utc, exp_solar_start_utc, exp_solar_end_utc in cases:
         seen = {}
 
-        def fake_fetch(env, entity, start, end):
-            seen[entity] = (start, end)
+        def fake_fetch(env, entity, start, end, _seen=seen):
+            _seen[entity] = (start, end)
             return []
 
         monkeypatch.setattr(pa.lpc, "fetch_history", fake_fetch)

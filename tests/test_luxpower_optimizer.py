@@ -424,3 +424,23 @@ def test_run_optimization_populates_virtual_battery_state_run_id(monkeypatch):
         assert v_run_id == h_run_id, f"{execution_pass} run_id did not resolve to optimizer_history"
         assert v_day == h_day == "2026-11-17"
     assert rec_p1["timestamp"] != rec_p2["timestamp"]
+
+
+def test_partial_load_profile_uses_scalar_hour_fallback():
+    partial_load = {19: 0.5}
+    full_load = {h: lpo.DEFAULT_HOUR_FALLBACK_LOAD_KWH for h in range(24)}
+    solar = {12: 5.0}
+    min_buffer_kwh = (lpo.MIN_BUFFER_PERCENT / 100.0) * lpo.BATTERY_CAPACITY_KWH
+
+    assert (
+        lpo.forced_discharge_reserve_soc(partial_load, solar, 1.0)
+        == lpo.forced_discharge_reserve_soc(full_load, solar, 1.0)
+    )
+    req = lpo.required_grid_charge_for(20.0, solar, partial_load, 1.0, min_buffer_kwh)
+    assert req is not None and req > 0.0
+    assert req == lpo.required_grid_charge_for(20.0, solar, full_load, 1.0, min_buffer_kwh)
+    assert (
+        lpo._simulate_morning_to_1530(80.0, solar, partial_load, 1.0, min_buffer_kwh)
+        == lpo._simulate_morning_to_1530(80.0, solar, full_load, 1.0, min_buffer_kwh)
+    )
+
