@@ -92,13 +92,13 @@ def test_view_is_recreated_on_a_store_that_is_already_v5(tmp_path):
         ldb.ensure_schema(con)
         con.execute("drop view v_trial_grading")
         con.commit()
-        assert con.execute("pragma user_version").fetchone()[0] == 5, "precondition: no version bump to do"
+        assert con.execute("pragma user_version").fetchone()[0] == ldb.SCHEMA_VERSION, "precondition: no version bump to do"
 
-        ldb.ensure_schema(con)                      # second open of an already-v5 store
+        ldb.ensure_schema(con)                      # second open of an already-current store
         assert "v_trial_grading" in {r[0] for r in con.execute(
             "select name from sqlite_master where type='view'")}, \
             "ensure_schema must recreate the view without a schema-version change"
-        assert con.execute("pragma user_version").fetchone()[0] == 5, "and must not claim a new version"
+        assert con.execute("pragma user_version").fetchone()[0] == ldb.SCHEMA_VERSION, "and must not claim a new version"
     finally:
         con.close()
 

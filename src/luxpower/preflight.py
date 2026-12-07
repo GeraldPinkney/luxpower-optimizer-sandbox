@@ -18,13 +18,14 @@ import time
 from typing import Any
 
 from luxpower import common as lpc
+from luxpower import config as _cfg
 from luxpower import db as ldb
+from luxpower import job_runner as _jr
 from luxpower.fault_window import FAULT_DAY_HOURS
 from luxpower.trial_log import GATE_DAYS, SOC_FROZEN_HOURS, stage1_gate
 
-REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+REPO_ROOT = _cfg.REPO_ROOT
 CANONICAL_DATA_DIR = "/opt/data/scripts"
-CANONICAL_CRON_PATH = "/opt/data/cron/jobs.json"
 
 SYNC_STALE_MIN = 45
 BACKUP_MAX_AGE_H = 24.0
@@ -42,13 +43,16 @@ CHECK_ORDER = (
     "jobs",
 )
 
-REQUIRED_SCRIPTS = (
-    "bin/ha_sync.py",
-    "bin/trial_heartbeat.py",
-    "luxpower_sim_pass1.sh",
-    "luxpower_sim_pass2.sh",
-    "luxpower_trial_log.sh",
+# Required jobs for Stage 5 return-to-service:
+# (canonical schedule.json id, acceptable legacy/script aliases, required arg if shared script)
+REQUIRED_JOBS = (
+    ("ha_sync", ("bin/ha_sync.py",), None),
+    ("trial_heartbeat", ("bin/trial_heartbeat.py",), None),
+    ("luxpower_sim_pass1", ("luxpower_sim_pass1.sh", "bin/optimizer.py"), "PASS_1_MORNING"),
+    ("luxpower_sim_pass2", ("luxpower_sim_pass2.sh", "bin/optimizer.py"), "PASS_2_EVENING"),
+    ("luxpower_trial_log", ("luxpower_trial_log.sh", "bin/trial_log.py"), None),
 )
+WATCH_JOB_ID = "watch"
 WATCH_SCRIPT = "bin/watch.py"
 
 
@@ -110,6 +114,9 @@ def _resolve_db_path(db_path: str | None) -> str:
     env_db = os.environ.get("LUXPOWER_DB")
     if env_db:
         return env_db
+    env_dir = os.environ.get("LUXPOWER_DATA_DIR")
+    if env_dir:
+        return os.path.join(env_dir, "luxpower.db")
     repo_db = os.path.join(REPO_ROOT, "logs", "luxpower.db")
     if os.path.exists(repo_db):
         return repo_db
@@ -137,10 +144,10 @@ def _resolve_log_path(log_path: str | None) -> str:
     return repo_log
 
 
-def _resolve_cron_path(cron_path: str | None) -> str:
+def _resolve_schedule_path(cron_path: str | None) -> str:
     if cron_path is not None:
         return cron_path
-    return os.environ.get("LUXPOWER_CRON_JOBS") or CANONICAL_CRON_PATH
+    return os.environ.get("LUXPOWER_SCHEDULE_FILE") or os.environ.get("LUXPOWER_CRON_JOBS") or _cfg.schedule_file()
 
 
 def _backup_age_hours(resolved_db: str) -> float | None:
@@ -183,6 +190,7 @@ def _read_db_state(resolved_db: str) -> dict[str, Any]:
         "db_present": False,
         "user_version": 0,
         "views": set(),
+        "tables": set(),
         "epochs": [],
         "trial_rows": [],
         "history_rows": [],
@@ -217,6 +225,16 @@ def _read_db_state(resolved_db: str) -> dict[str, Any]:
             }
         except sqlite3.Error:
             out["views"] = set()
+
+        try:
+            out["tables"] = {
+                r[0]
+                for r in con.execute(
+                    "select name from sqlite_master where type='table'"
+                )
+            }
+        except sqlite3.Error:
+            out["tables"] = set()
 
         try:
             out["epochs"] = [
@@ -334,17 +352,37 @@ def _read_soc_series(resolved_log: str) -> list[dict]:
     ]
 
 
-def _read_jobs(resolved_cron: str) -> list[dict]:
-    if not resolved_cron or not os.path.isfile(resolved_cron):
-        return []
+def _read_jobs(
+    resolved_schedule: str, override_path: str | None = None
+) -> tuple[list[dict], str | None]:
+    if not resolved_schedule or not os.path.isfile(resolved_schedule):
+        return [], None
     try:
-        with open(resolved_cron, encoding="utf-8", errors="replace") as fh:
+        with open(resolved_schedule, encoding="utf-8", errors="replace") as fh:
             payload = json.load(fh)
-    except (OSError, ValueError):
-        return []
+    except (OSError, ValueError) as exc:
+        return [], f"schedule unreadable ({exc})"
+
+    # Standalone schedule.json manifest: merge with host-mounted jobs_override.json
+    if isinstance(payload, dict) and "timezone" in payload and isinstance(payload.get("jobs"), list):
+        try:
+            merged = _jr.effective_jobs(schedule_path=resolved_schedule, override_path=override_path)
+        except (OSError, ValueError) as exc:
+            return [], f"schedule/override unreadable ({exc})"
+        return [
+            {
+                "id": item.get("id"),
+                "script": item.get("script"),
+                "args": item.get("args") or [],
+                "state": item.get("state"),
+                "name": item.get("name"),
+            }
+            for item in merged
+        ], None
+
     raw_jobs = payload.get("jobs", []) if isinstance(payload, dict) else payload
     if not isinstance(raw_jobs, list):
-        return []
+        return [], None
     jobs = []
     for item in raw_jobs:
         if not isinstance(item, dict):
@@ -356,11 +394,12 @@ def _read_jobs(resolved_cron: str) -> list[dict]:
             {
                 "id": item.get("id") or item.get("job_id"),
                 "script": item.get("script"),
+                "args": item.get("args") or [],
                 "state": state_val,
                 "name": item.get("name"),
             }
         )
-    return jobs
+    return jobs, None
 
 
 def _gate_summary(trial_rows: list[dict]) -> dict:
@@ -389,11 +428,12 @@ def collect(
     log_path: str | None = None,
     cron_path: str | None = None,
     env: dict | None = None,
+    override_path: str | None = None,
 ) -> dict:
     """Read-only I/O collector for all preflight inputs."""
     resolved_db = _resolve_db_path(db_path)
     resolved_log = _resolve_log_path(log_path)
-    resolved_cron = _resolve_cron_path(cron_path)
+    resolved_schedule = _resolve_schedule_path(cron_path)
 
     env_map = os.environ if env is None else env
     env_epoch = str(env_map.get("LUXPOWER_BANK_EPOCH") or "").strip()
@@ -401,7 +441,9 @@ def collect(
     state = _read_db_state(resolved_db)
     state["env_epoch"] = env_epoch
     state["soc_series"] = _read_soc_series(resolved_log)
-    state["jobs"] = _read_jobs(resolved_cron)
+    jobs, jobs_error = _read_jobs(resolved_schedule, override_path=override_path)
+    state["jobs"] = jobs
+    state["jobs_error"] = jobs_error
     state["backup_age_h"] = _backup_age_hours(resolved_db)
     state["gate"] = _gate_summary(state["trial_rows"])
     return state
@@ -413,6 +455,8 @@ def _check_store(state: dict) -> Check:
     ver = state.get("user_version")
     views = set(state.get("views") or ())
     missing_view = "v_trial_grading" not in views
+    tables = state.get("tables")
+    missing_job_runs = isinstance(tables, (set, list, tuple)) and "job_runs" not in tables
     if ver != ldb.SCHEMA_VERSION:
         extra = "; v_trial_grading missing" if missing_view else ""
         return Check(
@@ -425,6 +469,12 @@ def _check_store(state: dict) -> Check:
             "store",
             "FAIL",
             f"user_version={ver}, but view v_trial_grading is missing",
+        )
+    if missing_job_runs:
+        return Check(
+            "store",
+            "FAIL",
+            f"user_version={ver}, but table job_runs is missing",
         )
     return Check(
         "store",
@@ -720,20 +770,41 @@ def _check_counting(state: dict) -> Check:
 def _script_matches(job_script: object, target: str) -> bool:
     if not job_script:
         return False
-    text = str(job_script).strip()
-    return text == target or text.endswith("/" + target)
+    text = str(job_script).strip().replace("\\", "/")
+    norm_target = target.replace("\\", "/")
+    return text == norm_target or text.endswith("/" + norm_target)
+
+
+def _job_matches(job: dict, job_id: str, scripts: tuple[str, ...], req_arg: str | None) -> bool:
+    if str(job.get("id") or "").strip() == job_id:
+        return True
+    job_script = job.get("script")
+    for target in scripts:
+        if not _script_matches(job_script, target):
+            continue
+        if req_arg is not None and target.endswith(".py"):
+            args = job.get("args") or []
+            if req_arg not in args:
+                continue
+        return True
+    return False
 
 
 def _check_jobs(state: dict) -> Check:
+    jobs_error = state.get("jobs_error")
+    if jobs_error:
+        return Check("jobs", "FAIL", str(jobs_error))
     jobs = [j for j in (state.get("jobs") or []) if isinstance(j, dict)]
     problems: list[str] = []
 
-    for script in REQUIRED_SCRIPTS:
-        matching = [j for j in jobs if _script_matches(j.get("script"), script)]
+    for job_id, scripts, req_arg in REQUIRED_JOBS:
+        matching = [j for j in jobs if _job_matches(j, job_id, scripts, req_arg)]
         if not any(j.get("state") == "scheduled" for j in matching):
-            problems.append(f"{script} not scheduled")
+            problems.append(f"{job_id} not scheduled")
 
-    watch_jobs = [j for j in jobs if _script_matches(j.get("script"), WATCH_SCRIPT)]
+    watch_jobs = [
+        j for j in jobs if _job_matches(j, WATCH_JOB_ID, (WATCH_SCRIPT,), None)
+    ]
     watch_scheduled = any(j.get("state") == "scheduled" for j in watch_jobs)
     if not watch_scheduled:
         has_resume = any(
@@ -804,11 +875,18 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Read-only trial restart preflight")
     ap.add_argument("--db", default=None, help="path to luxpower.db")
     ap.add_argument("--log", default=None, help="path to luxpower.log")
-    ap.add_argument("--cron", default=None, help="path to cron jobs.json")
+    ap.add_argument("--schedule", "--cron", dest="cron", default=None,
+                    help="path to schedule.json (or legacy jobs.json)")
+    ap.add_argument("--override", default=None, help="path to jobs_override.json")
     ap.add_argument("--json", action="store_true", help="emit JSON report")
     args = ap.parse_args(argv)
 
-    state = collect(db_path=args.db, log_path=args.log, cron_path=args.cron)
+    state = collect(
+        db_path=args.db,
+        log_path=args.log,
+        cron_path=args.cron,
+        override_path=args.override,
+    )
     report = evaluate(state, dt.datetime.now(dt.UTC))
     if args.json:
         print(json.dumps(report.as_dict(), indent=2))

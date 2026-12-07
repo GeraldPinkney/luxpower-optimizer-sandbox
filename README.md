@@ -156,39 +156,37 @@ covered.
 
 ## Scheduled jobs
 
-Every cron job that runs a script in this repository, with the schedule it is
-registered under. The table is a contract, not a snapshot: `tests/test_readme_jobs.py`
-fails if a job in `/opt/data/cron/jobs.json` runs a script here and is missing from
-this table, or if a script named here does not exist. Enabled/paused state is
-deliberately absent — it changes without a commit, so read it from the job store.
+Every scheduled solar job in `config/schedule.json`, with the `Europe/London`
+schedule it runs under via `bin/job_runner.py`. The table is a contract, not a
+snapshot: `tests/test_readme_jobs.py` fails if a job in `config/schedule.json`
+is missing from this table, if a script named here does not exist, or if
+`config/crontab` drifts out of sync. Runtime pause state lives in host-mounted
+`jobs_override.json` (not here).
 
 | Schedule | Script | Job |
 |---|---|---|
 | every 2m | `bin/ha_sync.py` | LuxPower HA Sync Service |
-| every 15m | `kitchen_solar_publish.sh` | Kitchen panel solar page publish |
+| every 15m | `bin/solar_page.py` | Kitchen panel solar page publish |
 | every 60m | `bin/watch.py` | LuxPower active-event alert |
 | every 60m | `bin/trial_heartbeat.py` | LuxPower trial heartbeat |
-| 00:10 daily | `forecast_plane_probe_daily.sh` | Forecast.Solar per-plane scoring (P-43) |
-| 02:00 daily | `luxpower_sim_pass1.sh` | LuxPower Optimizer Simulation - Pass 1 |
-| 08:00 daily | `luxpower_trial_log.sh` | LuxPower Optimizer Trial Log (Stage 0) |
+| 00:10 daily | `bin/forecast_plane_probe.py` | Forecast.Solar per-plane scoring (P-43) |
+| 02:00 & 15:30 daily | `bin/optimizer.py` | LuxPower Optimizer Simulation - Pass 1 & Pass 2 |
+| 08:00 daily | `bin/trial_log.py` | LuxPower Optimizer Trial Log (Stage 0) |
 | 09:00 daily | `bin/shadow_forecast.py` | LuxPower shadow forecast score |
-| 09:20 daily | `forecast_daily_review.sh` | Forecast performance daily review (P-41) |
-| 09:40 daily | `verify_daily_catchup_daily.sh` | LuxPower store freshness gate (P-64) |
-| 15:30 daily | `luxpower_sim_pass2.sh` | LuxPower Optimizer Simulation - Pass 2 |
+| 09:20 daily | `bin/forecast_daily_review.py` | Forecast performance daily review (P-41) |
+| 09:40 daily | `bin/verify_daily_catchup.py` | LuxPower store freshness gate (P-64) |
 | 21:05 daily | `bin/charts.py` | Solar dashboard render + Nextcloud publish |
 | 08:00 & 22:30 daily | `bin/post_analysis.py` | Post-pass expected vs. actual DB metrics, HA sensor & performance page |
 
-Prompt jobs (the daily kanban review, the Nextcloud log reviews and the resume
-reminders) carry no script and are not listed here.
-Times are scheduler-local (Europe/London), so they shift between GMT and BST.
+Times are scheduler-local (`Europe/London`), so they shift between GMT and BST.
 
 ## Repository map
 
 | Path | What lives there |
 |---|---|
-| `bin/` | thin entry points, cron and manual (`watch.py`, `ha_sync.py`, `optimizer.py`, `trial_log.py`, `trial_heartbeat.py`, `shadow_forecast.py`, `charts.py`, `solar_page.py`, `post_analysis.py`, `verify_daily_catchup.py`, `forecast_plane_probe.py`, `forecast_daily_review.py`) |
-| `src/luxpower/` | importable library package (`config.py`, `optimizer.py`, `common.py`, `db.py`, `trial_log.py`, `ha_sync.py`, `watch.py`, `trial_heartbeat.py`, `shadow_forecast.py`, `forecast_live_shadow.py`, `forecast_plane_probe.py`, `forecast_daily_review.py`, `charts.py`, `solar_page.py`, `post_analysis.py`, `verify_daily_catchup.py`, `ha.py`) |
-| `*.sh` | cron shell wrappers calling `bin/optimizer.py`, `bin/trial_log.py`, `bin/forecast_plane_probe.py`, `bin/forecast_daily_review.py`, `bin/solar_page.py`, `bin/verify_daily_catchup.py` |
+| `bin/` | thin entry points, cron and manual (`job_runner.py`, `watch.py`, `ha_sync.py`, `optimizer.py`, `trial_log.py`, `trial_heartbeat.py`, `shadow_forecast.py`, `charts.py`, `solar_page.py`, `post_analysis.py`, `verify_daily_catchup.py`, `forecast_plane_probe.py`, `forecast_daily_review.py`, `trial_preflight.py`) |
+| `src/luxpower/` | importable library package (`config.py`, `job_runner.py`, `optimizer.py`, `common.py`, `db.py`, `trial_log.py`, `ha_sync.py`, `watch.py`, `trial_heartbeat.py`, `shadow_forecast.py`, `forecast_live_shadow.py`, `forecast_plane_probe.py`, `forecast_daily_review.py`, `charts.py`, `solar_page.py`, `post_analysis.py`, `verify_daily_catchup.py`, `preflight.py`, `ha.py`) |
+| `config/` | standalone solar schedule manifest (`schedule.json`) and generated `supercronic` crontab (`crontab`) |
 | `tools/` | human-run write-path probes (`probe_write_path.py`, `test_write_propagation.py`, `test_forced_discharge_write.py`) |
 | `tests/` | pytest suites (one file per module), fixtures and the golden planner fixture |
 | `docs/` | design notes, dated code reviews (`docs/reviews/`), archived reviews and the DB schema |

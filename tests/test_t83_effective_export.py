@@ -142,7 +142,7 @@ def test_schema_v5_adds_the_columns_and_is_idempotent(tmp_path):
         assert {"expected_export_effective_kwh", "export_err_effective_pct"} <= cols("trial_log")
         assert "expected_gbp_effective" in cols("post_analysis")
         assert "forced_discharge_reserve_soc" in cols("optimizer_history")
-        assert con.execute("pragma user_version").fetchone()[0] == 5
+        assert con.execute("pragma user_version").fetchone()[0] == ldb.SCHEMA_VERSION
         # The published 21-column CSV view is a read contract: it must not grow.
         assert len([r for r in con.execute("pragma table_info(v_optimizer_history_csv)")]) == 21
     finally:

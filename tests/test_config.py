@@ -34,6 +34,9 @@ _ALL_ENV_VARS = (
     "LUXPOWER_SOLAR_PAGE",
     "LUXPOWER_SOLAR_PUBLISH_STATE",
     "FORECAST_GROUPS_FILE",
+    "LUXPOWER_SCHEDULE_FILE",
+    "LUXPOWER_JOBS_OVERRIDE_FILE",
+    "LUXPOWER_LOCKS_DIR",
     "HA_ENV_FILE",
     "LUXPOWER_ENV_FILE",
     "DAV_ENV_FILE",
@@ -66,6 +69,9 @@ def test_legacy_defaults_when_env_unset(clean_env):
     assert cfg.forecast_groups_path() == os.path.join(
         "/opt/data/scripts/logs", "forecast_plane_groups.json"
     )
+    assert cfg.schedule_file() == os.path.join(str(REPO_ROOT), "config", "schedule.json")
+    assert cfg.jobs_override_file() == os.path.join("/opt/data/scripts/logs", "jobs_override.json")
+    assert cfg.locks_dir() == os.path.join("/opt/data/scripts/logs", "locks")
     assert cfg.ha_env_file() == "/opt/data/.homeassistant.env"
     assert cfg.luxpower_env_file() == "/opt/data/.luxpower.env"
     assert cfg.dav_env_file() == "/opt/data/.nextcloud_dav.env"
@@ -94,6 +100,9 @@ def test_container_dir_env_vars_eliminate_all_opt_data_paths(clean_env, tmp_path
         "solar_page_path": cfg.solar_page_path(),
         "solar_publish_state_path": cfg.solar_publish_state_path(),
         "forecast_groups_path": cfg.forecast_groups_path(),
+        "schedule_file": cfg.schedule_file(),
+        "jobs_override_file": cfg.jobs_override_file(),
+        "locks_dir": cfg.locks_dir(),
         "ha_env_file": cfg.ha_env_file(),
         "luxpower_env_file": cfg.luxpower_env_file(),
         "dav_env_file": cfg.dav_env_file(),
@@ -113,6 +122,9 @@ def test_container_dir_env_vars_eliminate_all_opt_data_paths(clean_env, tmp_path
     assert resolved["solar_page_path"] == os.path.join(str(data), "solar_kiosk.html")
     assert resolved["solar_publish_state_path"] == os.path.join(str(data), "solar_publish_state.json")
     assert resolved["forecast_groups_path"] == os.path.join(str(config_dir), "forecast_plane_groups.json")
+    assert resolved["schedule_file"] == os.path.join(str(REPO_ROOT), "config", "schedule.json")
+    assert resolved["jobs_override_file"] == os.path.join(str(config_dir), "jobs_override.json")
+    assert resolved["locks_dir"] == os.path.join(str(data), "locks")
     assert resolved["ha_env_file"] == os.path.join(str(secrets), ".homeassistant.env")
     assert resolved["luxpower_env_file"] == os.path.join(str(secrets), ".luxpower.env")
     assert resolved["dav_env_file"] == os.path.join(str(secrets), ".nextcloud_dav.env")

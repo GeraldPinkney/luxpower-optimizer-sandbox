@@ -1,28 +1,29 @@
 #!/usr/bin/env python3
-"""The README job table is a contract with the scheduler (TASK-58).
+"""The README job table is a contract with the standalone schedule manifest (TASK-58 / #6).
 
-The table used to be a hand-maintained snapshot with an "enabled/paused" column,
-so it rotted in two ways: a job added to the scheduler never appeared, and the
-state column was wrong within days. This suite pins the part that should not
-change without a commit - which jobs run a script in this repo, and under what
-schedule - and leaves the enabled/paused state to the job store.
+Pins the parts that should not drift without a commit:
+  * Every scheduled script in `config/schedule.json` appears in `README.md`.
+  * Every script listed in `README.md` exists and is scheduled in `config/schedule.json`.
+  * `config/schedule.json` carries unique job IDs, valid 5-field cron expressions,
+    no `--execute` flags, and stays byte-identical to `config/crontab`.
 
-Liveseed: it reads the real scheduler store, because the contract is with the
-scheduler. It skips on a host without one.
+Runs unconditionally in offline CI (no dependency on `/opt/data/cron/jobs.json`).
 """
 import json
 import os
 import pathlib
 import re
 
-import pytest
+from luxpower import job_runner as jr
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 README = os.path.join(ROOT, "README.md")
-JOBS = os.environ.get("LUXPOWER_JOBS", "/opt/data/cron/jobs.json")
-
-needs_jobs = pytest.mark.skipif(not os.path.isfile(JOBS),
-                                reason=f"no scheduler store at {JOBS} (set LUXPOWER_JOBS)")
+SCHEDULE = (
+    os.environ.get("LUXPOWER_SCHEDULE_FILE")
+    or os.environ.get("LUXPOWER_JOBS")
+    or os.path.join(ROOT, "config", "schedule.json")
+)
+CRONTAB = os.path.join(ROOT, "config", "crontab")
 
 
 def _table_scripts():
@@ -45,7 +46,7 @@ def _table_scripts():
 
 def _repo_jobs():
     """Jobs whose script resolves inside this repo, keyed by the script as written."""
-    with open(JOBS, encoding="utf-8") as fh:
+    with open(SCHEDULE, encoding="utf-8") as fh:
         store = json.load(fh)
     jobs = store["jobs"] if isinstance(store, dict) else store
     out = {}
@@ -60,22 +61,22 @@ def _repo_jobs():
     return out
 
 
-@needs_jobs
 def test_every_job_that_runs_a_script_here_is_in_the_table():
     listed = set(_table_scripts())
     missing = sorted(set(_repo_jobs()) - listed)
     assert missing == [], (
         "these jobs run a script in this repo but are missing from the README "
-        f"Scheduled jobs table: {missing}")
+        f"Scheduled jobs table: {missing}"
+    )
 
 
-@needs_jobs
 def test_every_listed_script_is_a_real_job():
     listed = set(_table_scripts())
     stale = sorted(listed - set(_repo_jobs()))
     assert stale == [], (
         "the README lists scripts that no scheduler job runs (or that are not in "
-        f"this repo): {stale}")
+        f"this repo): {stale}"
+    )
 
 
 def test_every_listed_script_exists():
@@ -87,3 +88,12 @@ def test_the_table_has_no_duplicate_rows():
     scripts = _table_scripts()
     assert len(scripts) == len(set(scripts)), f"duplicate rows: {scripts}"
     assert scripts, "the Scheduled jobs table is empty"
+
+
+def test_schedule_manifest_is_valid_readonly_and_crontab_in_sync():
+    manifest = jr.load_schedule(SCHEDULE)
+    assert manifest["timezone"] == "Europe/London"
+    for job in manifest["jobs"]:
+        assert "--execute" not in job["args"], f"--execute forbidden in {job['id']}"
+        assert os.path.isfile(os.path.join(ROOT, job["script"])), f"missing {job['script']}"
+    assert pathlib.Path(CRONTAB).read_text(encoding="utf-8") == jr.render_crontab(SCHEDULE)

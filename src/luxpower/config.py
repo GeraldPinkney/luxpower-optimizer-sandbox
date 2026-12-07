@@ -42,6 +42,12 @@ DEFAULT_FORECAST_GROUPS_FILENAME = "forecast_plane_groups.json"
 DEFAULT_FORECAST_GROUPS_FILE = os.path.join(
     DEFAULT_DATA_DIR, DEFAULT_FORECAST_GROUPS_FILENAME
 )
+DEFAULT_SCHEDULE_FILE = os.path.join(REPO_ROOT, "config", "schedule.json")
+DEFAULT_JOBS_OVERRIDE_FILENAME = "jobs_override.json"
+DEFAULT_JOBS_OVERRIDE_FILE = os.path.join(
+    DEFAULT_DATA_DIR, DEFAULT_JOBS_OVERRIDE_FILENAME
+)
+DEFAULT_LOCKS_DIR = os.path.join(DEFAULT_DATA_DIR, "locks")
 
 DEFAULT_HA_ENV_FILE = "/opt/data/.homeassistant.env"
 DEFAULT_LUX_ENV_FILE = "/opt/data/.luxpower.env"
@@ -196,6 +202,42 @@ def forecast_groups_path(path: str | None = None, *, module_value: str | None = 
         DEFAULT_FORECAST_GROUPS_FILE,
         ("LUXPOWER_CONFIG_DIR", "LUXPOWER_DATA_DIR"),
         DEFAULT_FORECAST_GROUPS_FILENAME,
+    )
+
+
+def schedule_file(path: str | None = None, *, module_value: str | None = None) -> str:
+    """Tracked solar schedule manifest (`LUXPOWER_SCHEDULE_FILE` > repo `config/schedule.json`)."""
+    return _resolve(
+        path,
+        "LUXPOWER_SCHEDULE_FILE",
+        module_value,
+        DEFAULT_SCHEDULE_FILE,
+        (),
+        "schedule.json",
+    )
+
+
+def jobs_override_file(path: str | None = None, *, module_value: str | None = None) -> str:
+    """Operator pause override (`LUXPOWER_JOBS_OVERRIDE_FILE` > `CONFIG_DIR` > `DATA_DIR`)."""
+    return _resolve(
+        path,
+        "LUXPOWER_JOBS_OVERRIDE_FILE",
+        module_value,
+        DEFAULT_JOBS_OVERRIDE_FILE,
+        ("LUXPOWER_CONFIG_DIR", "LUXPOWER_DATA_DIR"),
+        DEFAULT_JOBS_OVERRIDE_FILENAME,
+    )
+
+
+def locks_dir(path: str | None = None) -> str:
+    """Directory for per-job non-blocking locks (`LUXPOWER_LOCKS_DIR` > `DATA_DIR/locks`)."""
+    return _resolve(
+        path,
+        "LUXPOWER_LOCKS_DIR",
+        None,
+        DEFAULT_LOCKS_DIR,
+        ("LUXPOWER_DATA_DIR",),
+        "locks",
     )
 
 

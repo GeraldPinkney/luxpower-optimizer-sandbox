@@ -47,29 +47,36 @@ import sys
 import urllib.request
 
 from luxpower import common as lpc  # noqa: E402
+from luxpower import config as _cfg  # noqa: E402
+from luxpower import job_runner as _jr  # noqa: E402
 from luxpower import watch as luxpower_watch  # noqa: E402
 from luxpower.common import load_ha_env  # noqa: E402
 from luxpower.fault_window import KNOWN_FAULT_CODES  # noqa: E402
 
 # The data this check reads is NOT the code it ships with. Resolving paths from
 # __file__ meant that running the same code from a git worktree looked in the
-# worktree for logs/ and cron/jobs.json and reported "history CSV missing" -
-# a false alarm caused by the check itself, which is the one thing a monitor
-# must never do. The canonical locations are the live tree and the cron store;
-# both are overridable for tests and for a future relocation.
+# worktree for logs/ and reported "history CSV missing" - a false alarm caused
+# by the check itself, which is the one thing a monitor must never do.
 CANONICAL_DATA_DIR = "/opt/data/scripts"
-CANONICAL_JOBS = "/opt/data/cron/jobs.json"
+CANONICAL_JOBS = _cfg.DEFAULT_SCHEDULE_FILE
 SOC_ENTITY = "sensor.luxpower_battery_soc"
 
 
-def resolve_paths(data_dir=None, jobs_file=None):
-    """Where the heartbeat reads its inputs from. Never derived from __file__."""
+def resolve_paths(data_dir=None, jobs_file=None, override_file=None):
+    """Where the heartbeat reads its inputs from."""
     d = data_dir or os.environ.get("LUXPOWER_DATA_DIR") or CANONICAL_DATA_DIR
+    resolved_jobs = (
+        jobs_file
+        or os.environ.get("LUXPOWER_SCHEDULE_FILE")
+        or os.environ.get("LUXPOWER_CRON_JOBS")
+        or _cfg.schedule_file()
+    )
     return {
         "data_dir": d,
         "history": os.path.join(d, "logs", "luxpower_optimizer_history.csv"),
         "state": os.path.join(d, ".luxpower_heartbeat_state.json"),
-        "jobs": jobs_file or os.environ.get("LUXPOWER_CRON_JOBS") or CANONICAL_JOBS,
+        "jobs": resolved_jobs,
+        "override": override_file or _cfg.jobs_override_file(),
     }
 
 
@@ -316,15 +323,37 @@ def miss_line(day, name):
     return f"{name} has no row for {day} (expected after {clock})"
 
 
-def paused_optimizer_jobs(path):
-    """Names of optimizer cron jobs that exist but are paused."""
+def paused_optimizer_jobs(path, override_path=None):
+    """Names of optimizer/trial jobs that exist in the schedule but are paused."""
     if not os.path.exists(path):
-        return [], f"cron jobs file not found at {path}"
+        return [], f"schedule jobs file not found at {path}"
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             data = json.load(f)
     except (OSError, ValueError) as exc:
         return [], f"cannot read {path}: {exc}"
+
+    # Standalone schedule.json manifest: merge with host-mounted jobs_override.json
+    if isinstance(data, dict) and "timezone" in data and isinstance(data.get("jobs"), list):
+        try:
+            jobs = _jr.effective_jobs(schedule_path=path, override_path=override_path)
+        except (OSError, ValueError) as exc:
+            return [], f"cannot read schedule/override: {exc}"
+        out = []
+        for job in jobs:
+            name = str(job.get("name") or job.get("id") or "")
+            is_trial_job = (
+                job.get("tier") == 4
+                or "optimizer" in name.lower()
+                or "trial log" in name.lower()
+            )
+            if not is_trial_job:
+                continue
+            if not job.get("enabled", True) or job.get("state") == "paused":
+                out.append(name)
+        return out, None
+
+    # Explicit legacy jobs.json dict/list (used by existing unit harnesses)
     jobs = data.get("jobs", data) if isinstance(data, dict) else data
     out = []
     if isinstance(jobs, dict):
@@ -478,7 +507,7 @@ def check(now=None, env=None, paths=None, soc_reader=None, data_dir=None, jobs_f
     if fresh is not None and previous and previous.get("open") and not outage_open:
         lines.append(cleared_notice(previous))
 
-    paused, job_err = paused_optimizer_jobs(paths["jobs"])
+    paused, job_err = paused_optimizer_jobs(paths["jobs"], override_path=paths.get("override"))
     if job_err:
         conditions.append(("jobs_unreadable", [job_err]))
     elif paused:
@@ -593,11 +622,12 @@ def main(argv=None):
                     help="skip the portal read; known-fault state is unavailable (testing)")
     ap.add_argument("--now", help="ISO timestamp to evaluate against (testing)")
     ap.add_argument("--data-dir", help=f"data root (default {CANONICAL_DATA_DIR})")
-    ap.add_argument("--jobs-file", help=f"cron job store (default {CANONICAL_JOBS})")
+    ap.add_argument("--jobs-file", help=f"schedule manifest (default {CANONICAL_JOBS})")
+    ap.add_argument("--override-file", help="jobs_override.json path (optional)")
     args = ap.parse_args([] if argv is None else argv)
 
     now = datetime.datetime.fromisoformat(args.now) if args.now else None
-    paths = resolve_paths(args.data_dir, args.jobs_file)
+    paths = resolve_paths(args.data_dir, args.jobs_file, args.override_file)
     before = None
     if args.no_state:
         paths["state"] = os.devnull

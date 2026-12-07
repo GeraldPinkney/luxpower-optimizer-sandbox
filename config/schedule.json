@@ -1,0 +1,180 @@
+{
+  "timezone": "Europe/London",
+  "jobs": [
+    {
+      "id": "ha_sync",
+      "name": "LuxPower HA Sync Service",
+      "cron": "*/2 * * * *",
+      "script": "bin/ha_sync.py",
+      "args": [],
+      "tier": 2,
+      "enabled": true,
+      "timeout_s": 90,
+      "silent_on_success": false,
+      "retention_days": 30
+    },
+    {
+      "id": "kitchen_solar_publish",
+      "name": "Kitchen panel solar page publish",
+      "cron": "*/15 * * * *",
+      "script": "bin/solar_page.py",
+      "args": [],
+      "tier": 3,
+      "enabled": true,
+      "timeout_s": 120,
+      "silent_on_success": false,
+      "retention_days": 30
+    },
+    {
+      "id": "watch",
+      "name": "LuxPower active-event alert",
+      "cron": "0 * * * *",
+      "script": "bin/watch.py",
+      "args": [],
+      "tier": 2,
+      "enabled": true,
+      "timeout_s": 120,
+      "silent_on_success": false,
+      "retention_days": 180
+    },
+    {
+      "id": "trial_heartbeat",
+      "name": "LuxPower trial heartbeat",
+      "cron": "0 * * * *",
+      "script": "bin/trial_heartbeat.py",
+      "args": [],
+      "tier": 2,
+      "enabled": true,
+      "timeout_s": 120,
+      "silent_on_success": false,
+      "retention_days": 180
+    },
+    {
+      "id": "forecast_plane_probe",
+      "name": "Forecast.Solar per-plane scoring (P-43)",
+      "cron": "10 0 * * *",
+      "script": "bin/forecast_plane_probe.py",
+      "args": [
+        "run"
+      ],
+      "tier": 3,
+      "enabled": true,
+      "timeout_s": 180,
+      "silent_on_success": false,
+      "retention_days": 180
+    },
+    {
+      "id": "luxpower_sim_pass1",
+      "name": "LuxPower Optimizer Simulation - Pass 1",
+      "cron": "0 2 * * *",
+      "script": "bin/optimizer.py",
+      "args": [
+        "PASS_1_MORNING"
+      ],
+      "tier": 4,
+      "enabled": true,
+      "timeout_s": 300,
+      "silent_on_success": false,
+      "retention_days": 180
+    },
+    {
+      "id": "luxpower_trial_log",
+      "name": "LuxPower Optimizer Trial Log (Stage 0)",
+      "cron": "0 8 * * *",
+      "script": "bin/trial_log.py",
+      "args": [],
+      "tier": 4,
+      "enabled": true,
+      "timeout_s": 180,
+      "silent_on_success": false,
+      "retention_days": 180
+    },
+    {
+      "id": "post_analysis_morning",
+      "name": "Post-pass analysis (morning)",
+      "cron": "0 8 * * *",
+      "script": "bin/post_analysis.py",
+      "args": [],
+      "tier": 3,
+      "enabled": true,
+      "timeout_s": 180,
+      "silent_on_success": false,
+      "retention_days": 180
+    },
+    {
+      "id": "shadow_forecast",
+      "name": "LuxPower shadow forecast score",
+      "cron": "0 9 * * *",
+      "script": "bin/shadow_forecast.py",
+      "args": [],
+      "tier": 3,
+      "enabled": true,
+      "timeout_s": 180,
+      "silent_on_success": false,
+      "retention_days": 180
+    },
+    {
+      "id": "forecast_daily_review",
+      "name": "Forecast performance daily review (P-41)",
+      "cron": "20 9 * * *",
+      "script": "bin/forecast_daily_review.py",
+      "args": [],
+      "tier": 3,
+      "enabled": true,
+      "timeout_s": 300,
+      "silent_on_success": false,
+      "retention_days": 180
+    },
+    {
+      "id": "verify_daily_catchup",
+      "name": "LuxPower store freshness gate (P-64)",
+      "cron": "40 9 * * *",
+      "script": "bin/verify_daily_catchup.py",
+      "args": [],
+      "tier": 3,
+      "enabled": true,
+      "timeout_s": 120,
+      "silent_on_success": true,
+      "prune": true,
+      "retention_days": 180
+    },
+    {
+      "id": "luxpower_sim_pass2",
+      "name": "LuxPower Optimizer Simulation - Pass 2",
+      "cron": "30 15 * * *",
+      "script": "bin/optimizer.py",
+      "args": [
+        "PASS_2_EVENING"
+      ],
+      "tier": 4,
+      "enabled": true,
+      "timeout_s": 300,
+      "silent_on_success": false,
+      "retention_days": 180
+    },
+    {
+      "id": "charts",
+      "name": "Solar dashboard render + Nextcloud publish",
+      "cron": "5 21 * * *",
+      "script": "bin/charts.py",
+      "args": [],
+      "tier": 3,
+      "enabled": true,
+      "timeout_s": 180,
+      "silent_on_success": false,
+      "retention_days": 180
+    },
+    {
+      "id": "post_analysis_evening",
+      "name": "Post-pass analysis (evening)",
+      "cron": "30 22 * * *",
+      "script": "bin/post_analysis.py",
+      "args": [],
+      "tier": 3,
+      "enabled": true,
+      "timeout_s": 180,
+      "silent_on_success": false,
+      "retention_days": 180
+    }
+  ]
+}

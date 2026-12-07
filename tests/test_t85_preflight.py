@@ -30,7 +30,7 @@ def good_state(**over):
     """A state in which every check should pass. Override one key to break one check."""
     state = {
         "db_present": True,
-        "user_version": 5,
+        "user_version": ldb.SCHEMA_VERSION,
         "views": {"v_trial_csv", "v_trial_grading", "v_optimizer_history_csv"},
         "epochs": [{"epoch": NEW_EPOCH, "starts_on": "2026-11-28", "ends_on": None}],
         "env_epoch": NEW_EPOCH,
@@ -86,7 +86,7 @@ def test_render_is_one_line_when_green():
 
 def test_v4_store_fails_store_check():
     c = by_key(pf.evaluate(good_state(user_version=4, views={"v_trial_csv"}), NOW))["store"]
-    assert c.status == "FAIL" and "5" in c.detail
+    assert c.status == "FAIL" and str(ldb.SCHEMA_VERSION) in c.detail
 
 
 def test_missing_grading_view_fails_store_check():

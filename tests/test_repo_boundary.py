@@ -24,7 +24,11 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 ALLOWLIST = os.path.join(HERE, "repo_boundary_allowlist.json")
-CRON_JOBS = os.environ.get("HERMES_CRON_JOBS", "/opt/data/cron/jobs.json")
+CRON_JOBS = (
+    os.environ.get("LUXPOWER_SCHEDULE_FILE")
+    or os.environ.get("HERMES_CRON_JOBS")
+    or os.path.join(ROOT, "config", "schedule.json")
+)
 
 TRACKED_SUFFIXES = (".py", ".sh")
 VALID_ROLES = {
@@ -45,7 +49,7 @@ def tracked_files(root=ROOT):
 
 
 def load_allowlist(path=ALLOWLIST):
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         raw = json.load(f)
     return {k: v for k, v in raw.items() if not k.startswith("_")}
 
@@ -110,26 +114,31 @@ def import_closure(entry, root=ROOT, seen=None):
 
 
 def cron_entry_files(jobs_path=CRON_JOBS, root=ROOT):
-    """Repo files the scheduler runs, from each job's `script` field."""
+    """Repo files the scheduler runs, from each job's `script` field (supports shared scripts)."""
     if not os.path.exists(jobs_path):
         return None                                  # no scheduler here; skip that half
-    with open(jobs_path) as f:
+    with open(jobs_path, encoding="utf-8") as f:
         raw = json.load(f)
     jobs = raw if isinstance(raw, list) else raw.get("jobs", [])
-    by_name = {}
+    entries = []
     for job in jobs:
         script = (job.get("script") or "").strip()
         if not script:
             continue
         name = os.path.basename(script)
-        path = name if os.path.exists(os.path.join(root, name)) else script
-        by_name[name] = {
-            "job_id": job.get("id") or job.get("job_id"),
-            "name": job.get("name"),
-            "enabled": job.get("enabled", True),
-            "path": path,
-        }
-    return by_name
+        path = script if os.path.exists(os.path.join(root, script)) else (
+            name if os.path.exists(os.path.join(root, name)) else script
+        )
+        entries.append(
+            {
+                "job_id": job.get("id") or job.get("job_id"),
+                "name": job.get("name"),
+                "enabled": job.get("enabled", True),
+                "path": path.replace("\\", "/"),
+                "basename": name,
+            }
+        )
+    return entries
 
 
 def check(root=ROOT, allowlist=None, jobs_path=CRON_JOBS):
@@ -138,10 +147,16 @@ def check(root=ROOT, allowlist=None, jobs_path=CRON_JOBS):
     files = tracked_files(root)
     entries = cron_entry_files(jobs_path, root)
     reachable = set()
+    by_basename: dict[str, list[dict]] = {}
     if entries:
-        for _name, meta in entries.items():
-            if meta["path"].endswith(".py"):
+        for meta in entries:
+            by_basename.setdefault(meta["basename"], []).append(meta)
+            if meta["path"].endswith(".py") and os.path.exists(os.path.join(root, meta["path"])):
                 reachable |= import_closure(meta["path"], root)
+        # Standalone crontab invokes bin/job_runner.py directly when present
+        runner = "bin/job_runner.py"
+        if os.path.exists(os.path.join(root, runner)):
+            reachable |= import_closure(runner, root)
     errors = []
 
     for path in files:
@@ -159,24 +174,25 @@ def check(root=ROOT, allowlist=None, jobs_path=CRON_JOBS):
             errors.append(f"NO_OWNER {path}: classification must name an owner")
         if role == "cron_entry" and entries is not None:
             job_id = meta.get("cron_job")
-            running = entries.get(os.path.basename(path))
+            running_list = by_basename.get(os.path.basename(path), [])
             if not job_id:
                 errors.append(f"NO_JOB {path}: role cron_entry but no cron_job recorded")
-            elif running is None:
+            elif not running_list:
                 errors.append(f"NOT_SCHEDULED {path}: declared cron_entry for job {job_id}, but no job "
                               f"runs it any more — update the allowlist or the job")
-            elif str(running["job_id"]) != str(job_id):
+            elif not any(str(r["job_id"]) == str(job_id) for r in running_list):
+                first = running_list[0]
                 errors.append(f"JOB_DRIFT {path}: allowlist says job {job_id}, scheduler runs it in "
-                              f"{running['job_id']} ({running['name']})")
+                              f"{first['job_id']} ({first['name']})")
 
     for path in allowlist:
         if path not in files:
             errors.append(f"STALE_ALLOWLIST {path}: classified but not tracked — remove the entry")
 
     # The reverse direction: a job whose script this repo no longer provides.
-    for name, meta in (entries or {}).items():
+    for meta in entries or []:
         if not os.path.exists(os.path.join(root, meta["path"])):
-            errors.append(f"MISSING_SCRIPT {name}: job {meta['job_id']} ({meta['name']}) runs it, "
+            errors.append(f"MISSING_SCRIPT {meta['basename']}: job {meta['job_id']} ({meta['name']}) runs it, "
                           f"but the file is not in this repo")
 
     classified = {p for p in files if p in allowlist}
@@ -285,12 +301,11 @@ def test_reachability_follows_local_imports(tmp_path, monkeypatch):
     assert reachable == {"entry.py", "lib.py"}
 
 
-@pytest.mark.liveseed
 def test_the_repo_passes_its_own_boundary_check():
-    """The real gate: this checkout, its allowlist and the live scheduler."""
+    """The real gate: this checkout, its allowlist and config/schedule.json."""
     errors, reachable, classified = check()
     assert errors == [], errors
-    assert reachable, "no cron entry point resolved - the scheduler file is missing"
+    assert reachable, "no cron entry point resolved - config/schedule.json is missing"
     assert classified, "nothing classified - the allowlist did not load"
 
 
