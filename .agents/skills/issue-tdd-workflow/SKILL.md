@@ -49,10 +49,11 @@ uv run python tests/test_fixture_integrity.py
 uv run python tests/test_repo_boundary.py
 uv run ruff check src tests bin .agents/hooks
 uv run mypy src/luxpower
+uv run mypy --platform win32 src/luxpower
 uv run pytest -m "not live and not liveseed"
 ```
 Also verify:
-- Re-check **"Where could this go wrong?"** (`references/premortem-checklist.md`) against the final diff.
+- Run a read-only `review-diff` audit on non-trivial code diffs before committing, and re-check **"Where could this go wrong?"** (`references/premortem-checklist.md`) against the final diff.
 - Any newly added `.py`/`.sh` file is staged and classified in `tests/repo_boundary_allowlist.json` before running `test_repo_boundary.py`.
 - `git status --short` shows only files scoped to `#<N>` (no stray `logs/`, `.bak`, or scratch files).
 

@@ -32,6 +32,7 @@ uv run python tests/test_fixture_integrity.py
 uv run python tests/test_repo_boundary.py
 uv run ruff check src tests bin .agents/hooks
 uv run mypy src/luxpower
+uv run mypy --platform win32 src/luxpower
 uv run pytest -m "not live and not liveseed"
 ```
 
@@ -80,5 +81,5 @@ The production kanban board is **GitHub Project #4 `OptimusPrime`** (issues in `
 
 1. `uv run python tests/test_fixture_integrity.py` and `uv run python tests/test_repo_boundary.py` pass.
 2. `uv run pytest -m "not live and not liveseed"` passes with `0 failed` and `0 ResourceWarning` leaks (plus full deployment-host gates before promoting upstream).
-3. `uv run ruff check src tests bin .agents/hooks` and `uv run mypy src/luxpower` pass with no new errors.
+3. `uv run ruff check src tests bin .agents/hooks` and `uv run mypy` (`linux` + `--platform win32` on `src/luxpower`) pass with no new errors.
 4. Changes are scoped to the active issue, re-checked against *"Where could this go wrong?"*, committed locally on the issue branch (sandbox mode) with `Closes #<N>`, and handed off with real command outputs pasted verbatim.

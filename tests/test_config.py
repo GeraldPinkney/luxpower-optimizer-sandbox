@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import pathlib
@@ -342,3 +343,46 @@ def test_tier3_comparison_normalizes_separators_and_handles_whitespace_and_empty
         "NEXTCLOUD_USER=u\nNEXTCLOUD_PASS=p\nNEXTCLOUD_DAV_URL=http://invalid\n", encoding="utf-8"
     )
     assert lpc.publish_nextcloud_file("x.html", "<html/>", dav_env_file="") is False
+
+
+def test_config_module_has_no_luxpower_imports():
+    """Keep luxpower.config strictly stdlib-only so no circular imports can form."""
+    config_src = (REPO_ROOT / "src" / "luxpower" / "config.py").read_text(encoding="utf-8")
+    tree = ast.parse(config_src, filename="src/luxpower/config.py")
+    bad_imports: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "luxpower" or alias.name.startswith("luxpower."):
+                    bad_imports.append(alias.name)
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            if node.level > 0 or mod == "luxpower" or mod.startswith("luxpower."):
+                bad_imports.append(f"{'.' * node.level}{mod}")
+    assert bad_imports == [], f"luxpower.config must not import luxpower modules: {bad_imports}"
+
+
+def test_bin_scripts_do_not_forward_path_constants_or_hardcode_opt_data():
+    """bin/*.py entry points must stay thin and let luxpower.config resolve paths at runtime."""
+    bin_scripts = sorted((REPO_ROOT / "bin").glob("*.py"))
+    assert bin_scripts, "expected bin/*.py entry points"
+    violations: list[str] = []
+    for script in bin_scripts:
+        rel = script.relative_to(REPO_ROOT).as_posix()
+        tree = ast.parse(script.read_text(encoding="utf-8"), filename=rel)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                for alias in node.names:
+                    if alias.name.endswith("_ENV_FILE") or alias.name.startswith("DEFAULT_"):
+                        violations.append(f"{rel}:{node.lineno}: imports {alias.name}")
+            elif isinstance(node, ast.Attribute) and (
+                node.attr.endswith("_ENV_FILE") or node.attr.startswith("DEFAULT_")
+            ):
+                violations.append(f"{rel}:{node.lineno}: references .{node.attr}")
+            elif (
+                isinstance(node, ast.Constant)
+                and isinstance(node.value, str)
+                and "/opt/data" in node.value
+            ):
+                violations.append(f"{rel}:{node.lineno}: embeds /opt/data literal")
+    assert violations == [], "bin/*.py path-resolution violations:\n" + "\n".join(violations)
