@@ -8,6 +8,7 @@ Converted from the script-style runner (TASK-40). The check labels are kept
 verbatim as assertion messages so a failure still reads the same.
 """
 import datetime
+
 import pytest
 
 from luxpower import trial_log as tl

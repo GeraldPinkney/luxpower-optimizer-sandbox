@@ -3,8 +3,6 @@
 
 Split out of tests/test_forecast_live_shadow.py (TASK-43). The assertions are unchanged."""
 import datetime
-import pathlib
-import sys
 from unittest.mock import patch
 
 import pytest
@@ -53,7 +51,7 @@ def test_prior_fit_uses_rolling_last_ten_valid_operating_days():
     rows = [{'operating_day': f'2026-10-{d:02d}', 'model_version': shadow.MODEL_VERSION,
              'openmeteo_valid': 'true',
              'ghi_kwh_m2': str(d), 'actual_kwh': str(d * k)}
-            for d, k in zip(range(1, 13), range(1, 13))]
+            for d, k in zip(range(1, 13), range(1, 13), strict=True)]
     k, n = shadow.fit_productivity(rows, datetime.date(2026, 10, 13))
     assert n == 10
     assert k == 7.5
@@ -72,7 +70,6 @@ def test_partial_ghi_curve_cannot_train_the_candidate(tmp_path):
     events = [(start - datetime.timedelta(minutes=2), 0.0),
               (start + datetime.timedelta(hours=7), 1000.0),
               (start + datetime.timedelta(hours=8), 0.0)]
-    tmp = str(tmp_path)
     result = shadow.score_day(day, {}, captures=[capture], scores=[], history_fn=lambda *_: events)
     assert result is not None
     assert result['openmeteo_valid'] == 'false'
@@ -83,7 +80,6 @@ def test_candidate_uses_verified_live_ac_cap_from_forecast_group(tmp_path):
     day = datetime.date(2026, 11, 8)
     scores = [{'operating_day': f'2026-11-0{i}', 'model_version': shadow.MODEL_VERSION, 'openmeteo_valid': 'true',
                'ghi_kwh_m2': '1', 'actual_kwh': '2'} for i in range(1, 6)]
-    tmp = str(tmp_path)
     with patch.object(shadow.opt, 'load_forecast_group',
                               return_value=('EW', {'cap_w': 1500.0, 'forecast_scale': 1.25,
                                                    'entries': ['east', 'west']})):

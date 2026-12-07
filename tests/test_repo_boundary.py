@@ -139,7 +139,7 @@ def check(root=ROOT, allowlist=None, jobs_path=CRON_JOBS):
     entries = cron_entry_files(jobs_path, root)
     reachable = set()
     if entries:
-        for name, meta in entries.items():
+        for _name, meta in entries.items():
             if meta["path"].endswith(".py"):
                 reachable |= import_closure(meta["path"], root)
     errors = []

@@ -13,11 +13,25 @@ Split by concern from the single legacy suite (TASK-40); labels are byte-identic
 import datetime
 
 import pytest
-
-from heartbeat_harness import (DAY, DAY1, EVENING, HEALTHY_JOBS, NOON, PAUSED_JOBS,
-                               W000_START, at, both, broken_soc, fault_closed,
-                               fault_open, fault_other, fault_unreadable, morning,
-                               portal, stale_soc)
+from heartbeat_harness import (
+    DAY,
+    DAY1,
+    EVENING,
+    HEALTHY_JOBS,
+    NOON,
+    PAUSED_JOBS,
+    W000_START,
+    at,
+    both,
+    broken_soc,
+    fault_closed,
+    fault_open,
+    fault_other,
+    fault_unreadable,
+    morning,
+    portal,
+    stale_soc,
+)
 
 from luxpower import trial_heartbeat as hb
 
@@ -33,7 +47,7 @@ def test_an_active_known_fault_keeps_the_pass_missing_alert_quiet(heartbeat):
     heartbeat.save_state(state)
     lines, _, after = heartbeat.run(at(DAY1, 18, 0), fault=fault_open)
     assert lines == [], "8k an active known fault keeps the pass_missing alert quiet"
-    assert not any("recovered" in l for l in lines), \
+    assert not any("recovered" in line for line in lines), \
         "8k no recovery is claimed while the fault is open"
     assert not any(k.startswith("pass_missing") for k in after), \
         "8k the open fault leaves no pass_missing alert history"
@@ -85,12 +99,12 @@ def test_a_surprise_still_alerts_during_an_open_fault(heartbeat):
     heartbeat.write_jobs(PAUSED_JOBS)
     heartbeat.write_history(morning())
     lines, _, _ = heartbeat.run(EVENING, soc=broken_soc, fault=fault_open)
-    assert any("soc_unreadable" in l for l in lines), \
+    assert any("soc_unreadable" in line for line in lines), \
         "8n a surprise still alerts during an open fault"
     assert any(f"[active fault: W000: Communication failure with battery "
-               f"(since {W000_START})]" in l for l in lines), \
+               f"(since {W000_START})]" in line for line in lines), \
         "8n the alert names the active fault as context"
-    assert not any("{'key'" in l or "'muted_at'" in l for l in lines), \
+    assert not any("{'key'" in line or "'muted_at'" in line for line in lines), \
         "8n no dict repr leaks into the context"
 
 
@@ -98,7 +112,7 @@ def test_a_non_w000_fault_does_not_suppress_the_expected_state_alerts(heartbeat)
     # a different fault must not explain away the expected-state alerts
     heartbeat.save_state({})
     lines, _, _ = heartbeat.run(EVENING, soc=stale_soc, fault=fault_other)
-    assert any("soc_stale" in l for l in lines), \
+    assert any("soc_stale" in line for line in lines), \
         "8n a non-W000 fault does not suppress the expected-state alerts"
 
 
@@ -109,14 +123,14 @@ def test_the_fault_clearing_is_reported_once(heartbeat):
     _, _, open_state = heartbeat.run(EVENING, soc=stale_soc, fault=fault_open)
     heartbeat.save_state(open_state)
     lines, _, cleared = heartbeat.run(EVENING, soc=stale_soc, fault=fault_closed)
-    assert any("known fault cleared" in l for l in lines), \
+    assert any("known fault cleared" in line for line in lines), \
         "8n the fault clearing is reported once"
-    assert any(f"W000 since {W000_START}" in l for l in lines), \
+    assert any(f"W000 since {W000_START}" in line for line in lines), \
         "8n the cleared notice carries the evidence"
-    assert any("soc_stale" in l for l in lines), "8n suppression lifts when the fault closes"
+    assert any("soc_stale" in line for line in lines), "8n suppression lifts when the fault closes"
     heartbeat.save_state(cleared)
     lines2, _, _ = heartbeat.run(EVENING, soc=stale_soc, fault=fault_closed)
-    assert not any("known fault cleared" in l for l in lines2), \
+    assert not any("known fault cleared" in line for line in lines2), \
         "8n the cleared notice does not repeat"
     assert lines2 == [], "8n an already-alerted condition stays silent"
 
@@ -145,11 +159,11 @@ def test_an_unverifiable_fault_state_stops_suppressing(heartbeat):
     heartbeat.write_history(both())
     heartbeat.save_state(cached(EVENING - datetime.timedelta(hours=4)))
     lines, _, _ = heartbeat.run(EVENING, soc=stale_soc, fault=fault_unreadable)
-    assert any("soc_stale" in l for l in lines), \
+    assert any("soc_stale" in line for line in lines), \
         "8o an unverifiable fault state stops suppressing"
-    assert any("fault_state_unreadable" in l for l in lines), \
+    assert any("fault_state_unreadable" in line for line in lines), \
         "8o the unreadable fault state is reported"
-    assert any("must not silence" in l for l in lines), \
+    assert any("must not silence" in line for line in lines), \
         "8o the failure says suppression was not applied"
 
 
@@ -157,7 +171,7 @@ def test_a_first_failed_read_with_no_cache_does_not_suppress(heartbeat):
     heartbeat.write_jobs(HEALTHY_JOBS)
     heartbeat.write_history(both())
     lines, _, _ = heartbeat.run(EVENING, soc=stale_soc, fault=fault_unreadable)
-    assert any("soc_stale" in l for l in lines), \
+    assert any("soc_stale" in line for line in lines), \
         "8o a first failed read with no cache does not suppress"
-    assert not any("known fault cleared" in l for l in lines), \
+    assert not any("known fault cleared" in line for line in lines), \
         "8o a failed read never claims the fault cleared"

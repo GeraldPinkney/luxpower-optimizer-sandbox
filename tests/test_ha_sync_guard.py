@@ -11,8 +11,6 @@ once-per-episode alert contract, the P-55 retry ladder and the stdout contract t
 Converted from the script-style runner (TASK-39). The check labels are kept
 verbatim as assertion messages so a failure still reads the same.
 """
-import contextlib
-import io
 import json
 import urllib.error
 
@@ -328,7 +326,7 @@ def test_soc_history_row_builder():
     import datetime
     import re
 
-    now = datetime.datetime(2026, 11, 19, 1, 30, tzinfo=datetime.timezone.utc)
+    now = datetime.datetime(2026, 11, 19, 1, 30, tzinfo=datetime.UTC)
     failed_row = sync._soc_history_row(payload(soc=20, warningCode=1), now=now)
     assert failed_row["is_held"] == 1
     assert failed_row["data_quality"] == "BMS_DOWN"
@@ -357,7 +355,7 @@ def test_sync_writes_soc_history_row_to_temp_db(ha_writes, monkeypatch):
     import datetime
     import os
 
-    now = datetime.datetime(2026, 11, 19, 12, 0, tzinfo=datetime.timezone.utc)
+    now = datetime.datetime(2026, 11, 19, 12, 0, tzinfo=datetime.UTC)
     ok, _event, _state = sync.sync_luxpower(
         fetch=lambda: payload(soc=20, warningCode=1, batteryColor="red"),
         now=now,

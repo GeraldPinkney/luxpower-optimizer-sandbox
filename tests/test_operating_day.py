@@ -12,7 +12,7 @@ from luxpower import db as ldb
 from luxpower import stage2_interlocks as s2i
 
 LONDON = ZoneInfo("Europe/London")
-UTC = datetime.timezone.utc
+UTC = datetime.UTC
 
 
 @pytest.mark.parametrize(

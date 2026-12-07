@@ -42,7 +42,7 @@ def fresh_plan(
 ) -> dict:
     golden = load_fixture("planner_golden.json")
     plan = copy.deepcopy(golden[scenario_name]["plan"])
-    generated_at = (now - datetime.timedelta(minutes=age_minutes)).astimezone(datetime.timezone.utc)
+    generated_at = (now - datetime.timedelta(minutes=age_minutes)).astimezone(datetime.UTC)
     now_london = now.astimezone(LONDON)
     op_day = (
         now_london.date()
@@ -414,7 +414,7 @@ def test_window_block_enforces_ac_charge_and_forced_discharge_boundaries(when, e
 def test_window_block_converts_utc_to_europe_london_during_bst():
     snapshot = load_fixture("wmanage_remote_read_0_127.json")
     # 15:30 UTC on 1 July is 16:30 BST (inside 16:00-19:00 forced-discharge window).
-    bst_utc = datetime.datetime(2026, 7, 1, 15, 30, tzinfo=datetime.timezone.utc)
+    bst_utc = datetime.datetime(2026, 7, 1, 15, 30, tzinfo=datetime.UTC)
     plan = fresh_plan("pass2_execute", now=bst_utc, age_minutes=5.0)
     plan["exportable_surplus_kwh"] = 2.0
     plan["forced_discharge_reserve_soc"] = 50.0
@@ -463,7 +463,6 @@ def test_window_block_honors_custom_plan_and_snapshot_windows():
 
 def test_enforce_interlocks_raises_interlock_error_with_all_reasons():
     golden = load_fixture("planner_golden.json")
-    snapshot = load_fixture("wmanage_remote_read_0_127.json")
     event_payload = load_fixture("wmanage_event_list.json")
 
     bad_now = datetime.datetime(2026, 11, 16, 17, 0, tzinfo=LONDON)

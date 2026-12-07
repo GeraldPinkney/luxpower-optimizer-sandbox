@@ -15,17 +15,14 @@ store. The healthy-store case is expected to be **red** while P-62 keeps the opt
 jobs paused: that is the check working, not a regression.
 """
 import datetime as dt
-from contextlib import closing
-import sqlite3
 import importlib.util
-import json
 import os
-import sys
+import sqlite3
+from contextlib import closing
 
 import pytest
 
 SCRIPTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-from luxpower import db  # noqa: E402,F401
 
 LIVE = os.environ.get("LUXPOWER_LIVE", "/opt/data/scripts")
 LIVE_DB = os.path.join(LIVE, "logs", "luxpower.db")
@@ -181,7 +178,7 @@ def test_scheduled_expectations_follow_the_exact_slot(scheduled_store, hour, min
 
 def test_utc_clock_uses_london_summer_slots(scheduled_store):
     m, day = scheduled_store
-    now = day.replace(hour=9).astimezone(dt.timezone.utc)
+    now = day.replace(hour=9).astimezone(dt.UTC)
     with closing(sqlite3.connect(m.DB)) as con, con:
         con.execute('update sync_state set updated_at=?', (now.isoformat(),))
     problems = []

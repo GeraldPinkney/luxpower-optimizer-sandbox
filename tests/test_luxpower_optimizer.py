@@ -30,7 +30,6 @@ import json
 import os
 import py_compile
 import statistics
-import sys
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -119,7 +118,7 @@ def test_evening_calibration_loop_triggers_on_drift():
     # the injection is the row the morning pass publishes - it needs the publish
     # stamp and pass the store's NOT NULL columns require, not just the SoC.
     lpo.save_virtual_state({
-        "last_update": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "last_update": datetime.datetime.now(datetime.UTC).isoformat(),
         "pass": "PASS_1_MORNING",
         "virtual_soc_1530": 90.0,
     })
@@ -314,7 +313,7 @@ def test_the_commanded_floor_is_stricter_than_the_inverter_cut_off():
     eod = params.get("HOLD_DISCHG_CUT_OFF_SOC_EOD")
     if eod is None:
         pytest.skip("the snapshot carries no HOLD_DISCHG_CUT_OFF_SOC_EOD")
-    assert lpo.FORCED_DISCHARGE_MIN_SOC_PERCENT > float(eod), \
+    assert float(eod) < lpo.FORCED_DISCHARGE_MIN_SOC_PERCENT, \
         f"commanded floor {lpo.FORCED_DISCHARGE_MIN_SOC_PERCENT} must exceed " \
         f"the inverter cut-off {eod}"
 

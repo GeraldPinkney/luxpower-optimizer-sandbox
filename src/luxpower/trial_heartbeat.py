@@ -359,8 +359,8 @@ def soc_state(env, entity=SOC_ENTITY):
         try:
             dt = datetime.datetime.fromisoformat(last.replace("Z", "+00:00"))
             if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=datetime.timezone.utc)
-            age = (datetime.datetime.now(datetime.timezone.utc) - dt).total_seconds() / 3600.0
+                dt = dt.replace(tzinfo=datetime.UTC)
+            age = (datetime.datetime.now(datetime.UTC) - dt).total_seconds() / 3600.0
         except (ValueError, TypeError):
             age = None
     try:

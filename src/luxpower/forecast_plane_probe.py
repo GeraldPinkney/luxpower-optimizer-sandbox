@@ -22,11 +22,10 @@ import argparse
 import datetime
 import json
 import os
-import sys
 import urllib.request
 
-from luxpower import common as lpc                          # noqa: E402
-from luxpower.ha import load_env                           # noqa: E402
+from luxpower import common as lpc  # noqa: E402
+from luxpower.ha import load_env  # noqa: E402
 
 LOGS = lpc.data_dir()   # env-overridable via LUXPOWER_DATA_DIR; was a private root derivation
 CAPTURE_CSV = os.path.join(LOGS, "forecast_planes_capture.csv")
@@ -80,7 +79,7 @@ def entry_planes(env):
 def _entries(env, fetch_fn=None):
     """(entry_id, forecast_response) pairs, one per config entry."""
     if fetch_fn is None:
-        from luxpower import optimizer as opt   # local: keeps the module import graph one-way
+        from luxpower import optimizer as opt  # local: keeps the module import graph one-way
         fetch_fn = opt.fetch_forecast_entries
     return list(fetch_fn(env))
 
@@ -116,7 +115,6 @@ _TABLES = {
 
 def _table(path):
     """The SQLite table backing this CSV, or None for an ad-hoc path (tests)."""
-    from luxpower import db as ldb
     return _TABLES.get(os.path.abspath(path))
 
 

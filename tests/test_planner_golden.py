@@ -62,8 +62,8 @@ for h, v in {2: 0.4, 6: 0.7, 7: 0.9, 8: 0.8, 17: 1.2, 18: 1.6, 19: 1.4, 20: 1.0,
 DETAIL = {"entries": [{"entity": "sensor.solar_forecast", "status": "live", "stamps": 24}],
           "stale_entries": [], "day": "fixture"}
 
-FIXED_NOW = datetime.datetime(2026, 11, 17, 2, 0, 35, tzinfo=datetime.timezone.utc)
-PRE_0200_NOW = datetime.datetime(2026, 11, 17, 1, 30, 0, tzinfo=datetime.timezone.utc)
+FIXED_NOW = datetime.datetime(2026, 11, 17, 2, 0, 35, tzinfo=datetime.UTC)
+PRE_0200_NOW = datetime.datetime(2026, 11, 17, 1, 30, 0, tzinfo=datetime.UTC)
 
 SCENARIOS = [
     # (name, mode, dry_run, physical_soc, virtual_state, solar, load, calibration, now)

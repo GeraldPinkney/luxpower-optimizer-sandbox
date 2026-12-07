@@ -20,8 +20,6 @@ Exit codes: 0 = day logged (or already logged), 1 = failure (used by cron alerti
 import datetime
 import os
 import sys
-import urllib.parse
-import urllib.request
 
 from luxpower import common as lpc  # noqa: E402
 from luxpower import db as ldb  # noqa: E402
@@ -131,8 +129,8 @@ def _parse_row_timestamp_utc(row):
     except (ValueError, TypeError, KeyError, AttributeError):
         return None
     if ts.tzinfo is None:
-        ts = ts.replace(tzinfo=datetime.timezone.utc)
-    return ts.astimezone(datetime.timezone.utc)
+        ts = ts.replace(tzinfo=datetime.UTC)
+    return ts.astimezone(datetime.UTC)
 
 
 def _select_pass_row(candidates, day, pass_name):
@@ -146,7 +144,7 @@ def _select_pass_row(candidates, day, pass_name):
     target_time = SCHEDULED_PASS_TARGETS[pass_name]
     target_utc = datetime.datetime.combine(
         day, target_time, tzinfo=lpc.LONDON_TZ
-    ).astimezone(datetime.timezone.utc)
+    ).astimezone(datetime.UTC)
 
     scored = [
         (abs((ts_utc - target_utc).total_seconds()), ts_utc, idx, row)
@@ -427,7 +425,7 @@ def evaluate(env, day, force=False, events=None):
 
     row = {
         "operating_day": day.isoformat(),
-        "logged_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "logged_at": datetime.datetime.now(datetime.UTC).isoformat(),
         "expected_solar_kwh": expected_solar,
         "actual_solar_kwh": actual_solar,
         "solar_err_pct": round((actual_solar - expected_solar) / expected_solar * 100.0, 1) if expected_solar else None,

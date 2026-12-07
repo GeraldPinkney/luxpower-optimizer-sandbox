@@ -19,7 +19,6 @@ import datetime
 import json
 import os
 import statistics
-import sys
 import urllib.parse
 import urllib.request
 
@@ -55,7 +54,7 @@ def om_historical_forecast(day, lat=LAT, lon=LON, fetch=None):
                "timezone": TZ}))
     hourly = fetch(url).get("hourly", {})
     out = {}
-    for t, ghi in zip(hourly.get("time", []), hourly.get("shortwave_radiation", [])):
+    for t, ghi in zip(hourly.get("time", []), hourly.get("shortwave_radiation", []), strict=False):
         if t.startswith(day.isoformat()) and ghi is not None:
             out[int(t[11:13])] = ghi / 1000.0  # W/m2 over 1h -> kWh/m2
     if not out:
@@ -67,7 +66,6 @@ _TABLES: dict[str, str] = {}
 
 
 def _table(path):
-    from luxpower import db as ldb
     _TABLES.setdefault(os.path.abspath(ALT_SCORES_CSV), "forecast_alt_scores")
     _TABLES.setdefault(os.path.abspath(os.path.join(LOGS, "luxpower_shadow_score.csv")),
                        "luxpower_shadow_score")
@@ -162,7 +160,6 @@ def review(window=7):
 
 def main(argv):
     day = datetime.date.today() - datetime.timedelta(days=1)
-    shadow = _read(SHADOW_SCORES_CSV)
     done_days = {r["operating_day"] for r in _read(ALT_SCORES_CSV)}
     if day.isoformat() in done_days:
         pass  # idempotent: never re-append a scored day

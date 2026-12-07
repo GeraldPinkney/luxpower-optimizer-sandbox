@@ -21,6 +21,7 @@ Design rules:
 """
 from __future__ import annotations
 
+import contextlib
 import csv
 import datetime as dt
 import json
@@ -108,13 +109,11 @@ def migrate_v4(con: sqlite3.Connection) -> int:
     con.executescript(Path(SCHEMA_V4_PATH).read_text(encoding="utf-8"))
     if schema_version(con) < 4:
         con.execute("pragma user_version = 4")
-        try:
+        with contextlib.suppress(sqlite3.Error):  # pre-v2 store with no migration table: version is enough
             con.execute(
                 "insert or ignore into schema_migration (version, applied_at, description)"
                 " values (4, ?, 'optimizer_history.expected_soc_1530: the twin 15:30 prediction')",
-                (dt.datetime.now(dt.timezone.utc).isoformat(),))
-        except sqlite3.Error:
-            pass                      # pre-v2 store with no migration table: version is enough
+                (dt.datetime.now(dt.UTC).isoformat(),))
         changed = 1
     con.commit()
     return changed
@@ -145,13 +144,11 @@ def migrate_v5(con: sqlite3.Connection) -> int:
             changed = 1
     if schema_version(con) < 5:
         con.execute("pragma user_version = 5")
-        try:
+        with contextlib.suppress(sqlite3.Error):  # pre-v2 store with no migration table: version is enough
             con.execute(
                 "insert or ignore into schema_migration (version, applied_at, description)"
                 " values (5, ?, 'floor-aware effective export and forced_discharge_reserve_soc')",
-                (dt.datetime.now(dt.timezone.utc).isoformat(),))
-        except sqlite3.Error:
-            pass                      # pre-v2 store with no migration table: version is enough
+                (dt.datetime.now(dt.UTC).isoformat(),))
         changed = 1
     con.commit()
     return changed
@@ -176,7 +173,7 @@ def parse_ts(raw):
     if raw is None:
         return None
     if isinstance(raw, dt.datetime):
-        return raw if raw.tzinfo is not None else raw.replace(tzinfo=dt.timezone.utc)
+        return raw if raw.tzinfo is not None else raw.replace(tzinfo=dt.UTC)
     text = str(raw).strip()
     if not text:
         return None
@@ -184,7 +181,7 @@ def parse_ts(raw):
         stamp = dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
     except ValueError:
         return None
-    return stamp if stamp.tzinfo else stamp.replace(tzinfo=dt.timezone.utc)
+    return stamp if stamp.tzinfo else stamp.replace(tzinfo=dt.UTC)
 
 
 def operating_day(raw) -> str | None:
@@ -335,7 +332,7 @@ def upsert_sync_state(con, state, source="luxpower_portal"):
              "last_rejected_at", "alert_sent", "last_attempts", "last_reason"],
             ("source",),
             (source, _text(state.get("updated_at")) or _text(state.get("last_good_at"))
-             or dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat(),
+             or dt.datetime.now(dt.UTC).replace(microsecond=0).isoformat(),
              coerce_int(state.get("consecutive_rejections")), _text(state.get("last_good_at")),
              coerce_float(state.get("last_good_soc")), _text(state.get("last_rejected_at")),
              coerce_flag(state.get("alert_sent")), coerce_int(state.get("last_attempts")),
@@ -348,7 +345,7 @@ def upsert_heartbeat(con, state):
     known_fault would re-alert on a condition that had already been reported."""
     rows = 0
     for key, value in (state or {}).items():
-        at = dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
+        at = dt.datetime.now(dt.UTC).replace(microsecond=0).isoformat()
         if key == "known_fault" and isinstance(value, dict) and value.get("observed_at"):
             at = value["observed_at"]
         _upsert(con, "heartbeat_alert_state",
@@ -395,7 +392,7 @@ def upsert_mute(con, mute):
                 ["condition_key", "alerted_at", "resolved_at", "meta_json"],
                 ("condition_key",),
                 (key, at if isinstance(at, str) and parse_ts(at) else
-                 dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat(),
+                 dt.datetime.now(dt.UTC).replace(microsecond=0).isoformat(),
                  None, json.dumps({"muted": True})))
         rows += 1
     return rows
@@ -442,7 +439,7 @@ def insert_audit(con, rec, raw=None):
         "insert into write_audit (timestamp, inverter_sn, action, parameter, value_written,"
         " value_before, value_after, read_back, http_status, response_json, success_flag,"
         " raw_json, extra_json) values (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (_text(rec.get("at")) or dt.datetime.now(dt.timezone.utc).isoformat(),
+        (_text(rec.get("at")) or dt.datetime.now(dt.UTC).isoformat(),
          _text(rec.get("inverter_sn")), _text(rec.get("action")) or "unknown",
          _text(rec.get("parameter")),
          None if rec.get("value_written") is None else str(rec["value_written"]),
@@ -985,7 +982,7 @@ def _dump(con, table, cols, key):
         cols = tuple(r[1] for r in con.execute(f"pragma table_info({table})"))
     rows = {}
     for row in con.execute(f"select {','.join(cols)} from {table}"):
-        record = {c: _canon(v) for c, v in zip(cols, row)}
+        record = {c: _canon(v) for c, v in zip(cols, row, strict=True)}
         rows[tuple(record[k] for k in key)] = record
     return rows
 
@@ -1066,7 +1063,7 @@ def parity(con, live_dir, logs_dir, epoch="unassigned"):
 def _rows(con, sql, params=()):
     cur = con.execute(sql, params)
     cols = [d[0] for d in cur.description]
-    return [dict(zip(cols, row)) for row in cur]
+    return [dict(zip(cols, row, strict=True)) for row in cur]
 
 
 def _query(fn, path=None):
@@ -1196,7 +1193,7 @@ def forecast_curve(operating_day, plane_group="EW", model_source="forecast.solar
             return []
         latest = max(
             {r["generated_at"] for r in rows},
-            key=lambda g: (parse_ts(g) or dt.datetime.min.replace(tzinfo=dt.timezone.utc), g),
+            key=lambda g: (parse_ts(g) or dt.datetime.min.replace(tzinfo=dt.UTC), g),
         )
         return [r for r in rows if r["generated_at"] == latest]
 
@@ -1263,7 +1260,7 @@ def upsert_post_analysis(row: dict, db_path: str | None = None) -> None:
         raise ValueError("post_analysis row without a day")
     updated_at = (
         _text(row.get("updated_at"))
-        or dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
+        or dt.datetime.now(dt.UTC).replace(microsecond=0).isoformat()
     )
     cols = [
         "day",

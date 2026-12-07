@@ -20,8 +20,9 @@ Enforced interlocks:
 from __future__ import annotations
 
 import datetime
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from luxpower import common as lpc
@@ -117,7 +118,7 @@ def _resolve_now(now: datetime.datetime | str | None) -> datetime.datetime:
 def _parse_iso_timestamp(raw: Any) -> datetime.datetime | None:
     """Parse an ISO-8601 timestamp, defaulting naive stamps to UTC."""
     if isinstance(raw, datetime.datetime):
-        return raw if raw.tzinfo is not None else raw.replace(tzinfo=datetime.timezone.utc)
+        return raw if raw.tzinfo is not None else raw.replace(tzinfo=datetime.UTC)
     if not isinstance(raw, str):
         return None
     text = raw.strip()
@@ -128,7 +129,7 @@ def _parse_iso_timestamp(raw: Any) -> datetime.datetime | None:
         dt = datetime.datetime.fromisoformat(normalized)
     except ValueError:
         return None
-    return dt if dt.tzinfo is not None else dt.replace(tzinfo=datetime.timezone.utc)
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=datetime.UTC)
 
 
 def _operating_day_for(now_london: datetime.datetime) -> str:
@@ -261,8 +262,8 @@ def _check_plan_freshness(
         if plan_ts is None:
             reasons.append(f"stale plan: invalid {ts_field} {raw_ts!r}")
         else:
-            now_utc = now_london.astimezone(datetime.timezone.utc)
-            plan_utc = plan_ts.astimezone(datetime.timezone.utc)
+            now_utc = now_london.astimezone(datetime.UTC)
+            plan_utc = plan_ts.astimezone(datetime.UTC)
             age_minutes = (now_utc - plan_utc).total_seconds() / 60.0
             if age_minutes > max_plan_age_minutes:
                 reasons.append(

@@ -14,7 +14,6 @@ import json
 import os
 import pathlib
 import sqlite3
-import sys
 import time
 from typing import Any
 
@@ -291,7 +290,7 @@ def _read_soc_series(resolved_log: str) -> list[dict]:
         return []
     parsed: list[tuple[dt.datetime, str, float, float]] = []
     try:
-        with open(resolved_log, "r", encoding="utf-8", errors="replace") as fh:
+        with open(resolved_log, encoding="utf-8", errors="replace") as fh:
             for line in fh:
                 text = line.strip()
                 if not text:
@@ -339,7 +338,7 @@ def _read_jobs(resolved_cron: str) -> list[dict]:
     if not resolved_cron or not os.path.isfile(resolved_cron):
         return []
     try:
-        with open(resolved_cron, "r", encoding="utf-8", errors="replace") as fh:
+        with open(resolved_cron, encoding="utf-8", errors="replace") as fh:
             payload = json.load(fh)
     except (OSError, ValueError):
         return []
@@ -810,7 +809,7 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     state = collect(db_path=args.db, log_path=args.log, cron_path=args.cron)
-    report = evaluate(state, dt.datetime.now(dt.timezone.utc))
+    report = evaluate(state, dt.datetime.now(dt.UTC))
     if args.json:
         print(json.dumps(report.as_dict(), indent=2))
     else:

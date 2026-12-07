@@ -187,10 +187,8 @@ def _atomic_write_text(path, content):
             os.fsync(handle.fileno())
         os.replace(tmp_path, target)
     except BaseException:
-        try:
+        with contextlib.suppress(OSError):
             os.unlink(tmp_path)
-        except OSError:
-            pass
         raise
 
 
@@ -199,10 +197,7 @@ def render_solar_page(data, live=None, now=None, output_file=None, template_file
     live = live or {}
     tot_f_solar = _sum_24h((data or {}).get("solar_forecast"))
     tot_a_solar = _sum_24h((data or {}).get("actual_solar"))
-    if tot_f_solar > 0:
-        solar_pct_text = f"{(tot_a_solar / tot_f_solar) * 100.0:.0f}%"
-    else:
-        solar_pct_text = _DASH
+    solar_pct_text = f"{(tot_a_solar / tot_f_solar) * 100.0:.0f}%" if tot_f_solar > 0 else _DASH
 
     replacements = {
         "{{generated_at}}": gsc.generated_at_label(now),
@@ -386,13 +381,13 @@ def _parse_iso_utc(raw):
         text = text[:-1] + "+00:00"
     dt = datetime.datetime.fromisoformat(text)
     if dt.tzinfo is None or dt.utcoffset() is None:
-        return dt.replace(tzinfo=datetime.timezone.utc)
-    return dt.astimezone(datetime.timezone.utc)
+        return dt.replace(tzinfo=datetime.UTC)
+    return dt.astimezone(datetime.UTC)
 
 
 def _format_utc_iso(dt):
     """Format an aware UTC datetime as ISO8601 UTC with Z suffix."""
-    return dt.astimezone(datetime.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    return dt.astimezone(datetime.UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
 def _fresh_state():
@@ -533,7 +528,7 @@ def main(argv=None) -> int:
         print(f"Usage error: {exc}", file=sys.stderr)
         return 2
 
-    now_dt = parsed_now if parsed_now is not None else datetime.datetime.now(datetime.timezone.utc)
+    now_dt = parsed_now if parsed_now is not None else datetime.datetime.now(datetime.UTC)
     render_now = parsed_now.astimezone(lpc.LONDON_TZ) if parsed_now is not None else None
 
     lpc.log_event("INFO", "solar_page_run_start")

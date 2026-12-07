@@ -44,7 +44,7 @@ def stub_urlopen(monkeypatch):
     return setup
 
 def test_healthy(stub_urlopen):
-    now = datetime.datetime.now(datetime.timezone.utc)
+    now = datetime.datetime.now(datetime.UTC)
     three_hours_ago = now - datetime.timedelta(hours=3)
     body = json.dumps({"state": "68", "last_changed": three_hours_ago.isoformat()}).encode("utf-8")
     captured = stub_urlopen(body=body)
@@ -58,7 +58,7 @@ def test_healthy(stub_urlopen):
     assert len(captured) == 1
 
 def test_last_updated_fallback(stub_urlopen):
-    now = datetime.datetime.now(datetime.timezone.utc)
+    now = datetime.datetime.now(datetime.UTC)
     three_hours_ago = now - datetime.timedelta(hours=3)
     body = json.dumps({"state": "68", "last_updated": three_hours_ago.isoformat()}).encode("utf-8")
     stub_urlopen(body=body)
@@ -82,7 +82,7 @@ def test_timestamp_unparseable(stub_urlopen):
     assert age is None
 
 def test_state_unavailable(stub_urlopen):
-    now = datetime.datetime.now(datetime.timezone.utc)
+    now = datetime.datetime.now(datetime.UTC)
     three_hours_ago = now - datetime.timedelta(hours=3)
     body = json.dumps({"state": "unavailable", "last_changed": three_hours_ago.isoformat()}).encode("utf-8")
     stub_urlopen(body=body)
@@ -133,7 +133,7 @@ def test_trailing_slash(stub_urlopen):
     assert captured[0]["url"] == "http://ha/api/states/sensor.battery"
 
 def test_naive_timestamp(stub_urlopen):
-    now = datetime.datetime.now(datetime.timezone.utc)
+    now = datetime.datetime.now(datetime.UTC)
     naive_stamp = (now - datetime.timedelta(hours=3)).replace(tzinfo=None).isoformat()
     
     body = json.dumps({"state": "68", "last_changed": naive_stamp}).encode("utf-8")

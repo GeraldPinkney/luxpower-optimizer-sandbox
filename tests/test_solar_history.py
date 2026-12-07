@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import datetime as dt
 import json
-import sqlite3
 import sys
 from pathlib import Path
 
@@ -18,6 +17,7 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 import backfill_solar_history as backfill  # noqa: E402
+
 from luxpower import common as lpc  # noqa: E402
 from luxpower import db as ldb  # noqa: E402
 from luxpower import forecast_live_shadow as live_shadow  # noqa: E402
@@ -35,24 +35,24 @@ def _slot_map(day: dt.date, value_fn) -> dict[str, float]:
 def test_local_hour_to_utc_handles_bst_gmt_and_dst_transition():
     # BST day: 10:00 Europe/London == 09:00 UTC
     assert sh.local_hour_to_utc(dt.date(2026, 10, 20), 10) == dt.datetime(
-        2026, 10, 20, 9, 0, tzinfo=dt.timezone.utc
+        2026, 10, 20, 9, 0, tzinfo=dt.UTC
     )
     # GMT day: 10:00 Europe/London == 10:00 UTC
     assert sh.local_hour_to_utc(dt.date(2026, 11, 16), 10) == dt.datetime(
-        2026, 11, 16, 10, 0, tzinfo=dt.timezone.utc
+        2026, 11, 16, 10, 0, tzinfo=dt.UTC
     )
     # Autumn DST change day 2026-10-25 (clocks go back at 02:00 BST -> 01:00 GMT)
     assert sh.local_hour_to_utc(dt.date(2026, 10, 25), 0) == dt.datetime(
-        2026, 10, 24, 23, 0, tzinfo=dt.timezone.utc
+        2026, 10, 24, 23, 0, tzinfo=dt.UTC
     )
     assert sh.local_hour_to_utc(dt.date(2026, 10, 25), 1) == dt.datetime(
-        2026, 10, 25, 0, 0, tzinfo=dt.timezone.utc
+        2026, 10, 25, 0, 0, tzinfo=dt.UTC
     )
     assert sh.local_hour_to_utc(dt.date(2026, 10, 25), 2) == dt.datetime(
-        2026, 10, 25, 2, 0, tzinfo=dt.timezone.utc
+        2026, 10, 25, 2, 0, tzinfo=dt.UTC
     )
     assert sh.local_hour_to_utc(dt.date(2026, 10, 25), 10) == dt.datetime(
-        2026, 10, 25, 10, 0, tzinfo=dt.timezone.utc
+        2026, 10, 25, 10, 0, tzinfo=dt.UTC
     )
 
 
@@ -335,10 +335,10 @@ def test_persist_yield_for_day_from_injected_statistics_and_boundary_hours():
     ])
     assert len(lts_boundary) == 3
     assert lts_boundary[0]["operating_day"] == lpc.operating_day_for(
-        dt.datetime(2026, 11, 15, 0, 0, tzinfo=dt.timezone.utc)
+        dt.datetime(2026, 11, 15, 0, 0, tzinfo=dt.UTC)
     ).isoformat()
     assert lts_boundary[1]["operating_day"] == lpc.operating_day_for(
-        dt.datetime(2026, 11, 15, 1, 0, tzinfo=dt.timezone.utc)
+        dt.datetime(2026, 11, 15, 1, 0, tzinfo=dt.UTC)
     ).isoformat()
     assert lts_boundary[2]["operating_day"] == "2026-11-15" and lts_boundary[2]["yield_kwh"] == 0.0
     assert all(
@@ -549,8 +549,8 @@ def test_live_pipeline_wiring_and_dry_run_respects_flag(tmp_path, monkeypatch):
 
     # dry_run=True on score_day writes no yield; dry_run=False writes yield.
     samples = [
-        (dt.datetime(2026, 11, 15, 10, 0, tzinfo=dt.timezone.utc), 1200.0),
-        (dt.datetime(2026, 11, 15, 11, 0, tzinfo=dt.timezone.utc), 0.0),
+        (dt.datetime(2026, 11, 15, 10, 0, tzinfo=dt.UTC), 1200.0),
+        (dt.datetime(2026, 11, 15, 11, 0, tzinfo=dt.UTC), 0.0),
     ]
     probe.score_day(day, env={}, history_fn=lambda *a: samples, dry_run=True)
     assert ldb.yield_day(day) == []
@@ -584,8 +584,8 @@ def test_live_pipeline_wiring_and_dry_run_respects_flag(tmp_path, monkeypatch):
     sf_day = dt.date(2026, 11, 12)
     sf.capture(sf_day, env={}, forecast_fn=lambda e, d: {10: 1.0}, version="abc")
     sf_samples = [
-        (dt.datetime(2026, 11, 12, 10, 0, tzinfo=dt.timezone.utc), 800.0),
-        (dt.datetime(2026, 11, 12, 11, 0, tzinfo=dt.timezone.utc), 0.0),
+        (dt.datetime(2026, 11, 12, 10, 0, tzinfo=dt.UTC), 800.0),
+        (dt.datetime(2026, 11, 12, 11, 0, tzinfo=dt.UTC), 0.0),
     ]
     later = dt.datetime(2026, 11, 14, 9, 0)
     sf.score_pending({}, history_fn=lambda *a: sf_samples, dry_run=True, now=later)
@@ -609,8 +609,8 @@ def test_store_write_failure_raises_and_websocket_errors_loudly(tmp_path, monkey
         }])
     with pytest.raises(RuntimeError, match="HA_URL/HA_TOKEN"):
         sh.fetch_statistics_hourly({}, sh.SOLAR_POWER_ENTITY,
-                                   dt.datetime(2026, 11, 15, 2, 0, tzinfo=dt.timezone.utc),
-                                   dt.datetime(2026, 11, 16, 2, 0, tzinfo=dt.timezone.utc))
+                                   dt.datetime(2026, 11, 15, 2, 0, tzinfo=dt.UTC),
+                                   dt.datetime(2026, 11, 16, 2, 0, tzinfo=dt.UTC))
 
 
 def test_fetch_statistics_hourly_websocket_handshake_and_lazy_import(monkeypatch):
@@ -659,8 +659,8 @@ def test_fetch_statistics_hourly_websocket_handshake_and_lazy_import(monkeypatch
     fake_mod.connect = lambda url: FakeWS()
     monkeypatch.setitem(sys.modules, "websockets", fake_mod)
 
-    start = dt.datetime(2025, 11, 15, 2, 0, tzinfo=dt.timezone.utc)
-    end = dt.datetime(2025, 11, 16, 2, 0, tzinfo=dt.timezone.utc)
+    start = dt.datetime(2025, 11, 15, 2, 0, tzinfo=dt.UTC)
+    end = dt.datetime(2025, 11, 16, 2, 0, tzinfo=dt.UTC)
     rows = sh.fetch_statistics_hourly({"HA_URL": "http://ha.local:8123", "HA_TOKEN": "tok"},
                                       sh.SOLAR_POWER_ENTITY, start, end)
     assert len(rows) == 1 and rows[0]["mean"] == 123.4

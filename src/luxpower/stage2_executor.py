@@ -14,8 +14,9 @@ Strictly offline and dry-run only:
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any, Mapping
+from typing import Any
 
 from luxpower import optimizer as lpo
 
@@ -206,9 +207,8 @@ def _values_equal(param: str, current: Any, target: Any) -> bool:
     if isinstance(target, bool):
         if isinstance(current, bool):
             return current is target
-        if isinstance(current, (int, float)) and not isinstance(current, bool):
-            if current in (0, 1):
-                return bool(current) is target
+        if isinstance(current, (int, float)) and not isinstance(current, bool) and current in (0, 1):
+            return bool(current) is target
         if isinstance(current, str):
             norm = current.strip().lower()
             if norm in ("true", "1"):

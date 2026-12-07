@@ -82,7 +82,6 @@ _TABLES = {
 
 
 def _table(path):
-    from luxpower import db as ldb
     return _TABLES.get(os.path.abspath(path))
 
 

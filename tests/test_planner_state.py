@@ -1,10 +1,12 @@
 import datetime
 import json
 import os
+
 import pytest
 
-from luxpower import optimizer as luxpower_optimizer
 from luxpower import db as luxpower_db
+from luxpower import optimizer as luxpower_optimizer
+
 
 @pytest.fixture
 def tmp_db(tmp_path, monkeypatch):
@@ -49,7 +51,7 @@ def test_create_timestamped_backup(tmp_path, capsys):
     assert backup_path is not None
     assert os.path.exists(backup_path)
     assert os.path.basename(backup_path).startswith("dummy_source.py.bak.")
-    with open(backup_path, "r") as f:
+    with open(backup_path) as f:
         assert f.read() == "dummy content"
         
     # Destination that cannot be created returns None, warns stderr, doesn't raise
@@ -90,7 +92,7 @@ def test_virtual_state_roundtrip(tmp_db, capsys):
     
     # Unreadable store
     os.remove(tmp_db)
-    with pytest.raises(Exception):
+    with pytest.raises(RuntimeError):
         luxpower_optimizer.save_virtual_state(state)
     captured = capsys.readouterr()
     assert "Warning: Failed to save virtual state:" in captured.err
@@ -177,7 +179,7 @@ def test_log_execution_csv(tmp_db):
 def test_log_execution_csv_raises_when_the_store_cannot_be_written(tmp_path, monkeypatch):
     """The write contract is 'lands or raises'; silence would lose a pass silently."""
     monkeypatch.setenv("LUXPOWER_DB", str(tmp_path))     # a directory, not a database
-    with pytest.raises(Exception):
+    with pytest.raises(RuntimeError):
         luxpower_optimizer.log_execution_csv({"execution_pass": "PASS_1",
                                               "physical_soc": 50.0})
 

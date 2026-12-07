@@ -17,8 +17,6 @@ closed since `starts_on`, FAIL once one has closed with no stamped row.
 import json
 import os
 
-import pytest
-
 from luxpower import db as ldb
 from luxpower import preflight as pf
 

@@ -21,13 +21,11 @@ an exhausted ladder counts as a failed cycle, so a 502 burst no longer costs a
 stale SoC reading. Credential errors (401/403) are not retried.
 """
 
-import contextlib
 import datetime
 import http.cookiejar
 import json
 import os
 import sys
-import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -315,7 +313,7 @@ def _bms_link(data):
 
 def _soc_history_row(data, now=None, bms_state=None):
     """Build one `soc_history` row dict for a usable 2-minute sync sample."""
-    when = now or datetime.datetime.now(datetime.timezone.utc)
+    when = now or datetime.datetime.now(datetime.UTC)
     if bms_state is None:
         bms_state, _ = _bms_link(data)
     is_held, data_quality = _BMS_QUALITY.get(bms_state, (None, "UNKNOWN"))
@@ -356,7 +354,7 @@ def sync_luxpower(state_path=None, now=None, fetch=None, ha_env_file=None):
         # publish nothing, alert only once the streak is real.
         data, attempts, usable, reason = {}, exc.attempts, False, exc.reason
 
-    now_dt = now or datetime.datetime.now(datetime.timezone.utc)
+    now_dt = now or datetime.datetime.now(datetime.UTC)
     stamp = now_dt.isoformat(timespec="seconds")
     state = load_state()
     state, event = next_state(state, usable, reason, stamp,

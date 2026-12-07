@@ -9,7 +9,6 @@ The clock and the timezone are injected, so these pass at any hour and on any ho
 container runs GMT, where a Europe/London DST test would otherwise be meaningless.
 """
 import datetime
-
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -18,7 +17,7 @@ from luxpower import common as lpc
 from luxpower import optimizer as opt
 
 LONDON = ZoneInfo("Europe/London")
-NOW = datetime.datetime(2026, 11, 13, 15, 0, tzinfo=datetime.timezone.utc)
+NOW = datetime.datetime(2026, 11, 13, 15, 0, tzinfo=datetime.UTC)
 
 
 def _samples(monkeypatch, data):
@@ -107,7 +106,7 @@ def test_a_dst_changeover_day_still_yields_24_hours(monkeypatch, transition):
                                     datetime.time(12), tzinfo=LONDON)
     # UTC samples cover every real instant, including both folds of the repeated hour.
     start, end = lpc.window_bounds(transition, 0, 24, tz=LONDON)
-    utc = datetime.timezone.utc
+    utc = datetime.UTC
     stamp, stop = start.astimezone(utc), end.astimezone(utc)
     data = []
     while stamp < stop:
