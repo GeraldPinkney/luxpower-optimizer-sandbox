@@ -48,6 +48,10 @@ DEFAULT_JOBS_OVERRIDE_FILE = os.path.join(
     DEFAULT_DATA_DIR, DEFAULT_JOBS_OVERRIDE_FILENAME
 )
 DEFAULT_LOCKS_DIR = os.path.join(DEFAULT_DATA_DIR, "locks")
+DEFAULT_ALERTS_FILENAME = "alerts.jsonl"
+DEFAULT_ALERTS_FILE = os.path.join(DEFAULT_DATA_DIR, DEFAULT_ALERTS_FILENAME)
+DEFAULT_STATUS_FILENAME = "status.json"
+DEFAULT_STATUS_FILE = os.path.join(DEFAULT_DATA_DIR, DEFAULT_STATUS_FILENAME)
 
 DEFAULT_HA_ENV_FILE = "/opt/data/.homeassistant.env"
 DEFAULT_LUX_ENV_FILE = "/opt/data/.luxpower.env"
@@ -239,6 +243,59 @@ def locks_dir(path: str | None = None) -> str:
         ("LUXPOWER_DATA_DIR",),
         "locks",
     )
+
+
+def alerts_path(path: str | None = None) -> str:
+    """Append-only alerts JSONL feed (`LUXPOWER_ALERTS_FILE` > `DATA_DIR/alerts.jsonl`)."""
+    return _resolve(
+        path,
+        "LUXPOWER_ALERTS_FILE",
+        None,
+        DEFAULT_ALERTS_FILE,
+        ("LUXPOWER_DATA_DIR",),
+        DEFAULT_ALERTS_FILENAME,
+    )
+
+
+def status_path(path: str | None = None) -> str:
+    """Atomic operational snapshot (`LUXPOWER_STATUS_FILE` > `DATA_DIR/status.json`)."""
+    return _resolve(
+        path,
+        "LUXPOWER_STATUS_FILE",
+        None,
+        DEFAULT_STATUS_FILE,
+        ("LUXPOWER_DATA_DIR",),
+        DEFAULT_STATUS_FILENAME,
+    )
+
+
+def ha_notify_service() -> str | None:
+    """Optional Home Assistant notify target (`LUXPOWER_HA_NOTIFY_SERVICE`)."""
+    return _env("LUXPOWER_HA_NOTIFY_SERVICE")
+
+
+def alert_webhook_url() -> str | None:
+    """Optional out-of-band alert webhook URL (`LUXPOWER_ALERT_WEBHOOK_URL`)."""
+    return _env("LUXPOWER_ALERT_WEBHOOK_URL")
+
+
+def status_host() -> str:
+    """Bind host for read-only status HTTP server (`LUXPOWER_STATUS_HOST` or 127.0.0.1)."""
+    return _env("LUXPOWER_STATUS_HOST") or "127.0.0.1"
+
+
+def status_port() -> int:
+    """Bind port for read-only status HTTP server (`LUXPOWER_STATUS_PORT` or 8080)."""
+    raw = _env("LUXPOWER_STATUS_PORT")
+    if not raw:
+        return 8080
+    try:
+        port = int(raw)
+    except ValueError as exc:
+        raise ValueError(f"LUXPOWER_STATUS_PORT must be an integer between 1 and 65535, got {raw!r}") from exc
+    if not (1 <= port <= 65535):
+        raise ValueError(f"LUXPOWER_STATUS_PORT must be between 1 and 65535, got {port}")
+    return port
 
 
 def ha_env_file(path: str | None = None, *, module_value: str | None = None) -> str:

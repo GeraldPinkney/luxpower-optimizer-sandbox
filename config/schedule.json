@@ -11,6 +11,7 @@
       "enabled": true,
       "timeout_s": 90,
       "silent_on_success": false,
+      "alert_on_stdout": true,
       "retention_days": 30
     },
     {
@@ -23,6 +24,7 @@
       "enabled": true,
       "timeout_s": 120,
       "silent_on_success": false,
+      "alert_on_stdout": true,
       "retention_days": 30
     },
     {
@@ -35,6 +37,7 @@
       "enabled": true,
       "timeout_s": 120,
       "silent_on_success": false,
+      "alert_on_stdout": true,
       "retention_days": 180
     },
     {
@@ -47,6 +50,7 @@
       "enabled": true,
       "timeout_s": 120,
       "silent_on_success": false,
+      "alert_on_stdout": true,
       "retention_days": 180
     },
     {
@@ -61,6 +65,7 @@
       "enabled": true,
       "timeout_s": 180,
       "silent_on_success": false,
+      "alert_on_stdout": false,
       "retention_days": 180
     },
     {
@@ -75,6 +80,7 @@
       "enabled": true,
       "timeout_s": 300,
       "silent_on_success": false,
+      "alert_on_stdout": false,
       "retention_days": 180
     },
     {
@@ -87,6 +93,7 @@
       "enabled": true,
       "timeout_s": 180,
       "silent_on_success": false,
+      "alert_on_stdout": false,
       "retention_days": 180
     },
     {
@@ -99,6 +106,7 @@
       "enabled": true,
       "timeout_s": 180,
       "silent_on_success": false,
+      "alert_on_stdout": false,
       "retention_days": 180
     },
     {
@@ -111,6 +119,7 @@
       "enabled": true,
       "timeout_s": 180,
       "silent_on_success": false,
+      "alert_on_stdout": false,
       "retention_days": 180
     },
     {
@@ -123,6 +132,7 @@
       "enabled": true,
       "timeout_s": 300,
       "silent_on_success": false,
+      "alert_on_stdout": false,
       "retention_days": 180
     },
     {
@@ -135,6 +145,7 @@
       "enabled": true,
       "timeout_s": 120,
       "silent_on_success": true,
+      "alert_on_stdout": false,
       "prune": true,
       "retention_days": 180
     },
@@ -150,6 +161,7 @@
       "enabled": true,
       "timeout_s": 300,
       "silent_on_success": false,
+      "alert_on_stdout": false,
       "retention_days": 180
     },
     {
@@ -162,6 +174,7 @@
       "enabled": true,
       "timeout_s": 180,
       "silent_on_success": false,
+      "alert_on_stdout": false,
       "retention_days": 180
     },
     {
@@ -174,6 +187,7 @@
       "enabled": true,
       "timeout_s": 180,
       "silent_on_success": false,
+      "alert_on_stdout": false,
       "retention_days": 180
     }
   ]

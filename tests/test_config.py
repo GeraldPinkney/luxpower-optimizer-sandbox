@@ -37,6 +37,12 @@ _ALL_ENV_VARS = (
     "LUXPOWER_SCHEDULE_FILE",
     "LUXPOWER_JOBS_OVERRIDE_FILE",
     "LUXPOWER_LOCKS_DIR",
+    "LUXPOWER_ALERTS_FILE",
+    "LUXPOWER_STATUS_FILE",
+    "LUXPOWER_HA_NOTIFY_SERVICE",
+    "LUXPOWER_ALERT_WEBHOOK_URL",
+    "LUXPOWER_STATUS_HOST",
+    "LUXPOWER_STATUS_PORT",
     "HA_ENV_FILE",
     "LUXPOWER_ENV_FILE",
     "DAV_ENV_FILE",
@@ -72,6 +78,10 @@ def test_legacy_defaults_when_env_unset(clean_env):
     assert cfg.schedule_file() == os.path.join(str(REPO_ROOT), "config", "schedule.json")
     assert cfg.jobs_override_file() == os.path.join("/opt/data/scripts/logs", "jobs_override.json")
     assert cfg.locks_dir() == os.path.join("/opt/data/scripts/logs", "locks")
+    assert cfg.alerts_path() == os.path.join("/opt/data/scripts/logs", "alerts.jsonl")
+    assert cfg.status_path() == os.path.join("/opt/data/scripts/logs", "status.json")
+    assert cfg.status_host() == "127.0.0.1"
+    assert cfg.status_port() == 8080
     assert cfg.ha_env_file() == "/opt/data/.homeassistant.env"
     assert cfg.luxpower_env_file() == "/opt/data/.luxpower.env"
     assert cfg.dav_env_file() == "/opt/data/.nextcloud_dav.env"
@@ -103,6 +113,8 @@ def test_container_dir_env_vars_eliminate_all_opt_data_paths(clean_env, tmp_path
         "schedule_file": cfg.schedule_file(),
         "jobs_override_file": cfg.jobs_override_file(),
         "locks_dir": cfg.locks_dir(),
+        "alerts_path": cfg.alerts_path(),
+        "status_path": cfg.status_path(),
         "ha_env_file": cfg.ha_env_file(),
         "luxpower_env_file": cfg.luxpower_env_file(),
         "dav_env_file": cfg.dav_env_file(),
@@ -125,6 +137,8 @@ def test_container_dir_env_vars_eliminate_all_opt_data_paths(clean_env, tmp_path
     assert resolved["schedule_file"] == os.path.join(str(REPO_ROOT), "config", "schedule.json")
     assert resolved["jobs_override_file"] == os.path.join(str(config_dir), "jobs_override.json")
     assert resolved["locks_dir"] == os.path.join(str(data), "locks")
+    assert resolved["alerts_path"] == os.path.join(str(data), "alerts.jsonl")
+    assert resolved["status_path"] == os.path.join(str(data), "status.json")
     assert resolved["ha_env_file"] == os.path.join(str(secrets), ".homeassistant.env")
     assert resolved["luxpower_env_file"] == os.path.join(str(secrets), ".luxpower.env")
     assert resolved["dav_env_file"] == os.path.join(str(secrets), ".nextcloud_dav.env")
@@ -398,3 +412,23 @@ def test_bin_scripts_do_not_forward_path_constants_or_hardcode_opt_data():
             ):
                 violations.append(f"{rel}:{node.lineno}: embeds /opt/data literal")
     assert violations == [], "bin/*.py path-resolution violations:\n" + "\n".join(violations)
+
+
+@pytest.mark.parametrize("raw", ["abc", "0", "-1", "65536", "80800"])
+def test_status_port_rejects_invalid_or_out_of_range_values(clean_env, monkeypatch, raw):
+    from luxpower import config as cfg
+
+    monkeypatch.setenv("LUXPOWER_STATUS_PORT", raw)
+    with pytest.raises(ValueError, match="LUXPOWER_STATUS_PORT"):
+        cfg.status_port()
+
+
+def test_status_port_accepts_valid_ports(clean_env, monkeypatch):
+    from luxpower import config as cfg
+
+    assert cfg.status_port() == 8080
+    monkeypatch.setenv("LUXPOWER_STATUS_PORT", "1")
+    assert cfg.status_port() == 1
+    monkeypatch.setenv("LUXPOWER_STATUS_PORT", "65535")
+    assert cfg.status_port() == 65535
+

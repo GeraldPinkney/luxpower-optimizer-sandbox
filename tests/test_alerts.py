@@ -1,0 +1,494 @@
+"""TDD suite for Issue #7: standalone alerts.jsonl, atomic status.json, HA/webhook dispatch, and job_runner integration."""
+
+from __future__ import annotations
+
+import datetime as dt
+import io
+import json
+import os
+import pathlib
+import stat
+import threading
+import urllib.error
+
+from luxpower import db as ldb
+
+
+class _FakeResponse:
+    def __init__(self, status: int = 200, body: bytes = b"{}"):
+        self.status = status
+        self._body = body
+
+    def read(self) -> bytes:
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+def test_append_and_read_alerts_with_rotation_and_filtering(tmp_path, monkeypatch):
+    from luxpower import alerts
+
+    alerts_file = tmp_path / "alerts.jsonl"
+    monkeypatch.setattr(alerts, "ALERTS_MAX_BYTES", 260)
+    monkeypatch.setattr(alerts, "ALERTS_BACKUPS", 2)
+
+    t1 = dt.datetime(2026, 11, 15, 8, 0, tzinfo=dt.UTC)
+    t2 = dt.datetime(2026, 11, 15, 9, 0, tzinfo=dt.UTC)
+    t3 = dt.datetime(2026, 11, 15, 10, 0, tzinfo=dt.UTC)
+
+    for ts, msg in (
+        (t1, "first alert " + "x" * 120),
+        (t2, "second alert " + "y" * 120),
+        (t3, "third alert"),
+    ):
+        rec = alerts.build_alert_record(
+            job_id="ha_sync",
+            severity="WARNING",
+            message=msg,
+            exit_code=0,
+            status="ok",
+            code_version="abc1234",
+            now=ts,
+        )
+        assert alerts.append_alert(rec, path=str(alerts_file)) is True
+
+    # Rotation created backup .1 without failing or losing newest alert
+    assert (tmp_path / "alerts.jsonl.1").is_file()
+    recent = alerts.read_alerts(path=str(alerts_file), limit=10)
+    assert len(recent) >= 1
+    assert recent[0]["message"] == "third alert"
+    assert recent[0]["ts"].endswith("Z")
+
+    # Test since + limit + corrupt JSONL line skipping on a non-rotated file
+    plain = tmp_path / "plain_alerts.jsonl"
+    monkeypatch.setattr(alerts, "ALERTS_MAX_BYTES", 1024 * 1024)
+    for ts, msg in ((t1, "a1"), (t2, "a2"), (t3, "a3")):
+        alerts.append_alert(
+            alerts.build_alert_record(job_id="watch", severity="WARNING", message=msg, now=ts),
+            path=str(plain),
+        )
+    with open(plain, "a", encoding="utf-8") as fh:
+        fh.write("{corrupt json line\n")
+        fh.write('"not-a-dict"\n')
+    filtered = alerts.read_alerts(path=str(plain), since="2026-11-15T09:00:00Z", limit=10)
+    assert [r["message"] for r in filtered] == ["a3", "a2"]
+    limited = alerts.read_alerts(path=str(plain), limit=1)
+    assert [r["message"] for r in limited] == ["a3"]
+    assert alerts.read_alerts(path=str(plain), limit=0) == []
+
+
+def test_atomic_status_snapshot_writes_lf_utf8_and_cleans_temp_on_failure(tmp_path, monkeypatch):
+    from luxpower import alerts
+
+    status_file = tmp_path / "status.json"
+    ok = alerts.write_status_snapshot(
+        {"ok": True, "git_sha": "abc1234", "note": "café ✓"},
+        path=str(status_file),
+    )
+    assert ok is True
+    raw = status_file.read_bytes()
+    assert b"\r\n" not in raw
+    parsed = json.loads(raw.decode("utf-8"))
+    assert parsed["note"] == "café ✓"
+    if os.name != "nt":
+        assert stat.S_IMODE(status_file.stat().st_mode) & 0o444 == 0o444
+    assert [p for p in tmp_path.iterdir() if p.name.endswith(".tmp")] == []
+
+    # Simulate os.replace failure -> returns False, leaves previous file intact, cleans .tmp
+    def boom(_src, _dst):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "replace", boom)
+    ok_fail = alerts.write_status_snapshot({"ok": False}, path=str(status_file))
+    assert ok_fail is False
+    assert [p for p in tmp_path.iterdir() if p.name.endswith(".tmp")] == []
+    assert json.loads(status_file.read_text(encoding="utf-8"))["ok"] is True
+
+
+def test_dispatch_ha_notify_and_webhook_and_redact_secrets_on_failure(tmp_path, monkeypatch):
+    from luxpower import alerts
+
+    log_file = tmp_path / "luxpower.log"
+    monkeypatch.setenv("LUXPOWER_LOG", str(log_file))
+    alerts_file = tmp_path / "alerts.jsonl"
+
+    seen: list[tuple[str, dict[str, str], dict]] = []
+
+    def fake_opener(req, timeout=10):
+        headers = {k.lower(): v for k, v in req.header_items()}
+        payload = json.loads(req.data.decode("utf-8"))
+        seen.append((req.full_url, headers, payload))
+        return _FakeResponse(status=200)
+
+    res = alerts.emit_alert(
+        job_id="trial_heartbeat",
+        severity="WARNING",
+        message="TRIAL HEARTBEAT [soc_stale]: frozen",
+        exit_code=0,
+        status="ok",
+        code_version="abc1234",
+        alerts_file=str(alerts_file),
+        ha_service="notify.mobile_app_phone",
+        ha_env={"HA_URL": "http://ha.local:8123/", "HA_TOKEN": "SUPER_SECRET_HA_TOKEN"},
+        webhook_url="https://hooks.example.test/push?token=SUPER_SECRET_WEBHOOK_KEY",
+        opener=fake_opener,
+    )
+    assert res["appended"] is True
+    assert res["ha_notify"]["ok"] is True
+    assert res["webhook"]["ok"] is True
+    assert len(seen) == 2
+
+    ha_url, ha_headers, ha_body = seen[0]
+    assert ha_url == "http://ha.local:8123/api/services/notify/mobile_app_phone"
+    assert ha_headers["authorization"] == "Bearer SUPER_SECRET_HA_TOKEN"
+    assert "trial_heartbeat" in ha_body["title"]
+    assert "soc_stale" in ha_body["message"]
+
+    wh_url, wh_headers, wh_body = seen[1]
+    assert wh_url == "https://hooks.example.test/push?token=SUPER_SECRET_WEBHOOK_KEY"
+    assert wh_headers["content-type"] == "application/json"
+    assert wh_body["job_id"] == "trial_heartbeat"
+    assert wh_body["severity"] == "WARNING"
+
+    # Transport failure -> must not raise AND must not leak secrets into logs/alerts
+    def failing_opener(req, timeout=10):
+        raise urllib.error.HTTPError(
+            req.full_url, 502, "Bad Gateway", {}, io.BytesIO(b"upstream error")
+        )
+
+    res_fail = alerts.emit_alert(
+        job_id="ha_sync",
+        severity="ERROR",
+        message="portal unreachable",
+        exit_code=1,
+        status="failed",
+        code_version="abc1234",
+        alerts_file=str(alerts_file),
+        ha_service="mobile_app_phone",
+        ha_env={"HA_URL": "http://ha.local:8123", "HA_TOKEN": "SUPER_SECRET_HA_TOKEN"},
+        webhook_url="https://hooks.example.test/push?token=SUPER_SECRET_WEBHOOK_KEY",
+        opener=failing_opener,
+    )
+    assert res_fail["appended"] is True
+    assert res_fail["ha_notify"]["ok"] is False
+    assert res_fail["webhook"]["ok"] is False
+
+    all_written = alerts_file.read_text(encoding="utf-8") + "\n" + log_file.read_text(encoding="utf-8")
+    assert "SUPER_SECRET_HA_TOKEN" not in all_written
+    assert "SUPER_SECRET_WEBHOOK_KEY" not in all_written
+
+
+def test_dispatch_rejects_bad_urls_targets_userinfo_leaks_and_ha_env_errors(tmp_path, monkeypatch):
+    from luxpower import alerts
+    from luxpower import common as lpc
+
+    log_file = tmp_path / "luxpower.log"
+    monkeypatch.setenv("LUXPOWER_LOG", str(log_file))
+    alerts_file = tmp_path / "alerts.jsonl"
+
+    called: list[str] = []
+
+    def tracking_opener(req, timeout=10):
+        called.append(req.full_url)
+        return _FakeResponse(status=200)
+
+    rec = alerts.build_alert_record(job_id="watch", severity="WARNING", message="test")
+
+    # 1. Invalid notify target chars (?, .., newline) rejected before any HTTP call
+    for bad_service in ("mobile_app?x=1", "../other", "notify.foo#bar", "notify.a b"):
+        out = alerts.dispatch_ha_notify(
+            rec,
+            service=bad_service,
+            ha_env={"HA_URL": "http://ha.local:8123", "HA_TOKEN": "tok"},
+            opener=tracking_opener,
+        )
+        assert out["ok"] is False
+    assert called == []
+
+    # 2. Non-HTTP HA_URL (e.g. file://) rejected
+    out_file = alerts.dispatch_ha_notify(
+        rec,
+        service="mobile_app",
+        ha_env={"HA_URL": "file:///etc/passwd", "HA_TOKEN": "tok"},
+        opener=tracking_opener,
+    )
+    assert out_file["ok"] is False
+    assert called == []
+
+    # 3. Malformed IPv6 webhook URL & userinfo-only netloc rejected without raising or leaking secrets
+    for bad_hook in ("https://[::1/", "https://user:SECRET_USERINFO@:8080/hook", "ftp://example.com/h"):
+        out_wh = alerts.dispatch_webhook(rec, url=bad_hook, opener=tracking_opener)
+        assert out_wh["ok"] is False
+    assert called == []
+    assert "SECRET_USERINFO" not in log_file.read_text(encoding="utf-8")
+
+    # 4. _safe_host never exposes userinfo credentials even on weird URLs
+    assert alerts._safe_host("https://user:SECRET_PASS@:8080/hook") == "unknown"
+    assert alerts._safe_host("https://user:SECRET_PASS@hooks.example.test:8443/hook") == "hooks.example.test"
+
+    # 5. load_ha_env() raising does NOT abort webhook dispatch in emit_alert()
+    def corrupt_ha_env():
+        raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad byte")
+
+    monkeypatch.setattr(lpc, "load_ha_env", corrupt_ha_env)
+    res = alerts.emit_alert(
+        job_id="watch",
+        severity="WARNING",
+        message="still deliver webhook",
+        alerts_file=str(alerts_file),
+        ha_service="mobile_app",
+        webhook_url="https://hooks.example.test/ok",
+        opener=tracking_opener,
+    )
+    assert res["ha_notify"]["ok"] is False
+    assert res["webhook"]["ok"] is True
+    assert called == ["https://hooks.example.test/ok"]
+
+
+def test_concurrent_alert_writers_do_not_drop_or_corrupt_lines(tmp_path):
+    from luxpower import alerts
+
+    alerts_file = tmp_path / "concurrent_alerts.jsonl"
+    errors: list[Exception] = []
+
+    def worker(idx: int) -> None:
+        try:
+            for n in range(10):
+                rec = alerts.build_alert_record(
+                    job_id=f"w{idx}", severity="WARNING", message=f"msg-{idx}-{n}"
+                )
+                assert alerts.append_alert(rec, path=str(alerts_file)) is True
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+
+    assert errors == []
+    got = alerts.read_alerts(path=str(alerts_file), limit=100)
+    assert len(got) == 40
+
+
+def _make_sched(
+    tmp_path: pathlib.Path,
+    script: pathlib.Path,
+    *,
+    alert_on_stdout: bool,
+    timeout_s: int = 30,
+) -> pathlib.Path:
+    sched = tmp_path / "schedule.json"
+    sched.write_text(
+        json.dumps(
+            {
+                "timezone": "Europe/London",
+                "jobs": [
+                    {
+                        "id": "demo_job",
+                        "name": "Demo Job",
+                        "cron": "*/2 * * * *",
+                        "script": str(script),
+                        "args": [],
+                        "tier": 2,
+                        "enabled": True,
+                        "timeout_s": timeout_s,
+                        "silent_on_success": False,
+                        "alert_on_stdout": alert_on_stdout,
+                        "retention_days": 30,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    return sched
+
+
+def test_job_runner_alert_integration_respects_silent_on_success_and_updates_status(
+    tmp_path, monkeypatch
+):
+    from luxpower import alerts
+    from luxpower import job_runner as jr
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    db_file = data_dir / "luxpower.db"
+    con = ldb.connect(str(db_file))
+    try:
+        ldb.ensure_schema(con)
+    finally:
+        con.close()
+
+    monkeypatch.setenv("LUXPOWER_DATA_DIR", str(data_dir))
+    monkeypatch.delenv("LUXPOWER_ALERTS_FILE", raising=False)
+    monkeypatch.delenv("LUXPOWER_STATUS_FILE", raising=False)
+    monkeypatch.delenv("LUXPOWER_HA_NOTIFY_SERVICE", raising=False)
+    monkeypatch.delenv("LUXPOWER_ALERT_WEBHOOK_URL", raising=False)
+
+    # 1. Silent watchdog at exit 0 -> ZERO alerts, status.json updated
+    silent_script = tmp_path / "silent.py"
+    silent_script.write_text("pass\n", encoding="utf-8")
+    rc = jr.run_job(
+        "demo_job",
+        schedule_path=str(_make_sched(tmp_path, silent_script, alert_on_stdout=True)),
+        override_path=str(tmp_path / "none.json"),
+        db_path=str(db_file),
+        locks_dir=str(data_dir / "locks"),
+        allow_external_scripts=True,
+    )
+    assert rc == 0
+    assert alerts.read_alerts() == []
+    status_path = data_dir / "status.json"
+    assert status_path.is_file()
+    status = json.loads(status_path.read_text(encoding="utf-8"))
+    assert status["jobs"]["demo_job"]["status"] == "ok"
+
+    # 2. Chatty report job (alert_on_stdout=False) at exit 0 -> ZERO alerts
+    report_script = tmp_path / "report.py"
+    report_script.write_text("print('Daily optimizer plan summary')\n", encoding="utf-8")
+    rc2 = jr.run_job(
+        "demo_job",
+        schedule_path=str(_make_sched(tmp_path, report_script, alert_on_stdout=False)),
+        override_path=str(tmp_path / "none.json"),
+        db_path=str(db_file),
+        locks_dir=str(data_dir / "locks"),
+        allow_external_scripts=True,
+    )
+    assert rc2 == 0
+    assert alerts.read_alerts() == []
+
+    # 3. Watchdog (alert_on_stdout=True) printing alert body at exit 0 -> WARNING alert emitted
+    alert_script = tmp_path / "warn.py"
+    alert_script.write_text("print('TRIAL HEARTBEAT [soc_stale]: frozen')\n", encoding="utf-8")
+    rc3 = jr.run_job(
+        "demo_job",
+        schedule_path=str(_make_sched(tmp_path, alert_script, alert_on_stdout=True)),
+        override_path=str(tmp_path / "none.json"),
+        db_path=str(db_file),
+        locks_dir=str(data_dir / "locks"),
+        allow_external_scripts=True,
+    )
+    assert rc3 == 0
+    got = alerts.read_alerts()
+    assert len(got) == 1
+    assert got[0]["severity"] == "WARNING"
+    assert "soc_stale" in got[0]["message"]
+
+    # 4. Report job exiting non-zero -> ERROR alert emitted
+    fail_script = tmp_path / "fail.py"
+    fail_script.write_text("import sys; print('kaboom', file=sys.stderr); sys.exit(2)\n", encoding="utf-8")
+    rc4 = jr.run_job(
+        "demo_job",
+        schedule_path=str(_make_sched(tmp_path, fail_script, alert_on_stdout=False)),
+        override_path=str(tmp_path / "none.json"),
+        db_path=str(db_file),
+        locks_dir=str(data_dir / "locks"),
+        allow_external_scripts=True,
+    )
+    assert rc4 == 2
+    got2 = alerts.read_alerts()
+    assert len(got2) == 2
+    assert got2[0]["severity"] == "ERROR"
+    assert got2[0]["exit_code"] == 2
+    assert "kaboom" in got2[0]["message"]
+
+
+def test_job_runner_severity_classification_timeout_and_resilience(tmp_path, monkeypatch, capsys):
+    from luxpower import alerts
+    from luxpower import job_runner as jr
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    db_file = data_dir / "luxpower.db"
+    con = ldb.connect(str(db_file))
+    try:
+        ldb.ensure_schema(con)
+    finally:
+        con.close()
+
+    monkeypatch.setenv("LUXPOWER_DATA_DIR", str(data_dir))
+    monkeypatch.delenv("LUXPOWER_ALERTS_FILE", raising=False)
+    monkeypatch.delenv("LUXPOWER_STATUS_FILE", raising=False)
+
+    # 1. Regression: watch.py active fault containing "unrecovered" MUST stay WARNING, never INFO!
+    assert (
+        jr._classify_stdout_severity("⚠️ ACTIVE LuxPower event(s) — 1 unrecovered:\n  [W000] Battery comm fault")
+        == "WARNING"
+    )
+    # 2. Mixed recovery + warning in same stdout MUST stay WARNING
+    assert (
+        jr._classify_stdout_severity(
+            "✅ LuxPower known fault cleared: W000\n⚠️ ACTIVE LuxPower event(s) — 1 unrecovered:\n  [E001] Grid fault"
+        )
+        == "WARNING"
+    )
+    assert (
+        jr._classify_stdout_severity(
+            "TRIAL HEARTBEAT RECOVERED: soc_stale cleared\nTRIAL HEARTBEAT [ha_sync]: stale 60m"
+        )
+        == "WARNING"
+    )
+    # 3. Pure recovery notice -> INFO
+    assert jr._classify_stdout_severity("✅ LuxPower fault recovered: W000") == "INFO"
+    assert jr._classify_stdout_severity("TRIAL HEARTBEAT RECOVERED: all checks green") == "INFO"
+
+    # 4. Timeout -> ERROR with exit_code 124
+    slow = tmp_path / "slow.py"
+    slow.write_text("import time; time.sleep(5)\n", encoding="utf-8")
+    rc_to = jr.run_job(
+        "demo_job",
+        schedule_path=str(_make_sched(tmp_path, slow, alert_on_stdout=False, timeout_s=1)),
+        override_path=str(tmp_path / "none.json"),
+        db_path=str(db_file),
+        locks_dir=str(data_dir / "locks"),
+        allow_external_scripts=True,
+    )
+    assert rc_to == 124
+    latest = alerts.read_alerts(limit=1)[0]
+    assert latest["severity"] == "ERROR"
+    assert latest["exit_code"] == 124
+
+    # 5. Alert/status exceptions must NEVER mask child stdout/stderr or exit code
+    monkeypatch.setattr(alerts, "emit_alert", lambda **_kw: (_ for _ in ()).throw(RuntimeError("sink down")))
+    monkeypatch.setattr(alerts, "write_status_snapshot", lambda *_a, **_kw: (_ for _ in ()).throw(OSError("ro fs")))
+    child = tmp_path / "child.py"
+    child.write_text("import sys; print('out-line'); print('err-line', file=sys.stderr); sys.exit(3)\n", encoding="utf-8")
+    capsys.readouterr()
+    rc_err = jr.run_job(
+        "demo_job",
+        schedule_path=str(_make_sched(tmp_path, child, alert_on_stdout=False)),
+        override_path=str(tmp_path / "none.json"),
+        db_path=str(db_file),
+        locks_dir=str(data_dir / "locks"),
+        allow_external_scripts=True,
+    )
+    captured = capsys.readouterr()
+    assert rc_err == 3
+    assert "out-line" in captured.out
+    assert "err-line" in captured.err
+
+    # 6. Corrupt jobs_override.json surfaces schedule_error in status.json
+    monkeypatch.undo()
+    monkeypatch.setenv("LUXPOWER_DATA_DIR", str(data_dir))
+    monkeypatch.delenv("LUXPOWER_ALERTS_FILE", raising=False)
+    monkeypatch.delenv("LUXPOWER_STATUS_FILE", raising=False)
+    bad_override = tmp_path / "bad_override.json"
+    bad_override.write_text("{invalid json", encoding="utf-8")
+    rc_cfg = jr.run_job(
+        "demo_job",
+        schedule_path=str(_make_sched(tmp_path, child, alert_on_stdout=False)),
+        override_path=str(bad_override),
+        db_path=str(db_file),
+        locks_dir=str(data_dir / "locks"),
+        allow_external_scripts=True,
+    )
+    assert rc_cfg == 2
+    snap = json.loads((data_dir / "status.json").read_text(encoding="utf-8"))
+    assert "schedule_error" in snap
+

@@ -64,6 +64,11 @@
     "cron_job": "kitchen_solar_publish",
     "reason": "entry point: renders and publishes the kitchen-display solar page (every 15m)"
   },
+  "bin/status_server.py": {
+    "role": "ops",
+    "owner": "optimizer",
+    "reason": "strictly read-only HTTP monitoring API service entry point (#7)"
+  },
   "bin/trial_heartbeat.py": {
     "role": "cron_entry",
     "owner": "optimizer",
@@ -97,6 +102,11 @@
     "role": "library",
     "owner": "optimizer",
     "reason": "luxpower package root"
+  },
+  "src/luxpower/alerts.py": {
+    "role": "library",
+    "owner": "optimizer",
+    "reason": "standalone alerts.jsonl sink, atomic status.json snapshot, and HA notify/webhook dispatcher (#7)"
   },
   "src/luxpower/charts.py": {
     "role": "library",
@@ -198,6 +208,11 @@
     "owner": "optimizer",
     "reason": "TASK-72 offline Stage 2 snapshot, read-back verify, and auto-revert drill"
   },
+  "src/luxpower/status_server.py": {
+    "role": "library",
+    "owner": "optimizer",
+    "reason": "strictly read-only stdlib HTTP server exposing /health, /status, /alerts, /preflight, /trial, /logs (#7)"
+  },
   "src/luxpower/trial_heartbeat.py": {
     "role": "library",
     "owner": "optimizer",
@@ -242,6 +257,11 @@
     "role": "test",
     "owner": "optimizer",
     "reason": "Antigravity hooks.json schema and PreToolUse safety guard tests"
+  },
+  "tests/test_alerts.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "Phase 3a (#7) TDD suite for alerts.jsonl rotation, atomic status.json, HA/webhook dispatch, and job_runner alerting"
   },
   "tests/test_atomic_write_json.py": {
     "role": "test",
@@ -467,6 +487,11 @@
     "role": "test",
     "owner": "optimizer",
     "reason": "TASK-72 offline unit tests for Stage 2 snapshot, read-back verify, and auto-revert drill"
+  },
+  "tests/test_status_server.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "Phase 3a (#7) TDD suite for strictly read-only HTTP status_server endpoints, 405 enforcement, and secret redaction"
   },
   "tests/test_store_cli.py": {
     "role": "test",
