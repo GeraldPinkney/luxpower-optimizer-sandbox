@@ -191,6 +191,7 @@ Keep production code free of new runtime dependencies.)*
 ### Delegation, Scope, Branching & Approval Gates
 - **One issue per branch:** Scope every change to a single GitHub Issue on a dedicated branch (`issue-<N>-<slug>`). Log out-of-scope bugs or refactors as follow-up issues instead of mixing them in.
 - **Clarify & plan first:** For non-trivial changes, present a concise plan (target files, edge cases, and TDD test cases) before editing code.
+- **Pre-mortem ("Where could this go wrong?"):** During both planning and execution, deliberately ask *"where will this go wrong?"* (inspecting concrete callers, precedence, OS/encoding/locking/race hazards, and rollback/promotion risks) and incorporate concrete mitigations directly into the plan, implementation, and handoff response.
 - **TDD (Red -> Green -> Refactor):** Write failing `pytest` test(s) first, implement the minimal change to pass, then refactor while staying green. Never skip, weaken, or delete existing assertions. *(Mark TDD N/A for docs-, config-, or CI-only tasks.)*
 - **Local commits:** Commit verified changes locally on the issue branch using Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`, `test:`, `refactor:`) with `Closes #<N>` in the body.
 - **PR & merge convention:** Once approved, open a PR on `origin` (`luxpower-optimizer-sandbox`) linked via `Closes #<N>`, wait for GitHub Actions CI (`check`) to pass, and merge with `--rebase --delete-branch`.

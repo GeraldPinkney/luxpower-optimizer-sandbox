@@ -20,6 +20,7 @@ Follow this end-to-end procedure when picking up an issue in `luxpower-optimizer
 3. Present a concise plan covering:
    - Target files and minimal behaviour change
    - Concrete TDD test cases and edge cases (including `now=`/`today=` clock injection, Europe/London DST / 02:00 operating-day boundary, rounding/units, and failure modes)
+   - **"Where could this go wrong?" pre-mortem:** concrete, code-backed failure modes (precedence clashes, OS/encoding/locking/race hazards, live-host vs sandbox differences, circular imports, silent fallbacks) and the mitigations baked into the plan
    - Any ambiguities to confirm
 4. Wait for user agreement before creating a branch or editing code.
 
@@ -55,6 +56,7 @@ uv run ruff check <touched files>
 uv run pytest -m "not live and not liveseed"
 ```
 Also verify:
+- Re-check **"Where could this go wrong?"** against the final diff (and incorporate any newly discovered failure modes or mitigations before committing/handing off).
 - `tests/fixtures/planner_golden.json` is untouched (unless owner-approved).
 - Zero `ResourceWarning` leaks (`conftest.py` enforces this automatically).
 - `git status --short` shows only files scoped to `#<N>` (no stray `logs/`, `.bak`, or scratch files).
