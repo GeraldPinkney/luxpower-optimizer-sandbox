@@ -28,3 +28,9 @@ description: "Single source of truth for Python, data store, time, units, loggin
 - Tests must never touch live runtime state or external networks in the offline suite (`-m "not live and not liveseed"`): use `tmp_path`, `sample_db`, `seeded_sample_db`, or `pytestmark = pytest.mark.usefixtures("isolated_state")`.
 - Never weaken, skip, `xfail`, or delete existing assertions to make a suite green.
 - Every new tracked `.py`/`.sh` file requires a matching classification in `tests/repo_boundary_allowlist.json` in the same commit.
+
+## Cross-Platform I/O & Dynamic Config
+- **Explicit UTF-8 & LF:** Always pass `encoding="utf-8"` on text `open()` / `Path.read_text()` / `Path.write_text()` calls (Windows defaults to `cp1252`), and pin `newline="\n"` on generated HTML and fixture-like outputs.
+- **Guard POSIX-only stdlib:** Never import `fcntl` (or assume `selectors` works on pipes) unconditionally at top level; preserve Linux `fcntl` semantics with a bounded Windows fallback (see `_file_lock` in `src/luxpower/common.py`) and verify with `uv run mypy --platform win32 src/luxpower`.
+- **Call-time `luxpower.config` resolution:** Never bind env-dependent paths at import time; bind only static `DEFAULT_*` constants at module level and resolve via `luxpower.config.*(path, module_value=...)` at call time. Normalize path equality with `os.path.normpath`.
+- **Keep `config.py` stdlib-only and `bin/*.py` thin:** `src/luxpower/config.py` must import zero `luxpower.*` or relative modules, and `bin/*.py` must not forward `*_ENV_FILE`/`DEFAULT_*` constants or embed `/opt/data` literals (enforced by `tests/test_config.py`).
