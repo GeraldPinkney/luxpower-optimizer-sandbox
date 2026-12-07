@@ -25,8 +25,8 @@ assignees: ""
 - [ ] <!-- Concrete, verifiable condition 1 -->
 - [ ] <!-- Concrete, verifiable condition 2 -->
 - [ ] Tests added/updated following TDD (`uv run pytest -m "not live and not liveseed"` passes with zero `ResourceWarning` leaks; mark N/A for docs/config-only tasks)
-- [ ] Repo boundary check passes (`uv run python tests/test_repo_boundary.py`)
-- [ ] Lint clean on touched files (`uv run ruff check <touched files>`)
+- [ ] Fixture integrity and repo boundary checks pass (`uv run python tests/test_fixture_integrity.py` and `uv run python tests/test_repo_boundary.py`)
+- [ ] Lint & type checks clean (`uv run ruff check src tests bin .agents/hooks` and `uv run mypy src/luxpower`)
 
 ## Test / Verification Notes
 <!-- Edge cases, clock injection (now=/today=), DST/02:00 operating-day boundary, units/rounding (kWh 3 dp, SoC 1 dp), or fixtures to use -->

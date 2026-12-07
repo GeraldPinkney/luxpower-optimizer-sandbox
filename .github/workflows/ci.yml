@@ -5,6 +5,13 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   matrix-check:
     name: check (${{ matrix.os }}, py${{ matrix.python-version }})
@@ -31,21 +38,13 @@ jobs:
         run: uv sync --locked
 
       - name: Verify golden fixture integrity
-        shell: bash
-        run: |
-          EXPECTED="0ae7450c65493499b040254dc86d6725"
-          ACTUAL="$(md5sum tests/fixtures/planner_golden.json | awk '{print $1}')"
-          if [ "$ACTUAL" != "$EXPECTED" ]; then
-            echo "Golden fixture hash mismatch: expected $EXPECTED, got $ACTUAL"
-            exit 1
-          fi
-          echo "Golden fixture MD5 verified: $ACTUAL"
+        run: uv run python tests/test_fixture_integrity.py
 
       - name: Repo boundary check
         run: uv run python tests/test_repo_boundary.py
 
       - name: Lint (ruff)
-        run: uv run ruff check src tests bin
+        run: uv run ruff check src tests bin .agents/hooks
 
       - name: Type check (mypy)
         run: uv run mypy src/luxpower

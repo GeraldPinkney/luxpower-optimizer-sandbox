@@ -1,11 +1,15 @@
 ---
 name: fix-one-card
-description: "Use when asked to implement or fix one kanban card in this repository (a behaviour change, a bug fix, a test failure). Gives the exact loop: locate the code, reproduce, patch the smallest thing, run the gates, report with evidence."
+description: >-
+  Implements or fixes one kanban card inside a Hermes-managed Linux worktree
+  under /opt/data/scripts-<topic> without touching git. Do NOT use for
+  interactive Antigravity sandbox tasks in luxpower-optimizer-sandbox (use
+  issue-tdd-workflow + github-tracking instead).
 ---
 
-# Fix one card
+# Fix one card (Hermes-Managed Worktree Only)
 
-You are working in a **Hermes-managed git worktree** of the luxpower-optimizer
+You are working in a **Hermes-managed git worktree** of the `luxpower-optimizer`
 repo. Hermes created it, owns git, and will review your diff. Do not commit,
 push, branch, or create worktrees — those are denied and are not your job.
 *(For interactive Antigravity work in `luxpower-optimizer-sandbox`, use
@@ -14,8 +18,8 @@ push, branch, or create worktrees — those are denied and are not your job.
 ## 1. Read the card, not the repo
 
 The card text names the files it expects you to touch. Read those files before
-reading anything else. `AGENTS.md` at the repo root is already loaded as a rule;
-obey it, especially the gates and the fixture rule.
+reading anything else. `AGENTS.md`, `.agents/rules/python-and-tests.md`, and
+`.agents/rules/golden-fixture.md` carry the repository invariants — obey them.
 
 ## 2. Reproduce before you change anything
 
@@ -33,21 +37,16 @@ Never run the full suite first — it costs minutes and tells you less.
 
 - One concern per edit. Do not reformat, do not "tidy while here", do not add
   defensive fallbacks the card did not ask for.
-- Every history/CSV row stamps `forecast_parser_version` and code rev. If you
-  change forecast semantics, bump `FORECAST_PARSER_VERSION` and say so.
-- New tracked `.py`/`.sh` file means a matching entry in
-  `tests/repo_boundary_allowlist.json` **in the same change**, or the boundary
-  gate fails. Do not add a file and leave the gate red.
-- Never weaken, skip, `xfail` or delete an assertion to get green. If a test is
-  genuinely wrong, say so in the report and leave it red — that is a finding.
-- `ResourceWarning` is a failure in this repo: close every file, socket and
-  connection you open.
+- Follow all invariants in `.agents/rules/python-and-tests.md` (forecast parser
+  versioning, boundary allowlist, no weakened assertions, zero `ResourceWarning`
+  leaks, cron silence).
 
 ## 4. Run the gates and paste the numbers
 
 ```bash
-/opt/data/venvs/luxpower-tests/bin/python -m pytest -q
+/opt/data/venvs/luxpower-tests/bin/python tests/test_fixture_integrity.py
 /opt/data/venvs/luxpower-tests/bin/python tests/test_repo_boundary.py
+/opt/data/venvs/luxpower-tests/bin/python -m pytest -q
 ```
 
 Baseline is an **invariant, not a hardcoded number** (`AGENTS.md`): `0 failed`
