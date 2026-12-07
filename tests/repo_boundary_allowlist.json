@@ -14,56 +14,67 @@
   "bin/charts.py": {
     "role": "cron_entry",
     "owner": "optimizer",
-    "cron_job": "b632e71e891c",
+    "cron_job": "charts",
     "reason": "entry point: renders the LuxPower dashboard HTML and publishes it to Nextcloud hermes_dir (daily 21:05)"
   },
   "bin/forecast_daily_review.py": {
-    "role": "cli_tool",
+    "role": "cron_entry",
     "owner": "optimizer",
-    "reason": "entry point invoked by forecast_daily_review.sh (P-41)"
+    "cron_job": "forecast_daily_review",
+    "reason": "entry point: daily forecast performance review + Open-Meteo alternative (P-41, 09:20)"
   },
   "bin/forecast_plane_probe.py": {
-    "role": "cli_tool",
+    "role": "cron_entry",
     "owner": "optimizer",
-    "reason": "entry point invoked by forecast_plane_probe_daily.sh (P-43)"
+    "cron_job": "forecast_plane_probe",
+    "reason": "entry point: daily per-plane Forecast.Solar scoring (P-43, 00:10)"
   },
   "bin/ha_sync.py": {
     "role": "cron_entry",
     "owner": "optimizer",
-    "cron_job": "142cc16de963",
+    "cron_job": "ha_sync",
     "reason": "entry point: 2-minute telemetry sync into Home Assistant"
   },
-  "bin/optimizer.py": {
-    "role": "cli_tool",
+  "bin/job_runner.py": {
+    "role": "ops",
     "owner": "optimizer",
-    "reason": "entry point invoked by luxpower_sim_pass1.sh and luxpower_sim_pass2.sh"
+    "reason": "standalone supercronic/CLI job runner with jobs_override, overlap locking, and job_runs recording (#6)"
+  },
+  "bin/optimizer.py": {
+    "role": "cron_entry",
+    "owner": "optimizer",
+    "cron_job": "luxpower_sim_pass1",
+    "reason": "entry point: Pass 1 (02:00) and Pass 2 (15:30) optimizer simulation"
   },
   "bin/post_analysis.py": {
-    "role": "cli_tool",
+    "role": "cron_entry",
     "owner": "optimizer",
-    "reason": "entry point: post-pass analysis and HA performance sensor publish (TASK-5)"
+    "cron_job": "post_analysis_morning",
+    "reason": "entry point: post-pass analysis and HA performance sensor publish (08:00 & 22:30)"
   },
   "bin/shadow_forecast.py": {
     "role": "cron_entry",
     "owner": "optimizer",
-    "cron_job": "7ffcd69b9010",
-    "reason": "entry point: daily shadow forecast capture then score"
+    "cron_job": "shadow_forecast",
+    "reason": "entry point: daily shadow forecast capture then score (09:00)"
   },
   "bin/solar_page.py": {
-    "role": "cli_tool",
-    "owner": "optimizer",
-    "reason": "entry point: renders and publishes the kitchen-display solar page (cron registration follows in a separate change)"
+    "role": "cron_entry",
+    "owner": "kiosk",
+    "cron_job": "kitchen_solar_publish",
+    "reason": "entry point: renders and publishes the kitchen-display solar page (every 15m)"
   },
   "bin/trial_heartbeat.py": {
     "role": "cron_entry",
     "owner": "optimizer",
-    "cron_job": "f225ccf978c6",
+    "cron_job": "trial_heartbeat",
     "reason": "entry point: hourly trial watchdog"
   },
   "bin/trial_log.py": {
-    "role": "cli_tool",
+    "role": "cron_entry",
     "owner": "optimizer",
-    "reason": "entry point invoked by luxpower_trial_log.sh"
+    "cron_job": "luxpower_trial_log",
+    "reason": "entry point: Stage 0 daily trial logger (08:00)"
   },
   "bin/trial_preflight.py": {
     "role": "cli_tool",
@@ -71,51 +82,16 @@
     "reason": "entry point: PREFLIGHT OK 9/9 gate before trial restart Stage 5 (#238)"
   },
   "bin/verify_daily_catchup.py": {
-    "role": "cli_tool",
+    "role": "cron_entry",
     "owner": "optimizer",
-    "reason": "entry point: runs the P-64 store gate by hand against a deployment tree; the one-shot job that used to call it (05bb3fc9f833) has been removed"
+    "cron_job": "verify_daily_catchup",
+    "reason": "entry point: P-64 daily store-freshness gate (09:40)"
   },
   "bin/watch.py": {
     "role": "cron_entry",
     "owner": "optimizer",
-    "cron_job": "6ae0822d5f69",
+    "cron_job": "watch",
     "reason": "entry point: hourly inverter active-event watcher"
-  },
-  "forecast_daily_review.sh": {
-    "role": "cron_entry",
-    "owner": "optimizer",
-    "cron_job": "8ba21e13338e",
-    "reason": "daily forecast performance review + Open-Meteo alternative (P-41, Hermes cron 09:20)"
-  },
-  "forecast_plane_probe_daily.sh": {
-    "role": "cron_entry",
-    "owner": "optimizer",
-    "cron_job": "8d9a3e13be9b",
-    "reason": "daily per-plane Forecast.Solar scoring (P-43)"
-  },
-  "kitchen_solar_publish.sh": {
-    "role": "cron_entry",
-    "owner": "kiosk",
-    "cron_job": "89853d99b294",
-    "reason": "kitchen panel solar page render + SSH publish (P-69); tracked so a 15-minute cron does not depend on an untracked file"
-  },
-  "luxpower_sim_pass1.sh": {
-    "role": "cron_entry",
-    "owner": "optimizer",
-    "cron_job": "3b8531604bb2",
-    "reason": "Pass 1 morning planner run (paused during the battery fault)"
-  },
-  "luxpower_sim_pass2.sh": {
-    "role": "cron_entry",
-    "owner": "optimizer",
-    "cron_job": "cad8602a8489",
-    "reason": "Pass 2 evening planner run (paused during the battery fault)"
-  },
-  "luxpower_trial_log.sh": {
-    "role": "cron_entry",
-    "owner": "optimizer",
-    "cron_job": "63a580a194b9",
-    "reason": "Stage 0 trial logger (paused during the battery fault)"
   },
   "src/luxpower/__init__.py": {
     "role": "library",
@@ -171,6 +147,11 @@
     "role": "library",
     "owner": "optimizer",
     "reason": "2-minute telemetry sync into Home Assistant"
+  },
+  "src/luxpower/job_runner.py": {
+    "role": "library",
+    "owner": "optimizer",
+    "reason": "standalone schedule manifest loader, crontab renderer, overlap locking, and job execution runner (#6)"
   },
   "src/luxpower/optimizer.py": {
     "role": "library",
@@ -356,6 +337,11 @@
     "role": "test",
     "owner": "optimizer",
     "reason": "schema contract"
+  },
+  "tests/test_job_runner.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "Phase 2 (#6) TDD tests for schema v6 job_runs, schedule.json/crontab, jobs_override, overlap lock, and monitor decoupling"
   },
   "tests/test_load_profile.py": {
     "role": "test",
@@ -566,11 +552,5 @@
     "role": "cli_tool",
     "owner": "optimizer",
     "reason": "cloud write propagation test"
-  },
-  "verify_daily_catchup_daily.sh": {
-    "role": "cron_entry",
-    "owner": "optimizer",
-    "cron_job": "a493964768da",
-    "reason": "P-64 daily store-freshness gate at 09:40: silent on success, prints the problems and exits 1, so a stale store or a failed daily job surfaces within a day instead of at the next manual review (P-72 item 4)"
   }
 }

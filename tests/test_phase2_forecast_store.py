@@ -172,8 +172,8 @@ def test_a_v3_store_gains_the_expected_soc_column_and_keeps_its_rows(tmp_path):
     con.commit()
 
     ldb.ensure_schema(con)
-    assert ldb.schema_version(con) == 5, \
-        f"ensure_schema brings a v3 store to v5 (got v{ldb.schema_version(con)})"
+    assert ldb.schema_version(con) == ldb.SCHEMA_VERSION, \
+        f"ensure_schema brings a v3 store to v{ldb.SCHEMA_VERSION} (got v{ldb.schema_version(con)})"
 
     cols = [row[1] for row in con.execute("pragma table_info(optimizer_history)")]
     assert "expected_soc_1530" in cols, f"the column exists after the migration ({cols})"
@@ -199,7 +199,8 @@ def test_a_v3_store_gains_the_expected_soc_column_and_keeps_its_rows(tmp_path):
     assert got == 58.4, f"the twin prediction round-trips through upsert_history ({got!r})"
 
     ldb.ensure_schema(con)
-    assert ldb.schema_version(con) == 5, "a second ensure_schema leaves the store at v5"
+    assert ldb.schema_version(con) == ldb.SCHEMA_VERSION, \
+        f"a second ensure_schema leaves the store at v{ldb.SCHEMA_VERSION}"
     assert con.execute("select count(*) from optimizer_history").fetchone()[0] == 2, \
         "re-running the migration neither duplicates nor drops rows"
     con.close()

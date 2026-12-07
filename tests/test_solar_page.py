@@ -695,9 +695,11 @@ sys.exit(sp.main())
 
 
 def test_kitchen_solar_publish_wrapper_delegation_contract():
-    wrapper = REPO_ROOT / "kitchen_solar_publish.sh"
-    text = wrapper.read_text(encoding="utf-8")
-    assert text.startswith("#!/usr/bin/env bash\n")
-    assert "set -euo pipefail\n" in text
-    assert "cd /opt/data/scripts\n" in text
-    assert "exec /opt/data/venvs/luxpower-tests/bin/python bin/solar_page.py\n" in text
+    from luxpower import job_runner as jr
+
+    jobs = {j["id"]: j for j in jr.load_schedule()["jobs"]}
+    entry = jobs["kitchen_solar_publish"]
+    assert entry["cron"] == "*/15 * * * *"
+    assert entry["script"] == "bin/solar_page.py"
+    assert entry["args"] == []
+    assert not (REPO_ROOT / "kitchen_solar_publish.sh").exists()

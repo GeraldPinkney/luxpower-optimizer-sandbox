@@ -1,0 +1,583 @@
+"""TDD suite for Issue #6: standalone schedule manifest, job_runner, schema v6, and monitor decoupling."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import pathlib
+import sqlite3
+import subprocess
+import sys
+import time
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from luxpower import config as cfg
+from luxpower import db as ldb
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
+TZ = ZoneInfo("Europe/London")
+
+
+def _make_v5_db(db_path: pathlib.Path) -> None:
+    """Create a realistic schema v5 DB without running migrate_v6."""
+    con = sqlite3.connect(db_path)
+    try:
+        con.executescript(pathlib.Path(ldb.SCHEMA_PATH).read_text(encoding="utf-8"))
+        con.executescript(pathlib.Path(ldb.PHASE2_SCHEMA_PATH).read_text(encoding="utf-8"))
+        ldb.migrate_v4(con)
+        ldb.migrate_v5(con)
+        con.executescript(pathlib.Path(ldb.SCHEMA_V5_PATH).read_text(encoding="utf-8"))
+        con.execute("INSERT OR IGNORE INTO bank_epoch(epoch, starts_on) VALUES ('e1', '2026-11-01')")
+        con.execute(
+            "INSERT INTO optimizer_history"
+            " (timestamp, execution_pass, operating_day, bank_epoch, physical_soc, virtual_soc)"
+            " VALUES ('2026-11-02T02:00:00+00:00', 'PASS_1_MORNING', '2026-11-02', 'e1', 50.0, 55.0)"
+        )
+        con.execute("PRAGMA user_version = 5")
+        con.commit()
+    finally:
+        con.close()
+
+
+# --------------------------------------------------------------------------- schema v6 & job_runs
+
+
+def test_schema_v6_upgrades_v5_db_idempotently_and_preserves_rows(tmp_path):
+    db_file = tmp_path / "v5_to_v6.db"
+    _make_v5_db(db_file)
+
+    assert ldb.SCHEMA_VERSION == 6
+    assert pathlib.Path(REPO_ROOT / "docs" / "db" / "schema_v6.sql").is_file()
+
+    con = ldb.connect(str(db_file))
+    try:
+        assert ldb.schema_version(con) == 5
+        changed_first = ldb.migrate_v6(con)
+        assert changed_first == 1
+        assert ldb.schema_version(con) == 6
+
+        tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        assert "job_runs" in tables
+        views = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='view'")}
+        assert "v_trial_grading" in views
+        assert con.execute("SELECT count(*) FROM optimizer_history").fetchone()[0] == 1
+
+        # Second pass is a strict no-op
+        changed_second = ldb.migrate_v6(con)
+        assert changed_second == 0
+        assert ldb.schema_version(con) == 6
+    finally:
+        con.close()
+
+
+def test_record_job_run_refuses_missing_or_unmigrated_db(tmp_path):
+    absent = str(tmp_path / "absent.db")
+    assert ldb.record_job_run(
+        absent,
+        job_id="ha_sync",
+        started_at="2026-11-15T10:00:00+00:00",
+        finished_at="2026-11-15T10:00:01+00:00",
+        duration_ms=1000,
+        status="ok",
+        exit_code=0,
+        stdout_tail="",
+        stderr_tail="",
+        code_version="abc1234",
+    ) is None
+    assert not os.path.exists(absent), "record_job_run must never auto-create the database"
+
+    v5_file = tmp_path / "still_v5.db"
+    _make_v5_db(v5_file)
+    assert ldb.record_job_run(
+        str(v5_file),
+        job_id="ha_sync",
+        started_at="2026-11-15T10:00:00+00:00",
+        finished_at="2026-11-15T10:00:01+00:00",
+        duration_ms=1000,
+        status="ok",
+        exit_code=0,
+        stdout_tail="",
+        stderr_tail="",
+        code_version="abc1234",
+    ) is None
+    con = sqlite3.connect(v5_file)
+    try:
+        assert ldb.schema_version(con) == 5, "record_job_run must never auto-migrate the database"
+    finally:
+        con.close()
+
+
+def test_prune_job_runs_respects_per_job_retention(tmp_path):
+    db_file = tmp_path / "prune.db"
+    con = ldb.connect(str(db_file))
+    try:
+        ldb.ensure_schema(con)
+        now = dt.datetime(2026, 11, 20, 12, 0, tzinfo=dt.UTC)
+        # ha_sync: 30d retention -> 40d old deleted, 10d old kept
+        ldb.insert_job_run(
+            con,
+            job_id="ha_sync",
+            started_at=(now - dt.timedelta(days=40)).isoformat(),
+            finished_at=(now - dt.timedelta(days=40)).isoformat(),
+            duration_ms=100,
+            status="ok",
+            exit_code=0,
+            stdout_tail="",
+            stderr_tail="",
+            code_version="abc",
+        )
+        ldb.insert_job_run(
+            con,
+            job_id="ha_sync",
+            started_at=(now - dt.timedelta(days=10)).isoformat(),
+            finished_at=(now - dt.timedelta(days=10)).isoformat(),
+            duration_ms=100,
+            status="ok",
+            exit_code=0,
+            stdout_tail="",
+            stderr_tail="",
+            code_version="abc",
+        )
+        # daily job: 180d retention -> 200d old deleted, 60d old kept
+        ldb.insert_job_run(
+            con,
+            job_id="luxpower_sim_pass1",
+            started_at=(now - dt.timedelta(days=200)).isoformat(),
+            finished_at=(now - dt.timedelta(days=200)).isoformat(),
+            duration_ms=200,
+            status="ok",
+            exit_code=0,
+            stdout_tail="",
+            stderr_tail="",
+            code_version="abc",
+        )
+        ldb.insert_job_run(
+            con,
+            job_id="luxpower_sim_pass1",
+            started_at=(now - dt.timedelta(days=60)).isoformat(),
+            finished_at=(now - dt.timedelta(days=60)).isoformat(),
+            duration_ms=200,
+            status="ok",
+            exit_code=0,
+            stdout_tail="",
+            stderr_tail="",
+            code_version="abc",
+        )
+        con.commit()
+
+        deleted = ldb.prune_job_runs(con, {"ha_sync": 30, "luxpower_sim_pass1": 180}, now=now)
+        assert deleted == 2
+        remaining = list(con.execute("SELECT job_id, started_at FROM job_runs ORDER BY job_id"))
+        assert len(remaining) == 2
+        assert {r[0] for r in remaining} == {"ha_sync", "luxpower_sim_pass1"}
+    finally:
+        con.close()
+
+
+# --------------------------------------------------------------------------- schedule & crontab
+
+
+def test_schedule_manifest_and_crontab_are_valid_and_in_sync():
+    from luxpower import job_runner as jr
+
+    manifest = jr.load_schedule()
+    assert manifest["timezone"] == "Europe/London"
+    jobs = manifest["jobs"]
+    assert len(jobs) == 14
+    ids = [j["id"] for j in jobs]
+    assert len(ids) == len(set(ids)), "job IDs must be unique"
+    for job in jobs:
+        assert "--execute" not in job.get("args", []), f"--execute forbidden in {job['id']}"
+        assert (REPO_ROOT / job["script"]).is_file(), f"missing script for {job['id']}"
+    watch = next(j for j in jobs if j["id"] == "watch")
+    assert watch["enabled"] is True
+
+    crontab_path = REPO_ROOT / "config" / "crontab"
+    assert crontab_path.is_file()
+    assert crontab_path.read_text(encoding="utf-8") == jr.render_crontab()
+
+
+def test_schedule_rejects_execute_flag(tmp_path):
+    from luxpower import job_runner as jr
+
+    bad = tmp_path / "bad_schedule.json"
+    bad.write_text(
+        json.dumps(
+            {
+                "timezone": "Europe/London",
+                "jobs": [
+                    {
+                        "id": "bad_pass",
+                        "name": "Bad Pass",
+                        "cron": "0 2 * * *",
+                        "script": "bin/optimizer.py",
+                        "args": ["PASS_1_MORNING", "--execute"],
+                        "tier": 4,
+                        "enabled": True,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="--execute"):
+        jr.load_schedule(str(bad))
+
+
+# --------------------------------------------------------------------------- job_runner execution
+
+
+def _write_test_schedule(tmp_path: pathlib.Path, script_rel: str, **extra) -> pathlib.Path:
+    job = {
+        "id": "sample_job",
+        "name": "Sample Job",
+        "cron": "*/2 * * * *",
+        "script": script_rel,
+        "args": [],
+        "tier": 2,
+        "enabled": True,
+        "timeout_s": 30,
+        "silent_on_success": False,
+        "retention_days": 30,
+    }
+    job.update(extra)
+    sched = tmp_path / "schedule.json"
+    sched.write_text(json.dumps({"timezone": "Europe/London", "jobs": [job]}), encoding="utf-8")
+    return sched
+
+
+def test_job_runner_executes_captures_output_records_db_and_log(tmp_path, monkeypatch):
+    from luxpower import job_runner as jr
+
+    db_file = tmp_path / "luxpower.db"
+    con = ldb.connect(str(db_file))
+    try:
+        ldb.ensure_schema(con)
+    finally:
+        con.close()
+
+    log_file = tmp_path / "luxpower.log"
+    monkeypatch.setenv("LUXPOWER_LOG", str(log_file))
+    monkeypatch.setenv("LUXPOWER_GIT_SHA", "deadbee")
+
+    script = tmp_path / "ok_script.py"
+    script.write_text("import sys; print('hello stdout'); print('warn stderr', file=sys.stderr)\n", encoding="utf-8")
+    sched = _write_test_schedule(tmp_path, str(script))
+
+    rc = jr.run_job(
+        "sample_job",
+        schedule_path=str(sched),
+        override_path=str(tmp_path / "missing_override.json"),
+        db_path=str(db_file),
+        locks_dir=str(tmp_path / "locks"),
+        allow_external_scripts=True,
+    )
+    assert rc == 0
+
+    rows = ldb.recent_job_runs(str(db_file), job_id="sample_job")
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["status"] == "ok"
+    assert row["exit_code"] == 0
+    assert row["duration_ms"] >= 0
+    assert "hello stdout" in row["stdout_tail"]
+    assert "warn stderr" in row["stderr_tail"]
+    assert row["code_version"] == "deadbee"
+
+    log_lines = [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert any(rec.get("event") == "job_run" and rec.get("job_id") == "sample_job" for rec in log_lines)
+
+
+def test_job_runner_honours_jobs_override_and_fails_loud_on_corrupt_override(tmp_path, monkeypatch):
+    from luxpower import job_runner as jr
+
+    db_file = tmp_path / "luxpower.db"
+    con = ldb.connect(str(db_file))
+    try:
+        ldb.ensure_schema(con)
+    finally:
+        con.close()
+    monkeypatch.setenv("LUXPOWER_LOG", str(tmp_path / "luxpower.log"))
+
+    marker = tmp_path / "ran.txt"
+    script = tmp_path / "touch.py"
+    script.write_text(
+        f"import pathlib; pathlib.Path({str(marker)!r}).write_text('ran', encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    sched = _write_test_schedule(tmp_path, str(script))
+    override = tmp_path / "jobs_override.json"
+    override.write_text(json.dumps({"disabled": ["sample_job"], "reason": "W000"}), encoding="utf-8")
+
+    rc = jr.run_job(
+        "sample_job",
+        schedule_path=str(sched),
+        override_path=str(override),
+        db_path=str(db_file),
+        locks_dir=str(tmp_path / "locks"),
+        allow_external_scripts=True,
+    )
+    assert rc == 0
+    assert not marker.exists(), "paused job must not execute"
+    rows = ldb.recent_job_runs(str(db_file), job_id="sample_job")
+    assert len(rows) == 1 and rows[0]["status"] == "skipped_paused" and rows[0]["exit_code"] is None
+
+    # Corrupt override must fail loud (never silently run a possibly paused job)
+    override.write_text("{not valid json", encoding="utf-8")
+    rc_bad = jr.run_job(
+        "sample_job",
+        schedule_path=str(sched),
+        override_path=str(override),
+        db_path=str(db_file),
+        locks_dir=str(tmp_path / "locks"),
+        allow_external_scripts=True,
+    )
+    assert rc_bad != 0
+    assert not marker.exists()
+
+
+def test_job_runner_skips_overlapping_invocation_via_cross_process_lock(tmp_path, monkeypatch):
+    from luxpower import job_runner as jr
+
+    db_file = tmp_path / "luxpower.db"
+    con = ldb.connect(str(db_file))
+    try:
+        ldb.ensure_schema(con)
+    finally:
+        con.close()
+    monkeypatch.setenv("LUXPOWER_LOG", str(tmp_path / "luxpower.log"))
+
+    locks_dir = tmp_path / "locks"
+    locks_dir.mkdir()
+    lock_file = locks_dir / "sample_job.lock"
+    ready_file = tmp_path / "lock_held.ready"
+
+    # Hold the exact same cross-platform lock from a child subprocess
+    holder_code = (
+        "import pathlib, sys, time\n"
+        f"sys.path.insert(0, {str(REPO_ROOT / 'src')!r})\n"
+        "from luxpower.job_runner import try_job_lock\n"
+        f"with try_job_lock({str(lock_file)!r}) as acquired:\n"
+        "    assert acquired\n"
+        f"    pathlib.Path({str(ready_file)!r}).write_text('ok', encoding='utf-8')\n"
+        "    time.sleep(5)\n"
+    )
+    proc = subprocess.Popen([sys.executable, "-c", holder_code])
+    try:
+        deadline = time.monotonic() + 10.0
+        while not ready_file.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert ready_file.exists(), "lock holder subprocess did not signal readiness"
+
+        script = tmp_path / "noop.py"
+        script.write_text("print('should not run')\n", encoding="utf-8")
+        sched = _write_test_schedule(tmp_path, str(script))
+
+        rc = jr.run_job(
+            "sample_job",
+            schedule_path=str(sched),
+            override_path=str(tmp_path / "none.json"),
+            db_path=str(db_file),
+            locks_dir=str(locks_dir),
+            allow_external_scripts=True,
+        )
+        assert rc == 0
+        rows = ldb.recent_job_runs(str(db_file), job_id="sample_job")
+        assert len(rows) == 1
+        assert rows[0]["status"] == "skipped_locked"
+    finally:
+        proc.terminate()
+        proc.wait(timeout=5)
+
+
+def test_job_runner_records_nonzero_exit_and_timeout(tmp_path, monkeypatch):
+    from luxpower import job_runner as jr
+
+    db_file = tmp_path / "luxpower.db"
+    con = ldb.connect(str(db_file))
+    try:
+        ldb.ensure_schema(con)
+    finally:
+        con.close()
+    monkeypatch.setenv("LUXPOWER_LOG", str(tmp_path / "luxpower.log"))
+
+    fail_script = tmp_path / "fail.py"
+    fail_script.write_text("import sys; print('boom', file=sys.stderr); sys.exit(3)\n", encoding="utf-8")
+    sched_fail = _write_test_schedule(tmp_path, str(fail_script))
+
+    rc = jr.run_job(
+        "sample_job",
+        schedule_path=str(sched_fail),
+        override_path=str(tmp_path / "none.json"),
+        db_path=str(db_file),
+        locks_dir=str(tmp_path / "locks"),
+        allow_external_scripts=True,
+    )
+    assert rc == 3
+    rows = ldb.recent_job_runs(str(db_file), job_id="sample_job")
+    assert rows[0]["status"] == "failed" and rows[0]["exit_code"] == 3
+    assert "boom" in rows[0]["stderr_tail"]
+
+    slow_script = tmp_path / "slow.py"
+    slow_script.write_text("import time; time.sleep(5)\n", encoding="utf-8")
+    sched_slow = _write_test_schedule(tmp_path, str(slow_script), timeout_s=0.2)
+    rc_to = jr.run_job(
+        "sample_job",
+        schedule_path=str(sched_slow),
+        override_path=str(tmp_path / "none.json"),
+        db_path=str(db_file),
+        locks_dir=str(tmp_path / "locks"),
+        allow_external_scripts=True,
+    )
+    assert rc_to == 124
+    rows = ldb.recent_job_runs(str(db_file), job_id="sample_job")
+    assert rows[0]["status"] == "timeout"
+
+
+# --------------------------------------------------------------------------- monitors with jobs_override.json
+
+
+def test_trial_heartbeat_and_preflight_detect_paused_jobs_from_jobs_override(tmp_path, monkeypatch):
+    from luxpower import preflight as pf
+    from luxpower import trial_heartbeat as hb
+
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    override = config_dir / "jobs_override.json"
+    override.write_text(
+        json.dumps({"disabled": ["luxpower_sim_pass1", "watch"], "reason": "W000"}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("LUXPOWER_CONFIG_DIR", str(config_dir))
+
+    paused, err = hb.paused_optimizer_jobs(cfg.schedule_file())
+    assert err is None
+    assert any("pass 1" in name.lower() or "luxpower_sim_pass1" in name.lower() for name in paused)
+
+    # Preflight collect reads schedule.json + jobs_override.json and flags paused Pass 1
+    db_file = tmp_path / "pf.db"
+    con = ldb.connect(str(db_file))
+    try:
+        ldb.ensure_schema(con)
+    finally:
+        con.close()
+    state = pf.collect(db_path=str(db_file), log_path=str(tmp_path / "no.log"), env={})
+    jobs_by_id = {j["id"]: j for j in state["jobs"]}
+    assert jobs_by_id["luxpower_sim_pass1"]["state"] == "paused"
+    assert jobs_by_id["luxpower_sim_pass2"]["state"] == "scheduled"
+    assert jobs_by_id["watch"]["state"] == "paused"
+    check_jobs = {c.key: c for c in pf.evaluate(state, "2026-11-29T09:00:00+00:00").checks}["jobs"]
+    assert check_jobs.status == "FAIL"
+    assert "luxpower_sim_pass1" in check_jobs.detail or "Pass 1" in check_jobs.detail
+
+
+@pytest.mark.parametrize(
+    "label,local_date,probe_utc,shadow_utc,review_utc",
+    [
+        # BST summer (+01:00): 00:10 BST == 23:10 UTC previous UTC day
+        ("bst_summer", (2026, 7, 15), "2026-07-14T23:10:05+00:00", "2026-07-15T08:00:05+00:00", "2026-07-15T08:20:05+00:00"),
+        # GMT winter (+00:00): 00:10 GMT == 00:10 UTC same day
+        ("gmt_winter", (2026, 1, 15), "2026-01-15T00:10:05+00:00", "2026-01-15T09:00:05+00:00", "2026-01-15T09:20:05+00:00"),
+        # Spring forward (2026-03-29): 00:10 is GMT (00:10 UTC), 09:00/09:20 are BST (08:00/08:20 UTC)
+        ("spring_forward", (2026, 3, 29), "2026-03-29T00:10:05+00:00", "2026-03-29T08:00:05+00:00", "2026-03-29T08:20:05+00:00"),
+        # Fall back (2026-10-25): 00:10 is BST (23:10 UTC Oct 24), 09:00/09:20 are GMT (09:00/09:20 UTC)
+        ("fall_back", (2026, 10, 25), "2026-10-24T23:10:05+00:00", "2026-10-25T09:00:05+00:00", "2026-10-25T09:20:05+00:00"),
+    ],
+)
+def test_verify_daily_catchup_handles_bst_and_gmt_transitions(
+    tmp_path, monkeypatch, label, local_date, probe_utc, shadow_utc, review_utc
+):
+    from luxpower import verify_daily_catchup as vdc
+
+    db_file = tmp_path / f"{label}.db"
+    con = ldb.connect(str(db_file))
+    try:
+        ldb.ensure_schema(con)
+        for job_id, utc_ts in (
+            ("forecast_plane_probe", probe_utc),
+            ("shadow_forecast", shadow_utc),
+            ("forecast_daily_review", review_utc),
+        ):
+            ldb.insert_job_run(
+                con,
+                job_id=job_id,
+                started_at=utc_ts,
+                finished_at=utc_ts,
+                duration_ms=500,
+                status="ok",
+                exit_code=0,
+                stdout_tail="ok",
+                stderr_tail="",
+                code_version="abc",
+            )
+        con.commit()
+    finally:
+        con.close()
+
+    monkeypatch.setattr(vdc, "DB", str(db_file))
+    now = dt.datetime(*local_date, 10, 0, tzinfo=TZ)
+    problems: list[str] = []
+    vdc.check_jobs(now, problems)
+    vdc.check_output_today(now, problems)
+    assert problems == [], f"{label} transition failed: {problems}"
+
+
+def test_job_runner_silent_on_success_truncation_override_precedence_and_cli(
+    tmp_path, monkeypatch, capsys
+):
+    from luxpower import job_runner as jr
+
+    db_file = tmp_path / "cli.db"
+    con = ldb.connect(str(db_file))
+    try:
+        ldb.ensure_schema(con)
+    finally:
+        con.close()
+    monkeypatch.setenv("LUXPOWER_LOG", str(tmp_path / "luxpower.log"))
+
+    # 1. silent_on_success suppresses stdout on exit 0 and truncates > MAX_OUTPUT_CHARS in DB
+    big_script = tmp_path / "big.py"
+    big_script.write_text("print('A' * 20000 + 'TAIL_MARKER')\n", encoding="utf-8")
+    sched = _write_test_schedule(tmp_path, str(big_script), silent_on_success=True)
+
+    rc = jr.run_job(
+        "sample_job",
+        schedule_path=str(sched),
+        override_path=str(tmp_path / "none.json"),
+        db_path=str(db_file),
+        locks_dir=str(tmp_path / "locks"),
+        allow_external_scripts=True,
+    )
+    assert rc == 0
+    captured = capsys.readouterr()
+    assert captured.out == "", "silent_on_success must keep stdout quiet on exit 0"
+    row = ldb.recent_job_runs(str(db_file), job_id="sample_job")[0]
+    assert len(row["stdout_tail"]) == jr.MAX_OUTPUT_CHARS
+    assert row["stdout_tail"].endswith("TAIL_MARKER\n")
+
+    # 2. Override conflict precedence: disabled beats enabled
+    override = tmp_path / "conflict.json"
+    override.write_text(
+        json.dumps({"disabled": ["sample_job"], "enabled": ["sample_job"], "reason": "pause wins"}),
+        encoding="utf-8",
+    )
+    eff = jr.effective_jobs(str(sched), str(override))
+    assert eff[0]["enabled"] is False and eff[0]["state"] == "paused"
+
+    # 3. Scheduled --prune is wired on verify_daily_catchup in config/crontab
+    crontab_text = jr.render_crontab()
+    assert "python3 bin/job_runner.py --prune verify_daily_catchup\n" in crontab_text
+
+    # 4. CLI flags: --render-crontab, --check-crontab (ok + missing), --list, --prune
+    assert jr.main(["--render-crontab"]) == 0
+    assert "bin/job_runner.py ha_sync" in capsys.readouterr().out
+    assert jr.main(["--check-crontab"]) == 0
+    assert jr.main(["--check-crontab", str(tmp_path / "missing.crontab")]) == 1
+    assert jr.main(["--list", "--override", str(tmp_path / "none.json")]) == 0
+    listed = json.loads(capsys.readouterr().out)
+    assert len(listed) == 14
+    assert jr.main(["--prune", "--db", str(db_file)]) == 0
+    assert "pruned" in capsys.readouterr().out

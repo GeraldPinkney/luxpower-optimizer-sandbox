@@ -39,7 +39,8 @@ SCHEMA_PATH = os.path.join(HERE, "docs", "db", "schema_v2.sql")
 PHASE2_SCHEMA_PATH = os.path.join(HERE, "docs", "db", "schema_phase2.sql")
 SCHEMA_V4_PATH = os.path.join(HERE, "docs", "db", "schema_v4.sql")
 SCHEMA_V5_PATH = os.path.join(HERE, "docs", "db", "schema_v5.sql")
-SCHEMA_VERSION = 5
+SCHEMA_V6_PATH = os.path.join(HERE, "docs", "db", "schema_v6.sql")
+SCHEMA_VERSION = 6
 MIN_SCHEMA_VERSION = 2
 DEFAULT_DB = _cfg.DEFAULT_DB_FILE
 DAY_GLOB = "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]"
@@ -156,11 +157,40 @@ def migrate_v5(con: sqlite3.Connection) -> int:
     return changed
 
 
-def ensure_schema(con: sqlite3.Connection) -> None:
-    """Apply the schema files, base first, then the v4 and v5 migrations.
+def migrate_v6(con: sqlite3.Connection) -> int:
+    """Bring the store to v6: standalone job_runs execution ledger (#6).
 
-    Both base scripts are idempotent (IF NOT EXISTS), so re-running also upgrades a
-    v2 database to the current version without touching a row.
+    Idempotent on purpose: CREATE TABLE/INDEX IF NOT EXISTS and version bump
+    only when below 6. Refuses to touch a store newer than SCHEMA_VERSION.
+    """
+    if schema_version(con) > SCHEMA_VERSION:
+        raise RuntimeError(f"database is schema v{schema_version(con)}, code is at v{SCHEMA_VERSION}")
+    if not os.path.exists(SCHEMA_V6_PATH):
+        raise RuntimeError(f"missing schema file: {SCHEMA_V6_PATH}")
+    had_table = bool(
+        con.execute(
+            "select 1 from sqlite_master where type='table' and name='job_runs'"
+        ).fetchone()
+    )
+    con.executescript(Path(SCHEMA_V6_PATH).read_text(encoding="utf-8"))
+    changed = 0 if had_table else 1
+    if schema_version(con) < 6:
+        con.execute("pragma user_version = 6")
+        with contextlib.suppress(sqlite3.Error):  # pre-v2 store with no migration table: version is enough
+            con.execute(
+                "insert or ignore into schema_migration (version, applied_at, description)"
+                " values (6, ?, 'standalone job_runs execution history')",
+                (dt.datetime.now(dt.UTC).isoformat(),))
+        changed = 1
+    con.commit()
+    return changed
+
+
+def ensure_schema(con: sqlite3.Connection) -> None:
+    """Apply the schema files, base first, then the v4, v5, and v6 migrations.
+
+    All schema scripts are idempotent (IF NOT EXISTS), so re-running upgrades an
+    older store to the current version without touching existing rows.
     """
     con.executescript(Path(SCHEMA_PATH).read_text(encoding="utf-8"))
     if os.path.exists(PHASE2_SCHEMA_PATH):
@@ -169,6 +199,7 @@ def ensure_schema(con: sqlite3.Connection) -> None:
     migrate_v5(con)
     if os.path.exists(SCHEMA_V5_PATH):
         con.executescript(Path(SCHEMA_V5_PATH).read_text(encoding="utf-8"))
+    migrate_v6(con)
 
 
 def parse_ts(raw):
@@ -1330,6 +1361,153 @@ def write(kind, payload, raw=None, path=None):
     if not ok:
         raise RuntimeError(f"sqlite write failed for {kind!r}")
     return ok
+
+
+# --- Standalone job_runs ledger (schema v6 / #6) ----------------------------
+
+def insert_job_run(
+    con: sqlite3.Connection,
+    *,
+    job_id: str,
+    started_at: str,
+    finished_at: str | None,
+    duration_ms: int | None,
+    status: str,
+    exit_code: int | None,
+    stdout_tail: str | None,
+    stderr_tail: str | None,
+    code_version: str | None,
+) -> int:
+    """Insert one job execution row into an open v6+ connection (caller commits)."""
+    cur = con.execute(
+        "insert into job_runs"
+        " (job_id, started_at, finished_at, duration_ms, status, exit_code,"
+        "  stdout_tail, stderr_tail, code_version)"
+        " values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            job_id,
+            started_at,
+            finished_at,
+            duration_ms,
+            status,
+            exit_code,
+            stdout_tail,
+            stderr_tail,
+            code_version,
+        ),
+    )
+    return int(cur.lastrowid or 0)
+
+
+def record_job_run(
+    path: str | None = None,
+    *,
+    job_id: str,
+    started_at: str,
+    finished_at: str | None,
+    duration_ms: int | None,
+    status: str,
+    exit_code: int | None,
+    stdout_tail: str | None,
+    stderr_tail: str | None,
+    code_version: str | None,
+) -> int | None:
+    """Persist one job run to luxpower.db without ever auto-creating or auto-migrating."""
+    target = db_path(path)
+    if not os.path.exists(target):
+        warn_once(f"job_runs write skipped: no store at {target} (run `python3 -m luxpower.db migrate`)")
+        return None
+    con = connect(target)
+    try:
+        ver = schema_version(con)
+        if ver < 6:
+            warn_once(
+                f"job_runs write skipped: {target} is schema v{ver}, needs v6 "
+                "(run `python3 -m luxpower.db migrate`)"
+            )
+            return None
+        row_id = insert_job_run(
+            con,
+            job_id=job_id,
+            started_at=started_at,
+            finished_at=finished_at,
+            duration_ms=duration_ms,
+            status=status,
+            exit_code=exit_code,
+            stdout_tail=stdout_tail,
+            stderr_tail=stderr_tail,
+            code_version=code_version,
+        )
+        con.commit()
+        return row_id
+    finally:
+        con.close()
+
+
+def recent_job_runs(
+    path: str | None = None,
+    *,
+    job_id: str | None = None,
+    since_utc: str | None = None,
+    limit: int = 100,
+) -> list[dict[str, Any]]:
+    """Read recent job_runs rows in read-only mode (newest first)."""
+    target = db_path(path)
+    if not os.path.isfile(target):
+        return []
+    uri = f"{Path(os.path.abspath(target)).as_uri()}?mode=ro"
+    con = sqlite3.connect(uri, uri=True, timeout=5.0)
+    try:
+        con.row_factory = sqlite3.Row
+        has_table = con.execute(
+            "select 1 from sqlite_master where type='table' and name='job_runs'"
+        ).fetchone()
+        if not has_table:
+            return []
+        clauses: list[str] = []
+        params: list[Any] = []
+        if job_id is not None:
+            clauses.append("job_id = ?")
+            params.append(job_id)
+        if since_utc is not None:
+            clauses.append("started_at >= ?")
+            params.append(since_utc)
+        where = f" where {' and '.join(clauses)}" if clauses else ""
+        sql = f"select * from job_runs{where} order by started_at desc, id desc limit ?"
+        params.append(int(limit))
+        return [dict(r) for r in con.execute(sql, params)]
+    finally:
+        con.close()
+
+
+def prune_job_runs(
+    con: sqlite3.Connection,
+    retention_days_by_job: dict[str, int] | None = None,
+    *,
+    default_days: int = 180,
+    now: dt.datetime | None = None,
+) -> int:
+    """Delete aged job_runs rows per job retention policy; returns rows deleted."""
+    if now is None:
+        now_utc = dt.datetime.now(dt.UTC)
+    elif now.tzinfo is None:
+        now_utc = now.replace(tzinfo=dt.UTC)
+    else:
+        now_utc = now.astimezone(dt.UTC)
+    policy = retention_days_by_job or {}
+    job_ids = [r[0] for r in con.execute("select distinct job_id from job_runs")]
+    deleted = 0
+    for jid in job_ids:
+        days = int(policy.get(jid, default_days))
+        cutoff = (now_utc - dt.timedelta(days=days)).isoformat()
+        cur = con.execute(
+            "delete from job_runs where job_id = ? and started_at < ?",
+            (jid, cutoff),
+        )
+        deleted += cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+    if deleted:
+        con.commit()
+    return deleted
 
 
 if __name__ == "__main__":

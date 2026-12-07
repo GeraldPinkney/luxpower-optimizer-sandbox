@@ -1,44 +1,59 @@
 #!/usr/bin/env python3
 """P-64 close-out check: did today's daily jobs run clean against the SQLite store?
 
-Read-only. Silent-ish by design: one short line when everything checks out, and a
-line per failing check when it does not, so the cron job's delivery is either a
-confirmation or an actionable alert. Exit 0 = all checks passed.
+Read-only. Prints one short line when everything checks out, and a line per
+failing check when it does not. Exit 0 = all checks passed.
 
-Checks
-  1. the three daily jobs completed today and none failed
-  2. no open cron incident for them
-  3. each artifact they write has a row from today in logs/luxpower.db
-  4. the phase-1 2-minute sync is still live (sync_state updated recently)
-  5. the frozen flat files have not been written to since the switch
-  6. the store holds everything the flat files hold (missing/differing = 0)
-  7. today's cron output for those jobs carries no failure markers
-
-Usage: /opt/hermes/.venv/bin/python3 tools/verify_daily_catchup.py [--json]
+Checks:
+  1. The three daily jobs completed today in `job_runs` (luxpower.db) with none failed
+  2. Each artifact they write has a row from today in `luxpower.db`
+  3. The 2-minute HA sync is still live (`sync_state` updated within 45m)
+  4. The store holds everything any legacy frozen flat files hold (missing/differing = 0)
+  5. Today's captured stdout/stderr tails in `job_runs` carry no failure markers
 """
+
+from __future__ import annotations
+
 import argparse
 import datetime as dt
 import hashlib
 import json
 import os
+import pathlib
 import re
 import sqlite3
 from zoneinfo import ZoneInfo
 
-ROOT = os.environ.get("P64_ROOT") or os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from luxpower import db as ldb  # noqa: E402
+from luxpower import config as _cfg
+from luxpower import db as ldb
 
+ROOT = os.environ.get("P64_ROOT") or _cfg.REPO_ROOT
 TZ = ZoneInfo("Europe/London")
-DB = os.environ.get("P64_DB") or os.path.join(ROOT, "logs", "luxpower.db")
-EXEC_DB = os.environ.get("P64_EXEC_DB") or "/opt/data/cron/executions.db"
-OUTPUT_DIR = os.environ.get("P64_OUTPUT_DIR") or "/opt/data/cron/output"
-STATUS_LOG = os.environ.get("P64_STATUS_LOG") or os.path.join(ROOT, "logs", "p64_catchup.log")
+_DEFAULT_DB = _cfg.DEFAULT_DB_FILE
+_DEFAULT_STATUS_LOG = os.path.join(_cfg.DEFAULT_DATA_DIR, "p64_catchup.log")
+DB = os.environ.get("P64_DB") or _DEFAULT_DB
+STATUS_LOG = os.environ.get("P64_STATUS_LOG") or _DEFAULT_STATUS_LOG
 
+
+def _db_path() -> str:
+    return _cfg.db_path(os.environ.get("P64_DB") or None, module_value=DB)
+
+
+def _status_log_path() -> str:
+    explicit = os.environ.get("P64_STATUS_LOG")
+    if explicit:
+        return explicit
+    if os.path.normpath(STATUS_LOG) != os.path.normpath(_DEFAULT_STATUS_LOG):
+        return STATUS_LOG
+    return os.path.join(_cfg.data_dir(), "p64_catchup.log")
+
+# Logical job IDs in config/schedule.json -> (display name, earliest local slot)
 JOBS = {
-    "8d9a3e13be9b": ("forecast_plane_probe", dt.time(0, 10)),
-    "7ffcd69b9010": ("luxpower_shadow_forecast", dt.time(9, 0)),
-    "8ba21e13338e": ("forecast_daily_review", dt.time(9, 20)),
+    "forecast_plane_probe": ("forecast_plane_probe", dt.time(0, 10)),
+    "shadow_forecast": ("luxpower_shadow_forecast", dt.time(9, 0)),
+    "forecast_daily_review": ("forecast_daily_review", dt.time(9, 20)),
 }
+
 # artifact -> (table, column, earliest acceptable local time today)
 FRESH = {
     "planes capture": ("forecast_planes_capture", "captured_at", dt.time(0, 10)),
@@ -48,16 +63,15 @@ FRESH = {
     "live shadow capture": ("forecast_live_shadow_capture", "captured_at", dt.time(9, 0)),
     "alt scores": ("forecast_alt_scores", "scored_at", dt.time(9, 20)),
 }
-# These are rewritten in place by the live system, so after the switch their rows
-# legitimately move on from the frozen file. Everything else is append-only: a row
-# that changes is corruption.
+
 # Post-switch the store is the only writer, so these tables legitimately diverge
-# from the frozen files: state moves every tick, and trial_log rows gained columns
-# (logged_at) that the frozen CSV never had. For these, a row that is missing is a
-# fault; a value that differs from the pre-switch file is not.
+# from any pre-switch frozen CSVs: state moves every tick, and trial_log rows
+# gained columns (logged_at) that the frozen CSV never had.
 KEYS_ONLY = {"sync_state", "heartbeat_alert_state", "virtual_battery_state", "trial_log"}
-FAILURE_MARKERS = re.compile(r"Traceback|LIVE SHADOW FAILED|^FAILED|SchemaDrift|unreadable",
-                             re.MULTILINE)
+FAILURE_MARKERS = re.compile(
+    r"Traceback|LIVE SHADOW FAILED|^FAILED|SchemaDrift|unreadable",
+    re.MULTILINE,
+)
 
 
 def parse_ts(raw):
@@ -71,48 +85,89 @@ def parse_ts(raw):
     return stamp if stamp.tzinfo else stamp.replace(tzinfo=dt.UTC)
 
 
+def _open_ro(path: str) -> sqlite3.Connection:
+    uri = f"{pathlib.Path(os.path.abspath(path)).as_uri()}?mode=ro"
+    con = sqlite3.connect(uri, uri=True, timeout=5.0)
+    con.row_factory = sqlite3.Row
+    return con
+
+
+def _today_job_runs(con: sqlite3.Connection, now_local: dt.datetime, job_id: str) -> list[dict]:
+    """Return `job_runs` rows for `job_id` falling on `now_local.date()` in Europe/London."""
+    local_midnight = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
+    # 2h buffer before local midnight guarantees BST (UTC+1) and DST spring/fall days
+    # never miss an early-morning UTC timestamp from the previous UTC date.
+    cutoff_utc = (local_midnight - dt.timedelta(hours=2)).astimezone(dt.UTC).isoformat()
+    rows = con.execute(
+        "select id, job_id, started_at, finished_at, status, exit_code, stdout_tail, stderr_tail "
+        "from job_runs where job_id = ? and started_at >= ? order by started_at desc, id desc",
+        (job_id, cutoff_utc),
+    ).fetchall()
+    out: list[dict] = []
+    for row in rows:
+        stamp = parse_ts(row["started_at"])
+        if stamp is None:
+            continue
+        if stamp.astimezone(TZ).date() == local_midnight.date():
+            item = dict(row)
+            item["_local_start"] = stamp.astimezone(TZ)
+            out.append(item)
+    return out
+
+
 def check_jobs(now, problems):
     now = now.astimezone(TZ)
-    if not os.path.exists(EXEC_DB):
-        problems.append(f"cron execution log missing at {EXEC_DB}")
+    db_file = _db_path()
+    if not os.path.exists(db_file):
+        problems.append(f"no store at {db_file}")
         return
-    con = sqlite3.connect(f"file:{EXEC_DB}?mode=ro", uri=True)
     try:
+        con = _open_ro(db_file)
+    except sqlite3.Error as exc:
+        problems.append(f"store unreadable ({exc})")
+        return
+    try:
+        has_table = con.execute(
+            "select 1 from sqlite_master where type='table' and name='job_runs'"
+        ).fetchone()
+        if not has_table:
+            problems.append("job_runs table missing (schema < v6; run migration)")
+            return
         for job_id, (name, due) in JOBS.items():
-            rows = list(con.execute(
-                "select claimed_at, status from executions where job_id=? and claimed_at >= ? "
-                "order by claimed_at desc", (job_id, now.replace(hour=0, minute=0, second=0,
-                                                                 microsecond=0).isoformat())))
-            failed = [r for r in rows if r[1] not in ("completed", "running")]
+            rows = _today_job_runs(con, now, job_id)
+            failed = [
+                r
+                for r in rows
+                if r["status"] in ("failed", "timeout")
+                or (r["exit_code"] is not None and r["exit_code"] != 0)
+            ]
             if failed:
-                problems.append(f"{name}: {len(failed)} non-completed run(s) today "
-                                f"({failed[0][1]})")
+                problems.append(
+                    f"{name}: {len(failed)} failed run(s) today ({failed[0]['status']})"
+                )
             if now.time() < due:
                 continue
-            done = [r for r in rows if r[1] == "completed"]
+            done = [r for r in rows if r["status"] == "ok"]
             if not done:
-                problems.append(f"{name}: no completed run today ({len(rows)} claim(s))")
+                if any(r["status"] == "skipped_paused" for r in rows):
+                    problems.append(f"{name}: paused today (skipped_paused)")
+                else:
+                    problems.append(f"{name}: no completed run today ({len(rows)} run(s))")
                 continue
-            starts = [parse_ts(r[0]) for r in done]
-            starts = [t.astimezone(TZ) for t in starts if t]
-            if not any(t.time() >= due for t in starts):
+            if not any(r["_local_start"].time() >= due for r in done):
                 problems.append(f"{name}: no run at/after its {due:%H:%M} slot today")
-        open_incidents = list(con.execute(
-            "select job_id, failure_type from cron_incidents where state='open'"))
-        for job_id, failure_type in open_incidents:
-            if job_id in JOBS:
-                problems.append(f"{JOBS[job_id][0]}: open cron incident ({failure_type})")
     finally:
         con.close()
 
 
 def check_freshness(now, problems):
     now = now.astimezone(TZ)
-    if not os.path.exists(DB):
-        problems.append(f"no store at {DB}")
+    db_file = _db_path()
+    if not os.path.exists(db_file):
+        problems.append(f"no store at {db_file}")
         return
     try:
-        con = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
+        con = _open_ro(db_file)
     except sqlite3.Error as exc:
         problems.append(f"store unreadable ({exc})")
         return
@@ -131,15 +186,19 @@ def check_freshness(now, problems):
                 continue
             local = stamp.astimezone(TZ)
             if local.date() != now.date() or local.time() < due:
-                problems.append(f"{label}: newest row is {local:%Y-%m-%d %H:%M}, "
-                                f"expected today at/after {due:%H:%M}")
+                problems.append(
+                    f"{label}: newest row is {local:%Y-%m-%d %H:%M}, "
+                    f"expected today at/after {due:%H:%M}"
+                )
         sync = con.execute("select updated_at from sync_state").fetchone()
         stamp = parse_ts(sync[0]) if sync else None
         if stamp is None:
             problems.append("sync_state: no row")
         elif (now - stamp.astimezone(TZ)) > dt.timedelta(minutes=45):
-            problems.append(f"sync_state: last updated {stamp.astimezone(TZ):%H:%M}, "
-                            "the 2-minute sync has stopped")
+            problems.append(
+                f"sync_state: last updated {stamp.astimezone(TZ):%H:%M}, "
+                "the 2-minute sync has stopped"
+            )
     finally:
         con.close()
 
@@ -153,9 +212,10 @@ def _digest(path):
 
 
 def check_parity(problems):
-    if not os.path.exists(DB):
+    db_file = _db_path()
+    if not os.path.exists(db_file):
         return
-    con = ldb.connect(DB)
+    con = ldb.connect(db_file)
     try:
         result, _ = ldb.parity(con, ROOT, os.path.join(ROOT, "logs"))
     finally:
@@ -168,26 +228,34 @@ def check_parity(problems):
 
 
 def check_output_today(now, problems):
-    if not os.path.isdir(OUTPUT_DIR):
+    now = now.astimezone(TZ)
+    db_file = _db_path()
+    if not os.path.exists(db_file):
         return
-    stamp = now.strftime("%Y-%m-%d")
-    for job_id, (name, _) in JOBS.items():
-        folder = os.path.join(OUTPUT_DIR, job_id)
-        if not os.path.isdir(folder):
-            continue
-        for entry in sorted(os.listdir(folder)):
-            if not entry.startswith(stamp):
-                continue
-            try:
-                with open(os.path.join(folder, entry), encoding="utf-8",
-                           errors="replace") as fh:
-                    text = fh.read()
-            except OSError:
-                continue
-            hit = FAILURE_MARKERS.search(text)
-            if hit:
-                problems.append(f"{name}: today's output contains {hit.group(0)!r} "
-                                f"({entry})")
+    try:
+        con = _open_ro(db_file)
+    except sqlite3.Error:
+        return
+    try:
+        has_table = con.execute(
+            "select 1 from sqlite_master where type='table' and name='job_runs'"
+        ).fetchone()
+        if not has_table:
+            return
+        for job_id, (name, _) in JOBS.items():
+            for row in _today_job_runs(con, now, job_id):
+                combined = "\n".join(
+                    part for part in (row.get("stdout_tail"), row.get("stderr_tail")) if part
+                )
+                if not combined:
+                    continue
+                hit = FAILURE_MARKERS.search(combined)
+                if hit:
+                    problems.append(
+                        f"{name}: today's output contains {hit.group(0)!r} (run #{row['id']})"
+                    )
+    finally:
+        con.close()
 
 
 def main(argv=None, now=None):
@@ -197,26 +265,39 @@ def main(argv=None, now=None):
 
     if now is None:
         now = dt.datetime.now(TZ)
-    problems = []
-    created = []
+    problems: list[str] = []
+    created: list[str] = []
     check_jobs(now, problems)
     check_freshness(now, problems)
     check_parity(problems)
     check_output_today(now, problems)
 
-    line = (f"P-64 close-out {now:%Y-%m-%d %H:%M}: "
-            + ("all checks passed - 3 daily jobs clean, store caught up"
-               if not problems else f"{len(problems)} problem(s): " + "; ".join(problems)))
+    line = (
+        f"P-64 close-out {now:%Y-%m-%d %H:%M}: "
+        + (
+            "all checks passed - 3 daily jobs clean, store caught up"
+            if not problems
+            else f"{len(problems)} problem(s): " + "; ".join(problems)
+        )
+    )
     try:
-        with open(STATUS_LOG, "a") as fh:
+        with open(_status_log_path(), "a", encoding="utf-8") as fh:
             fh.write(line + "\n")
     except OSError:
         pass
 
     if args.json:
-        print(json.dumps({"ok": not problems, "checked_at": now.isoformat(),
-                          "problems": problems, "baseline_created": created}, indent=1))
+        print(
+            json.dumps(
+                {
+                    "ok": not problems,
+                    "checked_at": now.isoformat(),
+                    "problems": problems,
+                    "baseline_created": created,
+                },
+                indent=1,
+            )
+        )
     else:
         print(line if not problems else "\n".join(["P-64 close-out FAILED:", *problems]))
     return 0 if not problems else 1
-
