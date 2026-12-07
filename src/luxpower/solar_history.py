@@ -30,9 +30,9 @@ def _parse_utc(raw) -> dt.datetime | None:
         if not math.isfinite(raw):
             return None
         seconds = raw / 1000.0 if abs(raw) > 1e11 else float(raw)
-        return dt.datetime.fromtimestamp(seconds, tz=dt.timezone.utc)
+        return dt.datetime.fromtimestamp(seconds, tz=dt.UTC)
     if isinstance(raw, dt.datetime):
-        return (raw if raw.tzinfo is not None else raw.replace(tzinfo=dt.timezone.utc)).astimezone(dt.timezone.utc)
+        return (raw if raw.tzinfo is not None else raw.replace(tzinfo=dt.UTC)).astimezone(dt.UTC)
     text = str(raw).strip()
     if not text:
         return None
@@ -40,11 +40,11 @@ def _parse_utc(raw) -> dt.datetime | None:
         num = float(text)
         if math.isfinite(num):
             seconds = num / 1000.0 if abs(num) > 1e11 else num
-            return dt.datetime.fromtimestamp(seconds, tz=dt.timezone.utc)
+            return dt.datetime.fromtimestamp(seconds, tz=dt.UTC)
     except ValueError:
         pass
     parsed = ldb.parse_ts(text)
-    return parsed.astimezone(dt.timezone.utc) if parsed is not None else None
+    return parsed.astimezone(dt.UTC) if parsed is not None else None
 
 
 def _require_utc(raw, field: str) -> dt.datetime:
@@ -62,7 +62,7 @@ def local_hour_to_utc(day: dt.date, hour: int) -> dt.datetime:
     if not 0 <= h <= 23:
         raise ValueError(f"hour out of range 0..23: {hour!r}")
     local = dt.datetime.combine(day, dt.time(h, 0), tzinfo=lpc.LONDON_TZ)
-    return local.astimezone(dt.timezone.utc)
+    return local.astimezone(dt.UTC)
 
 
 def rows_from_plane_capture(record: dict) -> list[dict]:
@@ -70,10 +70,7 @@ def rows_from_plane_capture(record: dict) -> list[dict]:
     generated_at = record["captured_at"]
     day = dt.date.fromisoformat(record["operating_day"])
     raw_hourly = record.get("hourly_wh_json")
-    if isinstance(raw_hourly, dict):
-        hourly = raw_hourly
-    else:
-        hourly = json.loads(raw_hourly or "{}")
+    hourly = raw_hourly if isinstance(raw_hourly, dict) else json.loads(raw_hourly or "{}")
     if not isinstance(hourly, dict):
         raise ValueError("hourly_wh_json must decode to a JSON object")
 
@@ -88,7 +85,7 @@ def rows_from_plane_capture(record: dict) -> list[dict]:
         rows.append({
             "generated_at": generated_at,
             "operating_day": lpc.operating_day_for(target_dt).isoformat(),
-            "target_ts": target_dt.astimezone(dt.timezone.utc).isoformat(),
+            "target_ts": target_dt.astimezone(dt.UTC).isoformat(),
             "plane_group": record["entry_id"],
             "model_source": "forecast.solar",
             "model_version": None,
@@ -164,7 +161,7 @@ def group_plane_rows(plane_rows: list[dict], entries, group_name: str) -> list[d
 
     matching_sorted = sorted(
         matching,
-        key=lambda r: (_parse_utc(r["generated_at"]) or dt.datetime.min.replace(tzinfo=dt.timezone.utc),
+        key=lambda r: (_parse_utc(r["generated_at"]) or dt.datetime.min.replace(tzinfo=dt.UTC),
                        r["generated_at"]),
     )
     clusters: list[list[dict]] = []
@@ -181,15 +178,15 @@ def group_plane_rows(plane_rows: list[dict], entries, group_name: str) -> list[d
     for batch in clusters:
         batch_generated_at = max(
             (r["generated_at"] for r in batch),
-            key=lambda g: (_parse_utc(g) or dt.datetime.min.replace(tzinfo=dt.timezone.utc), g),
+            key=lambda g: (_parse_utc(g) or dt.datetime.min.replace(tzinfo=dt.UTC), g),
         )
         # Keep only the latest row per (member_plane, target_ts) inside the batch.
         per_member_ts: dict[tuple[str, str], dict] = {}
         for row in batch:
             key = (row["plane_group"], row["target_ts"])
             prev = per_member_ts.get(key)
-            if prev is None or (_parse_utc(row["generated_at"]) or dt.datetime.min.replace(tzinfo=dt.timezone.utc)) >= (
-                _parse_utc(prev["generated_at"]) or dt.datetime.min.replace(tzinfo=dt.timezone.utc)
+            if prev is None or (_parse_utc(row["generated_at"]) or dt.datetime.min.replace(tzinfo=dt.UTC)) >= (
+                _parse_utc(prev["generated_at"]) or dt.datetime.min.replace(tzinfo=dt.UTC)
             ):
                 per_member_ts[key] = row
 
@@ -239,7 +236,7 @@ def yield_rows_from_lts(rows: list[dict]) -> list[dict]:
         end_dt = _parse_utc(row.get("end")) if row.get("end") is not None else None
         coverage_s = int(round((end_dt - start_dt).total_seconds())) if end_dt is not None else 3600
         out.append({
-            "timestamp": start_dt.astimezone(dt.timezone.utc).isoformat(),
+            "timestamp": start_dt.astimezone(dt.UTC).isoformat(),
             "sample_source": "ha_lts",
             "operating_day": lpc.operating_day_for(start_dt).isoformat(),
             "inverter_sn": lpc.INVERTER_SERIAL,
@@ -270,8 +267,8 @@ async def _fetch_statistics_hourly_async(env: dict, entity: str, start: dt.datet
         await ws.send(json.dumps({
             "id": msg_id,
             "type": "recorder/statistics_during_period",
-            "start_time": start.astimezone(dt.timezone.utc).isoformat(),
-            "end_time": end.astimezone(dt.timezone.utc).isoformat(),
+            "start_time": start.astimezone(dt.UTC).isoformat(),
+            "end_time": end.astimezone(dt.UTC).isoformat(),
             "statistic_ids": [entity],
             "period": "hour",
             "types": ["mean"],
@@ -395,7 +392,7 @@ def _rows_from_history_samples(samples, slots: list[dt.datetime],
     by_hour = probe.hourly_kwh(samples, start, end, tz=lpc.LONDON_TZ)
     if not by_hour:
         return {}
-    now_utc = dt.datetime.now(dt.timezone.utc)
+    now_utc = dt.datetime.now(dt.UTC)
     covered, held, slot_energy = _history_slot_stats(samples, slots, start, end, now_utc)
     is_25h_dst = len(slots) == 25
 
@@ -412,7 +409,7 @@ def _rows_from_history_samples(samples, slots: list[dt.datetime],
         kwh = slot_energy[slot] if (is_25h_dst and local_h == 1) else by_hour[local_h]
         held_s = int(round(held[slot]))
         is_held = 1 if held[slot] >= cov_s - 1e-6 else 0
-        ts_iso = slot.astimezone(dt.timezone.utc).isoformat()
+        ts_iso = slot.astimezone(dt.UTC).isoformat()
         out[ts_iso] = {
             "timestamp": ts_iso,
             "sample_source": "ha_history",
@@ -433,7 +430,7 @@ def yield_rows_for_day(day: dt.date, source: str = "auto", fetch_fn=None, *,
         raise ValueError(f"invalid yield source: {source!r}")
 
     slots = live_shadow.operating_slots(day)
-    slot_stamps = [s.astimezone(dt.timezone.utc).isoformat() for s in slots]
+    slot_stamps = [s.astimezone(dt.UTC).isoformat() for s in slots]
     slot_set = set(slot_stamps)
     start = slots[0]
     end = slots[-1] + dt.timedelta(hours=1)

@@ -8,6 +8,7 @@ time-weighted energy integration, tariff tiers and the operating-day window.
 Duplicated copies of these drifted apart once already.
 """
 
+import contextlib
 import datetime
 import fcntl
 import json
@@ -112,7 +113,7 @@ def log_event(level, event, **detail):
     level = (level or "INFO").strip().upper()
     if level not in LEVELS or LEVELS.index(level) < LEVELS.index(log_level()):
         return False
-    record = {"ts": datetime.datetime.now(datetime.timezone.utc)
+    record = {"ts": datetime.datetime.now(datetime.UTC)
                     .isoformat(timespec="seconds").replace("+00:00", "Z"),
               "level": level, "script": _log_source(), "event": event}
     record.update({k: v for k, v in detail.items() if v is not None})
@@ -299,10 +300,10 @@ def fetch_history(env, entity, start, end):
     """[(datetime_utc, float)] for entity in [start, end)."""
     q = urllib.parse.urlencode({
         "filter_entity_id": entity,
-        "end_time": end.astimezone(datetime.timezone.utc).isoformat(),
+        "end_time": end.astimezone(datetime.UTC).isoformat(),
         "minimal_response": "",
     })
-    start_iso = start.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+    start_iso = start.astimezone(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%S+00:00")
     data = ha_get(env, f"/api/history/period/{start_iso}?{q}")
     out = []
     if isinstance(data, list):
@@ -314,7 +315,7 @@ def fetch_history(env, entity, start, end):
                     continue
                 try:
                     ts = datetime.datetime.fromisoformat(ts_raw.replace("Z", "+00:00"))
-                    out.append((ts.astimezone(datetime.timezone.utc), float(raw)))
+                    out.append((ts.astimezone(datetime.UTC), float(raw)))
                 except (ValueError, TypeError):
                     continue
     out.sort(key=lambda x: x[0])
@@ -607,10 +608,8 @@ def atomic_write_json(path, obj):
             os.fsync(f.fileno())
         os.replace(tmp, path)
     except BaseException:
-        try:
+        with contextlib.suppress(OSError):
             os.unlink(tmp)
-        except OSError:
-            pass
         raise
     return path
 

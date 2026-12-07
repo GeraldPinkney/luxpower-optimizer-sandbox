@@ -55,7 +55,6 @@ def test_label_names_the_plane_settings():
 
 
 def test_capture_dedupes_per_entry_and_skips_empty_days(tmp_path):
-    cap = str(tmp_path / "cap.csv")
     entries = [("E1", resp(DAY, {10: 1000})), ("E2", resp(DAY, {})), ("E3", resp(DAY, {11: 500}))]
     planes = {"E1": {"azimuth": 180, "declination": 25, "modules_power": 4000,
                      "damping_morning": 0.0, "damping_evening": 0.0, "inverter_size": None}}
@@ -67,21 +66,18 @@ def test_capture_dedupes_per_entry_and_skips_empty_days(tmp_path):
 
 
 def test_capture_stores_forecast_total_in_kwh(tmp_path):
-    cap = str(tmp_path / "cap.csv")
     rows = probe.capture(DAY, env={}, fetch_fn=lambda e: [("E1", resp(DAY, {10: 1500, 11: 500}))], planes_fn=lambda e: {"E1": {}})
     assert rows[0]["forecast_kwh"] == 2.0, rows[0]
     assert json.loads(rows[0]["hourly_wh_json"])["10"] == 1500.0
 
 
 def test_score_splits_morning_and_evening_and_is_idempotent(tmp_path):
-    cap, sc = str(tmp_path / "cap.csv"), str(tmp_path / "score.csv")
     # forecast: 1 kWh at hour 9 (morning), 2 kWh at hour 17 (evening)
     probe.capture(DAY, env={}, fetch_fn=lambda e: [("E1", resp(DAY, {9: 1000, 17: 2000}))], planes_fn=lambda e: {"E1": {"azimuth": 180, "declination": 25,
                                                                "modules_power": 4000,
                                                                "damping_morning": 0.0,
                                                                "damping_evening": 0.0,
                                                                "inverter_size": None}})
-    start = datetime.datetime(2026, 10, 20, 2, 0, tzinfo=TZ)
     # actual: 500 W at hour 9 held to hour 10, 2000 W at 17 held to 18
     samples = [(datetime.datetime(2026, 10, 20, 9, 0, tzinfo=TZ), 500.0),
                (datetime.datetime(2026, 10, 20, 10, 0, tzinfo=TZ), 0.0),
@@ -103,7 +99,6 @@ def test_score_splits_morning_and_evening_and_is_idempotent(tmp_path):
 
 def test_group_scores_planes_as_one_forecast(tmp_path):
     """An east-west array is two planes but one forecast: the group must sum them."""
-    cap, sc = str(tmp_path / "cap.csv"), str(tmp_path / "score.csv")
     entries = [("EAST", resp(DAY, {8: 1000, 9: 500})), ("WEST", resp(DAY, {17: 2000}))]
     planes = {"EAST": {"azimuth": 90, "declination": 25, "modules_power": 2000,
                        "damping_morning": 0.0, "damping_evening": 0.0, "inverter_size": None},
@@ -129,7 +124,6 @@ def test_group_scores_planes_as_one_forecast(tmp_path):
 
 def test_group_scale_and_cap_fit_capacity_from_actuals(tmp_path):
     """Doubling a plane's kWp doubles its curve; the AC cap flattens the peak."""
-    cap, sc = str(tmp_path / "cap.csv"), str(tmp_path / "score.csv")
     # 2 kWh in one hour = 2000 W average, i.e. an unclipped hour at the cap.
     probe.capture(DAY, env={}, fetch_fn=lambda e: [("WEST", resp(DAY, {12: 2000}))], planes_fn=lambda e: {"WEST": {"azimuth": 270, "declination": 25,
                                                                 "modules_power": 2000,
@@ -149,7 +143,7 @@ def test_group_scale_and_cap_fit_capacity_from_actuals(tmp_path):
 
 def test_hourly_kwh_uses_local_hours_not_utc():
     """fetch_history returns UTC; a 22:00Z sample on BST is 23:00 local."""
-    utc = datetime.timezone.utc
+    utc = datetime.UTC
     start = datetime.datetime(2026, 10, 20, 2, 0, tzinfo=TZ)
     end = start + datetime.timedelta(hours=24)
     samples = [(datetime.datetime(2026, 10, 20, 22, 0, tzinfo=utc), 1000.0),

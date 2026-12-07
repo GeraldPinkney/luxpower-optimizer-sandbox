@@ -17,7 +17,6 @@ failure messages and the parity evidence (TASK-37).
 import csv
 import datetime
 import json
-import os
 
 from luxpower import trial_heartbeat as hb
 from luxpower import watch as w

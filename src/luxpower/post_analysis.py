@@ -75,10 +75,9 @@ def compute_metrics(
         else None
     )
     denom = exp_gbp_eff if (exp_gbp_eff is not None and exp_gbp_eff > 0) else exp_gbp
-    if denom is None or denom <= 0 or real_gbp is None:
-        realization_ratio = None
-    else:
-        realization_ratio = round(real_gbp / denom, 4)
+    realization_ratio = (
+        None if denom is None or denom <= 0 or real_gbp is None else round(real_gbp / denom, 4)
+    )
 
     return {
         "delta_solar_kwh": delta_solar,

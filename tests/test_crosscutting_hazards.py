@@ -10,11 +10,9 @@ Three families:
 * the declared column contracts - a dump or archive identifies a row's shape by its width.
 """
 import datetime
-import json
 import os
 import subprocess
 import sys
-
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -62,7 +60,7 @@ def test_two_processes_writing_at_once_both_land(tmp_path):
              for tag in ("PASS_1_MORNING", "PASS_2_EVENING")]
     results = [(p.wait(timeout=120), *p.communicate()) for p in procs]
 
-    for code, out, err in results:
+    for code, _out, err in results:
         assert code == 0, err
         assert "locked" not in err.lower(), err
     rows = ldb.history_rows(db)
@@ -95,7 +93,7 @@ def test_the_24_hour_windows_cover_a_dst_day_in_absolute_time():
     the nonexistent hour on the spring day is zero-width, the repeated hour on the autumn day
     is one window covering both passes.
     """
-    utc = datetime.timezone.utc
+    utc = datetime.UTC
 
     def day_in_utc(date):
         total = datetime.timedelta(0)
@@ -122,7 +120,7 @@ def test_the_24_hour_windows_cover_a_dst_day_in_absolute_time():
 
 def test_integrate_kwh_holds_the_last_value_and_reports_gaps():
     """Samples must already be inside the window; callers filter before calling."""
-    start = datetime.datetime(2026, 11, 13, 12, 0, tzinfo=datetime.timezone.utc)
+    start = datetime.datetime(2026, 11, 13, 12, 0, tzinfo=datetime.UTC)
     end = start + datetime.timedelta(hours=1)
 
     assert lpc.integrate_kwh([], start, end) == (0.0, 3600.0)

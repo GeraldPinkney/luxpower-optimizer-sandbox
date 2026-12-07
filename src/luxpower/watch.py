@@ -27,9 +27,6 @@ import http.cookiejar
 import json
 import os
 import subprocess
-import sys
-import tempfile
-import time
 import urllib.parse
 import urllib.request
 

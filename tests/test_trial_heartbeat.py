@@ -13,11 +13,10 @@ import os
 import sqlite3
 
 import pytest
+from heartbeat_harness import DAY, DAY1, EVENING, HEALTHY_JOBS, NOON, PAUSED_JOBS, at, both, morning, stale_soc
 
 from luxpower import db as ldb
 from luxpower import trial_heartbeat as hb
-from heartbeat_harness import (DAY, DAY1, EVENING, HEALTHY_JOBS, NOON, PAUSED_JOBS,
-                               at, both, morning, stale_soc)
 
 pytestmark = pytest.mark.usefixtures("isolated_state")
 
@@ -77,8 +76,8 @@ def test_a_paused_optimizer_job_alerts_once(heartbeat):
     seed_history(both())
     heartbeat.write_jobs(PAUSED_JOBS)
     lines, _, state = heartbeat.run(NOON)
-    assert any("jobs_paused" in l for l in lines), "a paused optimizer job alerts"
-    assert any("Pass 1 Morning" in l for l in lines), "the alert names the paused job"
+    assert any("jobs_paused" in line for line in lines), "a paused optimizer job alerts"
+    assert any("Pass 1 Morning" in line for line in lines), "the alert names the paused job"
     hb.save_state(state)
     lines2, _, _ = heartbeat.run(NOON)
     assert lines2 == [], "the same paused job does not alert twice"
@@ -93,11 +92,11 @@ def test_recovery_is_announced_and_a_recurrence_alerts(heartbeat):
     hb.save_state(alerted)
     heartbeat.write_jobs(HEALTHY_JOBS)
     lines3, _, recovered = heartbeat.run(NOON)
-    assert any("recovered - jobs_paused" in l for l in lines3), "recovery is announced"
+    assert any("recovered - jobs_paused" in line for line in lines3), "recovery is announced"
     hb.save_state(recovered)
     heartbeat.write_jobs(PAUSED_JOBS)
     lines4, _, _ = heartbeat.run(NOON)
-    assert any("jobs_paused" in l for l in lines4), "a recurrence alerts again"
+    assert any("jobs_paused" in line for line in lines4), "a recurrence alerts again"
 
 
 # --- 5. a missing pass row alerts ------------------------------------------------
@@ -106,8 +105,8 @@ def test_a_missing_pass_row_alerts(heartbeat):
     heartbeat.write_jobs(HEALTHY_JOBS)
     seed_history(morning())
     lines, _, _ = heartbeat.run(EVENING)
-    assert any("pass_missing" in l for l in lines), "a missing Pass 2 row alerts"
-    assert any("PASS_2_EVENING" in l and str(DAY) in l for l in lines), \
+    assert any("pass_missing" in line for line in lines), "a missing Pass 2 row alerts"
+    assert any("PASS_2_EVENING" in line and str(DAY) in line for line in lines), \
         "the alert says which pass and which day"
 
 
@@ -126,8 +125,8 @@ def test_a_stale_soc_alerts(heartbeat):
     heartbeat.write_jobs(HEALTHY_JOBS)
     seed_history(both())
     lines, _, _ = heartbeat.run(NOON, soc=stale_soc)
-    assert any("soc_stale" in l for l in lines), "a frozen SoC alerts"
-    assert any("81" not in l and "31.5" in l for l in lines), \
+    assert any("soc_stale" in line for line in lines), "a frozen SoC alerts"
+    assert any("81" not in line and "31.5" in line for line in lines), \
         "the alert quantifies the staleness"
 
 

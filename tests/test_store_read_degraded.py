@@ -83,5 +83,5 @@ def test_the_history_csv_contract_knows_the_v4_width():
     label, fields = lpc.schema_for_width(21)
     assert label, "a 21-wide optimizer history row has no schema version label"
     assert fields[-1] == "expected_soc_1530", fields[-1]
-    assert lpc.HISTORY_CSV_FIELDS == fields, \
+    assert fields == lpc.HISTORY_CSV_FIELDS, \
         "the current field list must be the v4 one, or a dump writes the wrong header"

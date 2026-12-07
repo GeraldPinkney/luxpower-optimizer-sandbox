@@ -23,7 +23,6 @@ import json
 import os
 import re
 import sqlite3
-import sys
 from zoneinfo import ZoneInfo
 
 ROOT = os.environ.get("P64_ROOT") or os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -69,7 +68,7 @@ def parse_ts(raw):
         stamp = dt.datetime.fromisoformat(text)
     except ValueError:
         return None
-    return stamp if stamp.tzinfo else stamp.replace(tzinfo=dt.timezone.utc)
+    return stamp if stamp.tzinfo else stamp.replace(tzinfo=dt.UTC)
 
 
 def check_jobs(now, problems):
@@ -161,7 +160,7 @@ def check_parity(problems):
         result, _ = ldb.parity(con, ROOT, os.path.join(ROOT, "logs"))
     finally:
         con.close()
-    for table, (src, missing, diffs, extra, samples) in result.items():
+    for table, (_src, missing, diffs, _extra, samples) in result.items():
         if missing:
             problems.append(f"{table}: {missing} row(s) from the frozen file are missing")
         elif diffs and table not in KEYS_ONLY:

@@ -42,7 +42,7 @@ def fresh_plan(
 ) -> dict[str, Any]:
     golden = load_fixture("planner_golden.json")
     plan = copy.deepcopy(golden[scenario_name]["plan"])
-    generated_at = (now - datetime.timedelta(minutes=age_minutes)).astimezone(datetime.timezone.utc)
+    generated_at = (now - datetime.timedelta(minutes=age_minutes)).astimezone(datetime.UTC)
     now_london = now.astimezone(LONDON)
     op_day = (
         now_london.date()
@@ -105,13 +105,16 @@ class MockInverter:
         if param in self.ignore_revert_for and any(p == param for p, _ in self.write_calls[:-1]):
             return
 
-        if self.corrupt_param_on_write is not None and param == self.corrupt_param_on_write[0]:
-            if len([p for p, _ in self.write_calls if p == param]) == 1:
-                self.state[param] = self.corrupt_param_on_write[1]
-                if self.collateral_on_write is not None and call_index == 1:
-                    col_key, col_val = self.collateral_on_write
-                    self.state[col_key] = col_val
-                return
+        if (
+            self.corrupt_param_on_write is not None
+            and param == self.corrupt_param_on_write[0]
+            and len([p for p, _ in self.write_calls if p == param]) == 1
+        ):
+            self.state[param] = self.corrupt_param_on_write[1]
+            if self.collateral_on_write is not None and call_index == 1:
+                col_key, col_val = self.collateral_on_write
+                self.state[col_key] = col_val
+            return
 
         self.state[param] = value
         if self.collateral_on_write is not None and call_index == 1:

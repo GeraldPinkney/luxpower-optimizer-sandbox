@@ -15,7 +15,6 @@ import json
 import math
 import os
 import statistics
-import sys
 import urllib.parse
 import urllib.request
 from collections import Counter
@@ -54,7 +53,7 @@ SCORE_FIELDS = ['scored_at', 'operating_day', 'data_quality', 'model_version',
 def operating_bounds(day):
     start = dt.datetime.combine(day, dt.time(2), tzinfo=LOCAL_TZ)
     end = dt.datetime.combine(day + dt.timedelta(days=1), dt.time(2), tzinfo=LOCAL_TZ)
-    return start.astimezone(dt.timezone.utc), end.astimezone(dt.timezone.utc)
+    return start.astimezone(dt.UTC), end.astimezone(dt.UTC)
 
 
 def operating_slots(day):
@@ -113,12 +112,12 @@ def parse_openmeteo(data, day):
         raise ValueError('Open-Meteo time/radiation lengths differ')
     start, end = operating_bounds(day)
     wanted: dict[str, float | None] = {slot.isoformat(): None for slot in operating_slots(day)}
-    for stamp, watts in zip(times, radiation):
+    for stamp, watts in zip(times, radiation, strict=True):
         try:
             timestamp = dt.datetime.fromisoformat(stamp.replace('Z', '+00:00'))
             if timestamp.tzinfo is None:
-                timestamp = timestamp.replace(tzinfo=dt.timezone.utc)
-            timestamp = timestamp.astimezone(dt.timezone.utc)
+                timestamp = timestamp.replace(tzinfo=dt.UTC)
+            timestamp = timestamp.astimezone(dt.UTC)
             # Open-Meteo labels each mean by the END of its preceding hour.
             slot = timestamp - dt.timedelta(hours=1)
             if slot < start or slot >= end or timestamp.minute or timestamp.second:
@@ -174,7 +173,7 @@ def fetch_forecast_solar_curve(env, day, entries_fn=None):
             hourly = opt.get_hourly_solar_forecast(env, day=local_day) or {}
             for hour, kwh in hourly.items():
                 local = dt.datetime.combine(local_day, dt.time(int(hour)), tzinfo=LOCAL_TZ)
-                stamp = local.astimezone(dt.timezone.utc).isoformat()
+                stamp = local.astimezone(dt.UTC).isoformat()
                 if local_day == day and hour < 2:
                     continue
                 if local_day != day and hour >= 2:
@@ -312,10 +311,10 @@ def fetch_solar_history_events(env, entity, start, end):
     """Read HA state changes, retaining unavailable/invalid events as gaps."""
     query = urllib.parse.urlencode({
         'filter_entity_id': entity,
-        'end_time': end.astimezone(dt.timezone.utc).isoformat(),
+        'end_time': end.astimezone(dt.UTC).isoformat(),
         'minimal_response': '',
     })
-    start_iso = start.astimezone(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S+00:00')
+    start_iso = start.astimezone(dt.UTC).strftime('%Y-%m-%dT%H:%M:%S+00:00')
     data = lpc.ha_get(env, f'/api/history/period/{start_iso}?{query}')
     if not isinstance(data, list):
         raise ValueError('invalid HA solar history response')
@@ -337,7 +336,7 @@ def fetch_solar_history_events(env, entity, start, end):
                     value = None
             except (TypeError, ValueError):
                 value = None
-            events.append((timestamp.astimezone(dt.timezone.utc), value))
+            events.append((timestamp.astimezone(dt.UTC), value))
     return sorted(events, key=lambda item: item[0])
 
 
@@ -355,7 +354,7 @@ def integrate_actual_hourly(samples, day):
                 numeric = None
         except (TypeError, ValueError):
             numeric = None
-        timestamp = ts.astimezone(dt.timezone.utc)
+        timestamp = ts.astimezone(dt.UTC)
         if timestamp <= end:
             points.append((timestamp, numeric))
     points.sort(key=lambda item: item[0])
@@ -391,7 +390,6 @@ _TABLES = {
 
 
 def _table(path):
-    from luxpower import db as ldb
     return _TABLES.get(os.path.abspath(path))
 
 
@@ -460,7 +458,7 @@ def capture_day(day, env, captures=None, scores=None, openmeteo_fn=None, solar_f
         if len(operating_slots(day)) != 24:
             notes.append('V3_DST_HOURLY_TIMEBASE_UNSUPPORTED')
     row = {
-        'captured_at': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'),
+        'captured_at': dt.datetime.now(dt.UTC).isoformat(timespec='seconds'),
         'operating_day': day.isoformat(), 'model_version': MODEL_VERSION,
         'forecast_parser_version': opt.FORECAST_PARSER_VERSION,
         'code_version': lpc.code_version(), 'forecast_group_name': group_name,
@@ -526,7 +524,7 @@ def score_day(day, env, captures=None, scores=None, history_fn=None, dry_run=Fal
     if om_pv and not om_complete:
         notes.append('OPENMETEO_PV_HOURLY_GAP')
     row = {
-        'scored_at': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'),
+        'scored_at': dt.datetime.now(dt.UTC).isoformat(timespec='seconds'),
         'operating_day': day.isoformat(), 'data_quality': 'SHADOW' if coverage else 'MISSING_ACTUAL',
         'model_version': cap.get('model_version', ''),
         'forecast_parser_version': cap.get('forecast_parser_version', ''),

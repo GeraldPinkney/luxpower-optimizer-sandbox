@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-import os, sys, json, urllib.request, urllib.error
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+
 
 def load_env():
     env = {}

@@ -20,8 +20,6 @@ the harness and are fixed here:
     state depended on how the file was started. It is an autouse fixture now.
 """
 import datetime
-import os
-import sys
 
 import pytest
 
@@ -148,9 +146,9 @@ def test_wh_period_is_preferred_over_watts(entries):
 
 def test_the_recorded_defect_plays_back_as_the_live_curve(entries):
     live = {"wh_period": {stamp(TODAY, h): wh for h, wh in
-                          zip(range(7, 19), [0, 38, 240, 522, 1037, 1513, 1770, 1813, 1559, 1148, 683, 281])}}
+                          zip(range(7, 19), [0, 38, 240, 522, 1037, 1513, 1770, 1813, 1559, 1148, 683, 281], strict=True)}}
     stale = {"wh_period": {stamp(STALE_DAY, h): wh for h, wh in
-                           zip(range(7, 19), [0, 160, 341, 489, 607, 975, 1553, 1481, 1402, 1022, 513, 115])}}
+                           zip(range(7, 19), [0, 160, 341, 489, 607, 975, 1553, 1481, 1402, 1022, 513, 115], strict=True)}}
     entries([("liveentry01", live), ("staleentry1", stale)])
     fc = lpo.get_hourly_solar_forecast({"HA_URL": "x", "HA_TOKEN": "y"}, day=TODAY)
     assert abs(sum(fc.values()) - 10.604) < 0.01, \
@@ -232,11 +230,11 @@ def load_samples():
     # hour 12: 3000 W for 10 minutes, then 0 W for 50 minutes = 0.5 kWh
     start = datetime.datetime.combine(day, datetime.time(12, 0), tzinfo=tz)
     for minute, watts in [(0, 3000.0), (10, 0.0)]:
-        samples.append(((start + datetime.timedelta(minutes=minute)).astimezone(datetime.timezone.utc), watts))
+        samples.append(((start + datetime.timedelta(minutes=minute)).astimezone(datetime.UTC), watts))
     # hour 13: 500 W steady for the hour = 0.5 kWh
     start13 = datetime.datetime.combine(day, datetime.time(13, 0), tzinfo=tz)
     for minute in (0, 30):
-        samples.append(((start13 + datetime.timedelta(minutes=minute)).astimezone(datetime.timezone.utc), 500.0))
+        samples.append(((start13 + datetime.timedelta(minutes=minute)).astimezone(datetime.UTC), 500.0))
     samples.sort()
     return samples, start
 
@@ -255,7 +253,7 @@ def test_the_load_profile_is_time_weighted_energy(load_samples, monkeypatch):
 
 def test_implausible_load_samples_are_dropped(load_samples, monkeypatch):
     _, start = load_samples
-    glitch = [(start.astimezone(datetime.timezone.utc), 40000.0)]   # 40 kW: sensor glitch
+    glitch = [(start.astimezone(datetime.UTC), 40000.0)]   # 40 kW: sensor glitch
     monkeypatch.setattr(lpc, "fetch_history", lambda env, entity, s, e: glitch)
     profile = lpo.get_historical_load_profile({"HA_URL": "x", "HA_TOKEN": "y"}, days=1)
     assert profile[12] == lpo.DEFAULT_HOURLY_LOAD_KWH[12], \

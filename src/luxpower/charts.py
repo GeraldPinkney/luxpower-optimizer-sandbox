@@ -14,6 +14,7 @@ import json
 import os
 import sys
 import urllib.request
+from zoneinfo import ZoneInfo
 
 HA_ENV_FILE = "/opt/data/.homeassistant.env"
 HTML_OUTPUT_FILE = "/opt/data/scripts/logs/luxpower_dashboard.html"
@@ -37,7 +38,8 @@ def load_ha_env(ha_env_file=None):
 
 
 from luxpower import common as lpc  # noqa: E402
-from luxpower.optimizer import get_hourly_solar_forecast, get_historical_load_profile  # noqa: E402
+from luxpower.optimizer import get_historical_load_profile, get_hourly_solar_forecast  # noqa: E402
+
 
 def fetch_data(ha_env_file=None):
     """Collect forecast, actual, load and SoC series from HA for the dashboard.
@@ -46,7 +48,7 @@ def fetch_data(ha_env_file=None):
     base_url = env["HA_URL"].rstrip("/")
     token = env["HA_TOKEN"]
 
-    now = datetime.datetime.now(datetime.timezone.utc)
+    now = datetime.datetime.now(datetime.UTC)
     today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     iso_start = today_start.strftime("%Y-%m-%dT%H:%M:%S+00:00")
 
@@ -68,7 +70,8 @@ def fetch_data(ha_env_file=None):
                             w = float(p["state"])
                             ts = datetime.datetime.fromisoformat(p["last_updated"].replace("Z", "+00:00"))
                             actual_solar_hourly[ts.hour].append(w)
-                        except (ValueError, TypeError): pass
+                        except (ValueError, TypeError):
+                            pass
     except Exception as e:
         print(f"Warning: Failed to fetch actual solar history ({e})", file=sys.stderr)
         lpc.log_event("WARNING", "chart_history_unavailable", series="actual_solar", error=str(e))
@@ -89,7 +92,8 @@ def fetch_data(ha_env_file=None):
                             w = float(p["state"])
                             ts = datetime.datetime.fromisoformat(p["last_updated"].replace("Z", "+00:00"))
                             actual_usage_hourly[ts.hour].append(w)
-                        except (ValueError, TypeError): pass
+                        except (ValueError, TypeError):
+                            pass
     except Exception as e:
         print(f"Warning: Failed to fetch actual usage history ({e})", file=sys.stderr)
         lpc.log_event("WARNING", "chart_history_unavailable", series="actual_usage", error=str(e))
@@ -110,7 +114,8 @@ def fetch_data(ha_env_file=None):
                             s = float(p["state"])
                             ts = datetime.datetime.fromisoformat(p["last_updated"].replace("Z", "+00:00"))
                             actual_soc_hourly[ts.hour].append(s)
-                        except (ValueError, TypeError): pass
+                        except (ValueError, TypeError):
+                            pass
     except Exception as e:
         print(f"Warning: Failed to fetch battery SoC history ({e})", file=sys.stderr)
         lpc.log_event("WARNING", "chart_history_unavailable", series="battery_soc", error=str(e))
@@ -237,8 +242,6 @@ def _render_svg_series(hours, forecast, actual, soc, *, x_for_hour, bar_width,
     return "".join(lines)
 
 
-from zoneinfo import ZoneInfo
-
 _LONDON_TZ = ZoneInfo("Europe/London")
 
 
@@ -246,7 +249,7 @@ def _local_hour_for_ts(ts_iso: str) -> int | None:
     try:
         dt = datetime.datetime.fromisoformat(ts_iso)
         if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=datetime.timezone.utc)
+            dt = dt.replace(tzinfo=datetime.UTC)
         return dt.astimezone(_LONDON_TZ).hour
     except (ValueError, TypeError):
         return None

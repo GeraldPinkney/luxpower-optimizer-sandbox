@@ -126,7 +126,8 @@ def test_a_v2_database_is_upgraded_in_place_without_losing_rows(tmp_path):
     con3 = sqlite3.connect(path)
     with open(SCHEMA_V2, encoding="utf-8") as fh:
         con3.executescript(fh.read())
-    con3.execute("pragma user_version = 2"); con3.execute("insert into bank_epoch(epoch) values ('v1')")
+    con3.execute("pragma user_version = 2")
+    con3.execute("insert into bank_epoch(epoch) values ('v1')")
     con3.commit()
     version_before = ldb.schema_version(con3)
     con3.close()
@@ -179,7 +180,7 @@ def test_a_v3_store_gains_the_expected_soc_column_and_keeps_its_rows(tmp_path):
 
     row = dict(con.execute("select * from optimizer_history").fetchone().__class__ and
                zip([d[0] for d in con.execute("select * from optimizer_history").description],
-                   con.execute("select * from optimizer_history").fetchone()))
+                   con.execute("select * from optimizer_history").fetchone(), strict=True))
     assert (row["physical_soc"], row["virtual_soc"]) == (42.0, 51.0), \
         f"the pre-migration row survives untouched ({row})"
     assert row["expected_soc_1530"] is None, \

@@ -12,14 +12,13 @@ cases patch with monkeypatch and read stdout through capsys instead of patching
 
 import datetime
 import os
-import sys
 from types import SimpleNamespace
 
 import pytest
 
 SCRIPTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-from luxpower import forecast_live_shadow as live_shadow  # noqa: E402
 from luxpower import common as lpc  # noqa: E402
+from luxpower import forecast_live_shadow as live_shadow  # noqa: E402
 from luxpower import shadow_forecast as sf  # noqa: E402
 
 pytestmark = pytest.mark.usefixtures("isolated_state")

@@ -23,8 +23,9 @@ from __future__ import annotations
 
 import copy
 import datetime
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable, Mapping, Sequence
+from typing import Any
 
 from luxpower import stage2_executor as s2
 from luxpower import stage2_interlocks as s2i

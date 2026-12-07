@@ -9,8 +9,6 @@ the temp dirs are pytest's tmp_path."""
 import asyncio
 import datetime
 import os
-import pathlib
-import sys
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
@@ -48,8 +46,8 @@ def test_operating_hours_are_local_02_to_next_day_02_as_utc_slots():
     start = datetime.datetime(2026, 11, 8, 2, tzinfo=ZoneInfo('Europe/London'))
     end = datetime.datetime(2026, 11, 9, 2, tzinfo=ZoneInfo('Europe/London'))
     assert len(slots) == 24
-    assert slots[0] == start.astimezone(datetime.timezone.utc)
-    assert slots[-1] + datetime.timedelta(hours=1) == end.astimezone(datetime.timezone.utc)
+    assert slots[0] == start.astimezone(datetime.UTC)
+    assert slots[-1] + datetime.timedelta(hours=1) == end.astimezone(datetime.UTC)
 
 
 def test_incumbent_curve_uses_live_forecast_group_file_and_restores_module_config(entries):
@@ -62,7 +60,7 @@ def test_incumbent_curve_uses_live_forecast_group_file_and_restores_module_confi
     with patch.object(shadow.opt, 'get_hourly_solar_forecast', side_effect=fake_forecast):
         curve = shadow.fetch_forecast_solar_curve({}, day, entries_fn=lambda _env: entries)
     assert seen == [shadow.LIVE_FORECAST_GROUPS_JSON] * 2
-    assert shadow.opt.FORECAST_GROUPS_JSON == original
+    assert original == shadow.opt.FORECAST_GROUPS_JSON
     assert len(curve) == 24
     assert sum(curve.values()) == pytest.approx(2.4)
 
@@ -77,7 +75,7 @@ def test_incumbent_omitted_hours_match_planner_zero_default_without_fabricating_
         curve = shadow.fetch_forecast_solar_curve({}, day, entries_fn=lambda _env: entries)
     assert len(curve) == 24
     assert sum(curve.values()) == pytest.approx(2.0)
-    assert sum((value == 0.0 for value in curve.values())) == 14
+    assert sum(value == 0.0 for value in curve.values()) == 14
     with patch.object(shadow.opt, 'get_hourly_solar_forecast', return_value={}):
         assert shadow.fetch_forecast_solar_curve({}, day, entries_fn=lambda _env: entries) == {}
 
@@ -100,9 +98,8 @@ def test_forecast_websocket_is_bounded_by_timeout():
     async def slow(_env):
         await asyncio.sleep(0.1)
         return []
-    with patch.object(shadow.opt, '_forecast_entries', side_effect=slow):
-        with pytest.raises(TimeoutError):
-            shadow.fetch_forecast_entries_timed({}, timeout=0.001)
+    with patch.object(shadow.opt, '_forecast_entries', side_effect=slow), pytest.raises(TimeoutError):
+        shadow.fetch_forecast_entries_timed({}, timeout=0.001)
 
 
 def test_incomplete_plane_group_refuses_to_capture(entries):
@@ -154,8 +151,6 @@ def test_openmeteo_ghi_parses_utc_energy_per_hour_and_rejects_missing():
 def test_operating_day_capture_keeps_fit_warmup_and_is_idempotent(tmp_path):
     day = datetime.date(2026, 11, 8)
     rows = []
-    tmp = str(tmp_path)
-    path = pathlib.Path(tmp) / 'capture.csv'
     first = shadow.capture_day(day, {'HA_URL': 'http://example.invalid', 'HA_TOKEN': 'dummy'},
                                captures=rows, scores=[],
                                openmeteo_fn=lambda _day: {x.isoformat(): 0.1 for x in shadow.operating_slots(_day)},
@@ -169,7 +164,6 @@ def test_operating_day_capture_keeps_fit_warmup_and_is_idempotent(tmp_path):
 
 def test_capture_freezes_actual_planner_calibration_and_raw_curve(tmp_path):
     day = datetime.date(2026, 11, 8)
-    tmp = str(tmp_path)
     with patch.object(shadow.opt, 'solar_calibration_factor', return_value=(1.2, 4, 'trial_log')):
         row = shadow.capture_day(day, {}, captures=[], scores=[],
                                  openmeteo_fn=lambda d: {x.isoformat(): 0.1 for x in shadow.operating_slots(d)},
@@ -193,9 +187,8 @@ def test_coordinates_use_explicit_env_or_ha_core_without_guessing():
          patch.object(shadow.lpc, 'ha_get') as ha:
         assert shadow.forecast_coordinates({}) == (52.0, -2.0)
         ha.assert_not_called()
-    with patch.dict(os.environ, {'HOME_LAT': '52'}, clear=True):
-        with pytest.raises(ValueError):
-            shadow.forecast_coordinates({})
+    with patch.dict(os.environ, {'HOME_LAT': '52'}, clear=True), pytest.raises(ValueError):
+        shadow.forecast_coordinates({})
 
 
 def test_live_api_request_is_utc_and_covers_the_operating_window():
@@ -230,7 +223,7 @@ def test_actual_hour_integrator_requires_full_hour_coverage():
 
 
 def test_history_reader_preserves_unavailable_event():
-    start = datetime.datetime(2026, 11, 8, 2, tzinfo=datetime.timezone.utc)
+    start = datetime.datetime(2026, 11, 8, 2, tzinfo=datetime.UTC)
     raw = [[{'last_changed': start.isoformat(), 'state': '0'},
             {'last_changed': (start + datetime.timedelta(hours=1)).isoformat(), 'state': 'unavailable'},
             {'last_changed': (start + datetime.timedelta(hours=2)).isoformat(), 'state': '50'}]]
@@ -264,7 +257,7 @@ def test_unknown_state_breaks_the_hold_until_a_valid_recovery():
 
 
 def test_malformed_capture_row_does_not_block_future_capture(tmp_path):
-    now = datetime.datetime(2026, 11, 10, 9, tzinfo=datetime.timezone.utc)
+    now = datetime.datetime(2026, 11, 10, 9, tzinfo=datetime.UTC)
     # TASK-54: seed the store directly. The row still needs its key columns
     # (captured_at, operating_day) plus one non-key column to land; the malformed
     # part is the operating day.

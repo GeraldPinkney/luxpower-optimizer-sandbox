@@ -18,7 +18,8 @@ import os
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Callable, Sequence
+from collections.abc import Callable, Sequence
+from typing import Any
 
 from luxpower import common as lpc
 from luxpower import watch as lpw

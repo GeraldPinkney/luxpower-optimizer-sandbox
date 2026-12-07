@@ -65,7 +65,7 @@ def test_grading_view_exists_after_ensure_schema(tmp_path):
         ldb.ensure_schema(con)
         assert "v_trial_grading" in {r[0] for r in con.execute(
             "select name from sqlite_master where type='view'")}
-        assert GRADING_COLUMNS <= set(_cols(con, "v_trial_grading"))
+        assert set(_cols(con, "v_trial_grading")) >= GRADING_COLUMNS
     finally:
         con.close()
 

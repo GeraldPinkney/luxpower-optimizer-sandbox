@@ -41,7 +41,7 @@ def test_helper_prices_export_at_round_trip_efficiency():
     naive = round(2.43 * G_SPREAD / 100.0, 2)
     corrected = lpo.arbitrage_savings_gbp(2.43, G_EXPORT_PEAK, G_IMPORT_OFFPEAK)
 
-    assert G_SPREAD == pytest.approx(14.397, abs=0.001), "the spread the fixture recorded"
+    assert pytest.approx(14.397, abs=0.001) == G_SPREAD, "the spread the fixture recorded"
     assert naive == 0.35, "the pre-fix arithmetic; the fixture holds exactly this"
     assert corrected == 0.25
 

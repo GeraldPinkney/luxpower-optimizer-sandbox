@@ -4,9 +4,6 @@ summary, and the idempotent run over closed days.
 
 Split out of tests/test_forecast_live_shadow.py (TASK-43). The assertions are unchanged."""
 import datetime
-import os
-import pathlib
-import sys
 from unittest.mock import patch
 
 import pytest
@@ -49,8 +46,6 @@ def test_score_day_pairs_both_forecasts_with_same_measured_hourly_curve(tmp_path
     samples = [(slots[0] - datetime.timedelta(minutes=2), 1000.0)]
     samples.extend((slot + datetime.timedelta(minutes=m), 1000.0)
                    for slot in slots for m in range(0, 60, 5))
-    tmp = str(tmp_path)
-    path = pathlib.Path(tmp) / 'score.csv'
     result = shadow.score_day(day, {'HA_URL': 'http://example.invalid', 'HA_TOKEN': 'dummy'},
                               captures=[capture], scores=[], history_fn=lambda *_args: samples)
     assert result['actual_kwh'] == 24.0
@@ -70,7 +65,6 @@ def test_score_day_marks_missing_actual_coverage_invalid_for_fit(tmp_path):
                'ghi_curve_json': __import__('json').dumps(dict.fromkeys(stamps, 0.1)),
                'openmeteo_pv_curve_json': '{}', 'ghi_kwh_m2': 2.4,
                'k_used': '', 'fit_days': 0}
-    tmp = str(tmp_path)
     result = shadow.score_day(day, {'HA_URL': 'http://example.invalid', 'HA_TOKEN': 'dummy'},
                               captures=[capture], scores=[], history_fn=lambda *_args: [])
     assert result['openmeteo_valid'] == 'false'
@@ -103,7 +97,7 @@ def test_summary_omits_duplicate_days():
 
 def test_run_scores_only_closed_window_and_is_idempotent(tmp_path):
     captured_day = datetime.date(2026, 11, 9)
-    now = datetime.datetime(2026, 11, 10, 9, tzinfo=datetime.timezone.utc)
+    now = datetime.datetime(2026, 11, 10, 9, tzinfo=datetime.UTC)
     def ghi(day):
         return {x.isoformat(): 0.1 for x in shadow.operating_slots(day)}
     def solar(_env, day):
@@ -113,9 +107,6 @@ def test_run_scores_only_closed_window_and_is_idempotent(tmp_path):
         return [(start - datetime.timedelta(minutes=2), 0.0),
                 (start + datetime.timedelta(hours=7), 1000.0),
                 (start + datetime.timedelta(hours=8), 0.0)]
-    tmp = str(tmp_path)
-    cap = str(pathlib.Path(tmp) / 'capture.csv')
-    score = str(pathlib.Path(tmp) / 'score.csv')
     shadow.capture_day(captured_day, {}, captures=[], scores=[], openmeteo_fn=ghi,
                        solar_fn=solar)
     output = shadow.run(now=now, env={'HA_URL': 'http://ha', 'HA_TOKEN': 'dummy'}, openmeteo_fn=ghi,
@@ -133,7 +124,7 @@ def test_run_scores_only_closed_window_and_is_idempotent(tmp_path):
 
 def test_duplicate_captures_are_not_scored_as_one_chosen_forecast(tmp_path):
     captured_day = datetime.date(2026, 11, 9)
-    now = datetime.datetime(2026, 11, 10, 9, tzinfo=datetime.timezone.utc)
+    now = datetime.datetime(2026, 11, 10, 9, tzinfo=datetime.UTC)
     row = shadow.capture_day(captured_day, {}, captures=[], scores=[],
                              openmeteo_fn=lambda d: {x.isoformat(): 0.1 for x in shadow.operating_slots(d)},
                              solar_fn=lambda _e, d: {x.isoformat(): 0.2 for x in shadow.operating_slots(d)})
@@ -151,8 +142,7 @@ def test_duplicate_captures_are_not_scored_as_one_chosen_forecast(tmp_path):
 
 
 def test_run_converts_aware_time_to_london_before_selecting_completed_day(tmp_path):
-    now = datetime.datetime(2026, 6, 1, 1, 30, tzinfo=datetime.timezone.utc)
-    tmp = str(tmp_path)
+    now = datetime.datetime(2026, 6, 1, 1, 30, tzinfo=datetime.UTC)
     with patch.object(shadow.lpc, 'default_operating_day', wraps=shadow.lpc.default_operating_day) as choose:
         shadow.run(now=now, env={'HA_URL': 'http://ha', 'HA_TOKEN': 'dummy'},
                    openmeteo_fn=lambda d: {x.isoformat(): 0.1 for x in shadow.operating_slots(d)},

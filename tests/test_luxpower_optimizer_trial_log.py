@@ -14,7 +14,6 @@ the module-level `OPT_HISTORY_CSV` / `TRIAL_CSV` swaps became monkeypatch, so a 
 cannot leak its test CSV into the next one; and the report section, which used to
 run against one accumulating temp file, now seeds its own rows per case.
 """
-import csv
 import datetime
 
 import pytest
@@ -23,7 +22,7 @@ from luxpower import trial_log as t
 
 pytestmark = pytest.mark.usefixtures("isolated_state")
 
-UTC = datetime.timezone.utc
+UTC = datetime.UTC
 
 STORED_ROW = {
     "operating_day": "2026-10-16", "expected_solar_kwh": "8.66", "actual_solar_kwh": "12.92",
@@ -143,8 +142,8 @@ def test_tariff_tier_across_the_flux_change():
 
 def test_trial_floor_and_breach_detection():
     assert t.TRIAL_FLOOR_PERCENT == 20.0, "trial floor constant is 20.0"
-    assert 19.9 < t.TRIAL_FLOOR_PERCENT, "19.9% counts as a breach"
-    assert not (20.1 < t.TRIAL_FLOOR_PERCENT), "20.1% does not breach"
+    assert t.TRIAL_FLOOR_PERCENT > 19.9, "19.9% counts as a breach"
+    assert not (t.TRIAL_FLOOR_PERCENT > 20.1), "20.1% does not breach"
 
 
 # --- 5. expectation parsing from the optimizer history CSV -----------------------

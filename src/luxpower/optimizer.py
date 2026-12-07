@@ -12,7 +12,6 @@ Automates morning off-peak battery grid charging and evening peak grid export ba
 
 import asyncio
 import datetime
-import http.cookiejar
 import json
 import os
 import sqlite3
@@ -260,7 +259,7 @@ def create_timestamped_backup(dest_dir=None, source=None):
                 and os.path.getsize(backup_path) == os.path.getsize(source)):
             return backup_path
         else:
-            raise IOError("Backup file size mismatch or missing after copy")
+            raise OSError("Backup file size mismatch or missing after copy")
     except Exception as e:
         print(f"Warning: Failed to create timestamped backup: {e}", file=sys.stderr)
         return None
@@ -310,7 +309,7 @@ def get_historical_load_profile(ha_env, days=28, recent_days=7, recent_weight=0.
     nothing else is discarded, because dropping real load biases the profile low.
     """
     if now is None:
-        now = datetime.datetime.now(datetime.timezone.utc)
+        now = datetime.datetime.now(datetime.UTC)
     local_tz = tz or datetime.datetime.now().astimezone().tzinfo
     start = now - datetime.timedelta(days=days)
     try:
@@ -643,10 +642,7 @@ def required_grid_charge_for(start_soc, solar_forecast, load_profile, solar_fact
             solar_kwh = solar_forecast.get(h, 0.0) * solar_factor
             load_kwh = load_profile.get(h, DEFAULT_HOUR_FALLBACK_LOAD_KWH)
             net = solar_kwh - load_kwh
-            if net >= 0:
-                e_bat = min(BATTERY_CAPACITY_KWH, e_bat + (net * ETA_CHARGE))
-            else:
-                e_bat = e_bat + (net / ETA_DISCHARGE)
+            e_bat = min(BATTERY_CAPACITY_KWH, e_bat + (net * ETA_CHARGE)) if net >= 0 else e_bat + (net / ETA_DISCHARGE)
             if e_bat < min_buffer_kwh:
                 valid = False
                 break
@@ -935,7 +931,7 @@ def _run_post_pass_charts_hook():
 def _resolve_run_now(now):
     """Normalise an injected or default clock reading into a UTC-aware datetime."""
     if now is None:
-        return datetime.datetime.now(datetime.timezone.utc)
+        return datetime.datetime.now(datetime.UTC)
     if isinstance(now, str):
         parsed = datetime.datetime.fromisoformat(now.strip().replace("Z", "+00:00"))
     elif isinstance(now, datetime.datetime):
@@ -944,7 +940,7 @@ def _resolve_run_now(now):
         raise TypeError(f"now must be datetime, ISO str, or None, got {type(now).__name__}")
     if parsed.tzinfo is None or parsed.utcoffset() is None:
         parsed = parsed.replace(tzinfo=lpc.LONDON_TZ)
-    return parsed.astimezone(datetime.timezone.utc)
+    return parsed.astimezone(datetime.UTC)
 
 
 def run_optimization(mode="PASS_1_MORNING", dry_run=True, now=None):

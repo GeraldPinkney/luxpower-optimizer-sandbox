@@ -174,8 +174,8 @@ def test_main_missing_ha_env_exits_1_and_prints_one_line(tmp_path, capsys):
 
 
 def test_optimizer_post_pass_charts_hook_is_non_fatal(monkeypatch):
-    from luxpower import optimizer as opt
     from luxpower import charts
+    from luxpower import optimizer as opt
 
     called = []
 
@@ -234,11 +234,11 @@ def test_evaluate_day_missing_p1_returns_none_expectations_and_deltas(tmp_path, 
     def fake_fetch(env, entity, start, end):
         if entity == tl.ENTITY_SOC:
             return [
-                (datetime.datetime(2026, 11, 18, 10, 0, tzinfo=datetime.timezone.utc), 40.0),
-                (datetime.datetime(2026, 11, 18, 14, 0, tzinfo=datetime.timezone.utc), 55.0),
+                (datetime.datetime(2026, 11, 18, 10, 0, tzinfo=datetime.UTC), 40.0),
+                (datetime.datetime(2026, 11, 18, 14, 0, tzinfo=datetime.UTC), 55.0),
             ]
         if entity == tl.ENTITY_SOLAR:
-            return [(datetime.datetime(2026, 11, 18, 12, 0, tzinfo=datetime.timezone.utc), 1000.0)]
+            return [(datetime.datetime(2026, 11, 18, 12, 0, tzinfo=datetime.UTC), 1000.0)]
         return []
 
     monkeypatch.setattr(pa.lpc, "fetch_history", fake_fetch)
@@ -281,8 +281,8 @@ def test_evaluate_day_no_soc_before_1530_leaves_actual_and_delta_soc_none(tmp_pa
     def fake_fetch(env, entity, start, end):
         if entity == tl.ENTITY_SOC:
             return [
-                (datetime.datetime(2026, 11, 18, 16, 0, tzinfo=datetime.timezone.utc), 50.0),
-                (datetime.datetime(2026, 11, 18, 17, 0, tzinfo=datetime.timezone.utc), 45.0),
+                (datetime.datetime(2026, 11, 18, 16, 0, tzinfo=datetime.UTC), 50.0),
+                (datetime.datetime(2026, 11, 18, 17, 0, tzinfo=datetime.UTC), 45.0),
             ]
         return []
 
@@ -313,15 +313,15 @@ def test_evaluate_day_dst_window_bounds_utc(tmp_path, monkeypatch):
     cases = [
         (
             datetime.date(2026, 3, 29),
-            datetime.datetime(2026, 3, 30, 1, 0, tzinfo=datetime.timezone.utc),
-            datetime.datetime(2026, 3, 29, 0, 0, tzinfo=datetime.timezone.utc),
-            datetime.datetime(2026, 3, 29, 23, 0, tzinfo=datetime.timezone.utc),
+            datetime.datetime(2026, 3, 30, 1, 0, tzinfo=datetime.UTC),
+            datetime.datetime(2026, 3, 29, 0, 0, tzinfo=datetime.UTC),
+            datetime.datetime(2026, 3, 29, 23, 0, tzinfo=datetime.UTC),
         ),
         (
             datetime.date(2026, 10, 25),
-            datetime.datetime(2026, 10, 26, 2, 0, tzinfo=datetime.timezone.utc),
-            datetime.datetime(2026, 10, 24, 23, 0, tzinfo=datetime.timezone.utc),
-            datetime.datetime(2026, 10, 26, 0, 0, tzinfo=datetime.timezone.utc),
+            datetime.datetime(2026, 10, 26, 2, 0, tzinfo=datetime.UTC),
+            datetime.datetime(2026, 10, 24, 23, 0, tzinfo=datetime.UTC),
+            datetime.datetime(2026, 10, 26, 0, 0, tzinfo=datetime.UTC),
         ),
     ]
 
@@ -337,9 +337,9 @@ def test_evaluate_day_dst_window_bounds_utc(tmp_path, monkeypatch):
 
         _, day_end = seen[tl.ENTITY_SOC]
         solar_start, solar_end = seen[tl.ENTITY_SOLAR]
-        assert day_end.astimezone(datetime.timezone.utc) == exp_day_end_utc
-        assert solar_start.astimezone(datetime.timezone.utc) == exp_solar_start_utc
-        assert solar_end.astimezone(datetime.timezone.utc) == exp_solar_end_utc
+        assert day_end.astimezone(datetime.UTC) == exp_day_end_utc
+        assert solar_start.astimezone(datetime.UTC) == exp_solar_start_utc
+        assert solar_end.astimezone(datetime.UTC) == exp_solar_end_utc
 
 
 def test_render_gbp_svg_negative_realized_stays_inside_plot_bounds():

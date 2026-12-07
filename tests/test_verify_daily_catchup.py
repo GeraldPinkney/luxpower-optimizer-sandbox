@@ -4,8 +4,8 @@ import json
 import os
 import sqlite3
 import sys
-import warnings
 from zoneinfo import ZoneInfo
+
 import pytest
 
 from luxpower import db as ldb
@@ -35,9 +35,9 @@ def env(tmp_path, monkeypatch):
 def test_parse_ts(env):
     assert env.parse_ts("") is None
     assert env.parse_ts(None) is None
-    assert env.parse_ts("2024-01-01T12:00:00Z") == dt.datetime(2024, 1, 1, 12, 0, tzinfo=dt.timezone.utc)
+    assert env.parse_ts("2024-01-01T12:00:00Z") == dt.datetime(2024, 1, 1, 12, 0, tzinfo=dt.UTC)
     assert env.parse_ts("2024-01-01T12:00:00+02:00") == dt.datetime(2024, 1, 1, 12, 0, tzinfo=dt.timezone(dt.timedelta(hours=2)))
-    assert env.parse_ts("2024-01-01T12:00:00") == dt.datetime(2024, 1, 1, 12, 0, tzinfo=dt.timezone.utc)
+    assert env.parse_ts("2024-01-01T12:00:00") == dt.datetime(2024, 1, 1, 12, 0, tzinfo=dt.UTC)
     assert env.parse_ts("garbage") is None
 
 def test_check_jobs(env, tmp_path):
@@ -139,10 +139,10 @@ def test_check_freshness(env, tmp_path):
     
     # fully fresh store
     con.execute("DELETE FROM forecast_planes_capture")
-    for table, col, due in env.FRESH.values():
+    for table, col, _due in env.FRESH.values():
         con.execute(f"INSERT INTO {table} ({col}) VALUES ('2024-05-02T12:00:00Z')")
     con.execute("DELETE FROM sync_state")
-    recent_sync = (now.astimezone(dt.timezone.utc) - dt.timedelta(minutes=20)).isoformat()
+    recent_sync = (now.astimezone(dt.UTC) - dt.timedelta(minutes=20)).isoformat()
     con.execute("INSERT INTO sync_state (source, updated_at) VALUES ('foo', ?)", (recent_sync,))
     con.commit()
     
@@ -206,7 +206,6 @@ def test_main(env, tmp_path, monkeypatch, capsys):
     # setup valid context so we can get everything clean
     exec_db = tmp_path / "executions.db"
     store_db = tmp_path / "luxpower.db"
-    out_dir = tmp_path / "output"
     status_log = tmp_path / "logs" / "p64_catchup.log"
     # A fixed clock: the freshness check demands rows at/after the 09:00 and 09:20 slots, so a
     # test seeded at the current wall clock passes only after 09:20 and fails before it.
@@ -226,14 +225,14 @@ def test_main(env, tmp_path, monkeypatch, capsys):
     """)
     now = fixed
     now_iso = now.isoformat()
-    for job_id in env.JOBS.keys():
+    for job_id in env.JOBS:
         con.execute("INSERT INTO executions VALUES (?, ?, ?)", (job_id, now_iso, "completed"))
     con.commit()
     con.close()
     
     con = sqlite3.connect(store_db)
     ldb.ensure_schema(con)
-    for table, col, due in env.FRESH.values():
+    for table, col, _due in env.FRESH.values():
         con.execute(f"INSERT INTO {table} ({col}) VALUES (?)", (now_iso,))
     con.execute("INSERT INTO sync_state (source, updated_at) VALUES ('foo', ?)", (now_iso,))
     con.commit()

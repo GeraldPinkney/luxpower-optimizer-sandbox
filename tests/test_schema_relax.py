@@ -1,8 +1,9 @@
-import os
 import sqlite3
+
 import pytest
-from unittest import mock
+
 from luxpower import db as ldb
+
 
 def test_v5_store_refused_by_migration(tmp_path):
     db_path = tmp_path / "test.db"
