@@ -1,14 +1,15 @@
 ---
 name: github-tracking
 description: >-
-  Use this skill when checking backlog priorities, creating issues, starting work
-  on an issue, opening/merging PRs, or closing completed work for the
-  luxpower-optimizer-sandbox repository via the gh CLI.
+  Manages GitHub Issues, branches, pull requests, CI checks, and rebase-merges
+  for GeraldPinkney/luxpower-optimizer-sandbox via the gh CLI. Use when
+  inspecting backlog priorities, creating issues, opening/merging PRs, or
+  closing completed work in the sandbox repository.
 ---
 
 # GitHub Issues & PR Workflow (Sandbox)
 
-Use the `gh` CLI to keep GitHub Issues, branches, and PRs synchronized with work in this sandbox repository.
+Use the `gh` CLI to keep GitHub Issues, branches, and PRs synchronized with work in `luxpower-optimizer-sandbox`.
 
 ## Repository Configuration
 - **Owner:** `GeraldPinkney`
@@ -16,72 +17,81 @@ Use the `gh` CLI to keep GitHub Issues, branches, and PRs synchronized with work
 - **Upstream Production Repository (`upstream`, read-only):** `GeraldPinkney/luxpower-optimizer` (`push` disabled via `no_push`)
 - **Upstream Production Board (do NOT modify from sandbox without explicit owner approval):** GitHub Project #4 `OptimusPrime`
 
-> **Sandbox isolation rule:** Always target `GeraldPinkney/luxpower-optimizer-sandbox` (`origin`). Never push to `upstream`, open issues/PRs against `GeraldPinkney/luxpower-optimizer`, or edit Project #4 `OptimusPrime` unless the owner explicitly instructs you to promote a change upstream.
+> **Sandbox isolation rule:** Always target `GeraldPinkney/luxpower-optimizer-sandbox` (`origin`). Never push to `upstream`, open issues/PRs against `GeraldPinkney/luxpower-optimizer`, or edit Project #4 `OptimusPrime` unless the owner explicitly instructs you to promote a change upstream. (Enforced deterministically by `.agents/hooks/guard_pretool.py`.)
 
 ## Prerequisites Check
 Verify authentication and required scopes (`repo`, `workflow`, `project`) before running GitHub commands:
-```powershell
+```bash
 gh auth status
 ```
 
 ## Common Operations
 
 ### 1. Inspect Open Issues & PRs
-```powershell
+```bash
 gh issue list -R GeraldPinkney/luxpower-optimizer-sandbox --state open
 gh pr list -R GeraldPinkney/luxpower-optimizer-sandbox --state open
 ```
 
 ### 2. Create an Issue
-Structure the issue body using `.github/ISSUE_TEMPLATE/task.md` (`Context`, `In Scope`, `Out of Scope`, `Safety & Invariants Check`, `Acceptance Criteria`, `Test / Verification Notes`).
+Structure the issue body using `.github/ISSUE_TEMPLATE/task.md` (or `bug.md` for defects).
 
-> **PowerShell quoting rule:** Always pipe multiline issue/PR/comment bodies via stdin using `--body-file -` instead of `--body $var`, because literal double quotes break PowerShell native argument parsing.
+> **Cross-platform quoting rule:** Always pipe multiline issue/PR/comment bodies via stdin using `--body-file -` instead of `--body "..."`, avoiding shell quoting issues on both Bash and PowerShell.
 
-```powershell
-$body = @'
+**Bash / zsh:**
+```bash
+gh issue create -R GeraldPinkney/luxpower-optimizer-sandbox --title "<concise title>" --body-file - <<'EOF'
 <body following .github/ISSUE_TEMPLATE/task.md>
-'@
-$body | gh issue create -R GeraldPinkney/luxpower-optimizer-sandbox --title "<concise title>" --body-file -
+EOF
+```
+
+**PowerShell:**
+```powershell
+@'
+<body following .github/ISSUE_TEMPLATE/task.md>
+'@ | gh issue create -R GeraldPinkney/luxpower-optimizer-sandbox --title "<concise title>" --body-file -
 ```
 
 ### 3. Start Work on an Issue
 1. Read the full issue details and comments:
-   ```powershell
+   ```bash
    gh issue view <ISSUE_NUMBER> -R GeraldPinkney/luxpower-optimizer-sandbox
    ```
 2. Ensure local `main` is clean and up to date, then cut a dedicated branch:
-   ```powershell
+   ```bash
    git checkout -b issue-<ISSUE_NUMBER>-<short-slug>
    ```
 
 ### 4. Finish & Ship Work on an Issue (After User Approval)
-1. Verify all local gates pass (see `AGENTS.md` and `issue-tdd-workflow`):
-   ```powershell
+1. Verify all local gates pass (`AGENTS.md` / `issue-tdd-workflow`):
+   ```bash
+   uv run python tests/test_fixture_integrity.py
    uv run python tests/test_repo_boundary.py
-   uv run ruff check <touched files>
+   uv run ruff check src tests bin .agents/hooks
+   uv run mypy src/luxpower
    uv run pytest -m "not live and not liveseed"
    ```
 2. Push the branch to `origin` (sandbox) and open a PR following `.github/PULL_REQUEST_TEMPLATE.md` (`Closes #<ISSUE_NUMBER>`):
-   ```powershell
+   ```bash
    git push -u origin <BRANCH_NAME>
-   $prBody = @'
+   gh pr create -R GeraldPinkney/luxpower-optimizer-sandbox --base main --head <BRANCH_NAME> --title "<conventional commit title>" --body-file - <<'EOF'
    ## Linked Issue
    Closes #<ISSUE_NUMBER>
    ...
-   '@
-   $prBody | gh pr create -R GeraldPinkney/luxpower-optimizer-sandbox --base main --head <BRANCH_NAME> --title "<conventional commit title>" --body-file -
+   EOF
    ```
+   *(On PowerShell, pipe a single-quoted here-string `@' ... '@ | gh pr create ... --body-file -`.)*
 3. Wait for GitHub Actions CI (`check`) to pass:
-   ```powershell
+   ```bash
    gh pr checks <PR_NUMBER> -R GeraldPinkney/luxpower-optimizer-sandbox --watch --fail-fast
    ```
 4. Rebase-merge the PR, delete the branch, and post a concise summary comment:
-   ```powershell
+   ```bash
    gh pr merge <PR_NUMBER> -R GeraldPinkney/luxpower-optimizer-sandbox --rebase --delete-branch
-   "Merged via #<PR_NUMBER> (CI passed). <concise summary>" | gh issue comment <ISSUE_NUMBER> -R GeraldPinkney/luxpower-optimizer-sandbox --body-file -
+   printf '%s\n' "Merged via #<PR_NUMBER> (CI passed). <concise summary>" | gh issue comment <ISSUE_NUMBER> -R GeraldPinkney/luxpower-optimizer-sandbox --body-file -
    ```
 5. Verify the issue is `CLOSED` and local `main` is clean:
-   ```powershell
+   ```bash
    gh issue view <ISSUE_NUMBER> -R GeraldPinkney/luxpower-optimizer-sandbox --json number,state,title
    git status --short
    git branch
@@ -89,7 +99,7 @@ $body | gh issue create -R GeraldPinkney/luxpower-optimizer-sandbox --title "<co
 
 ## Syncing from Upstream (Read-Only)
 To inspect or pull changes from production `GeraldPinkney/luxpower-optimizer`:
-```powershell
+```bash
 git fetch upstream
 git log --oneline main..upstream/main
 ```

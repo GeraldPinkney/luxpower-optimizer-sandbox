@@ -6,6 +6,11 @@
     "(cron contract wrapper around code that lives elsewhere), test (suite).",
     "`cron_job` must match the job that runs it, so drift fails the test in both directions."
   ],
+  ".agents/hooks/guard_pretool.py": {
+    "role": "ops",
+    "owner": "optimizer",
+    "reason": "Antigravity PreToolUse safety guard hook (blocks fixture/.env edits and upstream pushes; gates remote sandbox mutations)"
+  },
   "bin/charts.py": {
     "role": "cron_entry",
     "owner": "optimizer",
@@ -252,6 +257,11 @@
     "owner": "optimizer",
     "reason": "TASK-40 scenario harness for the trial-heartbeat suites: one tmp tree per case (history/jobs writers, state helpers, offline main()), replacing the legacy suite's shared linear tree"
   },
+  "tests/test_agent_hooks.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "Antigravity hooks.json schema and PreToolUse safety guard tests"
+  },
   "tests/test_atomic_write_json.py": {
     "role": "test",
     "owner": "optimizer",
@@ -286,6 +296,11 @@
     "role": "test",
     "owner": "optimizer",
     "reason": "P-39"
+  },
+  "tests/test_fixture_integrity.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "single-source SHA-256 golden fixture integrity gate and unit tests"
   },
   "tests/test_forecast_daily_review.py": {
     "role": "test",

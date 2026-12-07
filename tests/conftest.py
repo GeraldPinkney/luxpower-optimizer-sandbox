@@ -155,11 +155,6 @@ def pytest_sessionfinish(session, exitstatus):
     counts = {}
     for where, _ in _LEAKS:
         counts[where] = counts.get(where, 0) + 1
-    for where in ("db.py:844", "db.py:441"):
-        for w, m in _LEAKS:
-            if w == where:
-                print(f"  [{where}] {m[:150]}")
-                break
     print(f"\n\nTASK-56 GATE: {len(_LEAKS)} ResourceWarning(s) over {len(counts)} site(s):")
     for where, n in sorted(counts.items(), key=lambda kv: -kv[1]):
         print(f"  {where:34s} {n:4d}")
