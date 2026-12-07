@@ -1,0 +1,336 @@
+"""TDD suite for Issue #7: strictly read-only HTTP monitoring API (status_server.py)."""
+
+from __future__ import annotations
+
+import contextlib
+import datetime as dt
+import json
+import pathlib
+import signal
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+
+import pytest
+
+from luxpower import db as ldb
+
+
+@contextlib.contextmanager
+def _running_server(**kwargs):
+    from luxpower import status_server as ss
+
+    server = ss.create_server(host="127.0.0.1", port=0, **kwargs)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def _request(url: str, method: str = "GET") -> tuple[int, dict[str, str], bytes]:
+    req = urllib.request.Request(url, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            headers = {k.lower(): v for k, v in resp.headers.items()}
+            return resp.status, headers, resp.read()
+    except urllib.error.HTTPError as exc:
+        try:
+            headers = {k.lower(): v for k, v in exc.headers.items()}
+            return exc.code, headers, exc.read()
+        finally:
+            exc.close()
+
+
+def _seed_store(tmp_path, now_utc: dt.datetime, *, sync_age_min: int = 2) -> str:
+    db_file = str(tmp_path / "luxpower.db")
+    con = ldb.connect(db_file)
+    try:
+        ldb.ensure_schema(con)
+        con.execute("INSERT OR IGNORE INTO bank_epoch(epoch, starts_on) VALUES ('e2', '2026-11-28')")
+        sync_ts = (now_utc - dt.timedelta(minutes=sync_age_min)).isoformat()
+        con.execute(
+            "INSERT INTO sync_state (source, updated_at, last_good_at, last_good_soc, consecutive_rejections)"
+            " VALUES ('luxpower_portal', ?, ?, 62.5, 0)",
+            (sync_ts, sync_ts),
+        )
+        ldb.insert_job_run(
+            con,
+            job_id="ha_sync",
+            started_at=sync_ts,
+            finished_at=sync_ts,
+            duration_ms=250,
+            status="ok",
+            exit_code=0,
+            stdout_tail="",
+            stderr_tail="",
+            code_version="abc1234",
+        )
+        con.execute(
+            "INSERT INTO trial_log (operating_day, bank_epoch, data_quality, forecast_parser_version,"
+            " soc_err_pts, expected_export_kwh, expected_export_effective_kwh, export_err_effective_pct)"
+            " VALUES ('2026-11-28', 'e2', 'MEASURED', '3', 1.2, 3.1, 2.8, 4.0)"
+        )
+        con.commit()
+    finally:
+        con.close()
+    return db_file
+
+
+def _table_counts(db_file: str) -> dict[str, int]:
+    con = ldb.connect(db_file)
+    try:
+        tables = [
+            r[0]
+            for r in con.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+            ).fetchall()
+        ]
+        return {t: int(con.execute(f'SELECT count(*) FROM "{t}"').fetchone()[0]) for t in tables}
+    finally:
+        con.close()
+
+
+def test_all_six_endpoints_get_and_head_and_readonly_proof(tmp_path, monkeypatch):
+    from luxpower import alerts
+
+    now_utc = dt.datetime(2026, 11, 29, 9, 0, tzinfo=dt.UTC)
+    db_file = _seed_store(tmp_path, now_utc, sync_age_min=2)
+    log_file = tmp_path / "luxpower.log"
+    log_file.write_text(
+        "\n".join(
+            [
+                json.dumps({"ts": "2026-11-29T08:50:00Z", "level": "INFO", "script": "ha_sync", "event": "sync_run", "soc": 62.0}),
+                "{corrupt log line",
+                json.dumps({"ts": "2026-11-29T08:55:00Z", "level": "WARNING", "script": "watch", "event": "warn_test"}),
+                json.dumps({"ts": "2026-11-29T08:58:00Z", "level": "ERROR", "script": "charts", "event": "err_test"}),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    alerts_file = tmp_path / "alerts.jsonl"
+    alerts.append_alert(
+        alerts.build_alert_record(job_id="watch", severity="WARNING", message="active event", now=now_utc),
+        path=str(alerts_file),
+    )
+    override_file = tmp_path / "jobs_override.json"
+    override_file.write_text(
+        json.dumps({"disabled": ["luxpower_sim_pass1"], "reason": "W000"}),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setenv("LUXPOWER_GIT_SHA", "cafebabe")
+    monkeypatch.setenv("LUXPOWER_BANK_EPOCH", "e2")
+    monkeypatch.setenv("HA_TOKEN", "DO_NOT_LEAK_TOKEN")
+    monkeypatch.setenv("LUXPOWER_ALERT_WEBHOOK_URL", "https://hooks.invalid/secret?key=DO_NOT_LEAK_HOOK")
+
+    before_counts = _table_counts(db_file)
+
+    with _running_server(
+        db_path=db_file,
+        log_path=str(log_file),
+        alerts_file=str(alerts_file),
+        override_path=str(override_file),
+        clock=lambda: now_utc,
+    ) as base:
+        # 1. /health (200 healthy) + HEAD returns empty body
+        code, headers, body = _request(f"{base}/health")
+        assert code == 200
+        health = json.loads(body.decode("utf-8"))
+        assert health["ok"] is True
+        assert health["schema_version"] == ldb.SCHEMA_VERSION
+        h_code, h_headers, h_body = _request(f"{base}/health", method="HEAD")
+        assert h_code == 200 and h_body == b"" and int(h_headers["content-length"]) == len(body)
+
+        # 2. /status
+        code, _, body = _request(f"{base}/status")
+        assert code == 200
+        status = json.loads(body.decode("utf-8"))
+        assert status["git_sha"] == "cafebabe"
+        assert status["bank_epoch"] == "e2"
+        assert "luxpower_sim_pass1" in status["paused_jobs"]
+        assert status["jobs"]["ha_sync"]["status"] == "ok"
+
+        # 3. /alerts
+        code, _, body = _request(f"{base}/alerts?limit=5")
+        assert code == 200
+        al_data = json.loads(body.decode("utf-8"))
+        assert al_data["count"] == 1
+        assert al_data["alerts"][0]["job_id"] == "watch"
+
+        # 4. /preflight
+        code, _, body = _request(f"{base}/preflight")
+        assert code == 200
+        pf_data = json.loads(body.decode("utf-8"))
+        assert "checks" in pf_data and len(pf_data["checks"]) == 9
+
+        # 5. /trial
+        code, _, body = _request(f"{base}/trial")
+        assert code == 200
+        tr_data = json.loads(body.decode("utf-8"))
+        assert tr_data["stage1_gate"]["ok"] == 1
+        assert tr_data["stage1_gate"]["considered"] == 1
+        assert len(tr_data["rows"]) == 1
+
+        # 6. /logs with level filter (also skips corrupt lines cleanly)
+        code, _, body = _request(f"{base}/logs?tail=10&level=WARNING")
+        assert code == 200
+        lg_data = json.loads(body.decode("utf-8"))
+        assert [r["level"] for r in lg_data["entries"]] == ["WARNING", "ERROR"]
+
+        # Ensure secrets never appear in ANY endpoint response
+        for ep in ("/health", "/status", "/alerts", "/preflight", "/trial", "/logs"):
+            _, _, raw = _request(f"{base}{ep}")
+            text = raw.decode("utf-8")
+            assert "DO_NOT_LEAK_TOKEN" not in text, f"token leaked in {ep}"
+            assert "DO_NOT_LEAK_HOOK" not in text, f"webhook leaked in {ep}"
+
+        # Unknown route -> 404; bad query params -> 400
+        assert _request(f"{base}/nope")[0] == 404
+        assert _request(f"{base}/alerts?limit=abc")[0] == 400
+        assert _request(f"{base}/alerts?since=not-a-date")[0] == 400
+        assert _request(f"{base}/logs?level=BOGUS")[0] == 400
+
+    assert _table_counts(db_file) == before_counts, "status_server must never mutate luxpower.db"
+
+
+@pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "PROPFIND", "post"])
+def test_non_get_head_methods_rejected_with_405(tmp_path, method):
+    now_utc = dt.datetime(2026, 11, 29, 9, 0, tzinfo=dt.UTC)
+    db_file = _seed_store(tmp_path, now_utc)
+    with _running_server(db_path=db_file, clock=lambda: now_utc) as base:
+        code, headers, body = _request(f"{base}/health", method=method)
+        assert code == 405
+        assert headers.get("allow") == "GET, HEAD"
+        assert "method not allowed" in body.decode("utf-8").lower()
+
+
+def test_health_returns_503_when_db_missing_old_schema_or_sync_stale(tmp_path):
+    now_utc = dt.datetime(2026, 11, 29, 9, 0, tzinfo=dt.UTC)
+
+    # 1. Absent DB -> 503 on /health and NONE of the DB endpoints may create the DB file
+    absent = tmp_path / "absent.db"
+    with _running_server(db_path=str(absent), clock=lambda: now_utc) as base:
+        code, _, body = _request(f"{base}/health")
+        assert code == 503
+        assert json.loads(body.decode("utf-8"))["ok"] is False
+        assert _request(f"{base}/status")[0] == 200
+        assert _request(f"{base}/preflight")[0] == 200
+        assert _request(f"{base}/trial")[0] == 200
+    assert not absent.exists()
+
+    # 2. Stale ha_sync (> 45m) -> 503
+    stale_dir = tmp_path / "stale"
+    stale_dir.mkdir()
+    stale_db = _seed_store(stale_dir, now_utc, sync_age_min=60)
+    with _running_server(db_path=stale_db, clock=lambda: now_utc) as base:
+        code, _, body = _request(f"{base}/health")
+        assert code == 503
+        data = json.loads(body.decode("utf-8"))
+        assert data["ok"] is False
+        assert any("stale" in r.lower() for r in data["reasons"])
+
+    # 3. NULL last_good_at with fresh updated_at (continuous sync rejections) -> 503
+    null_dir = tmp_path / "null_good"
+    null_dir.mkdir()
+    null_db = str(null_dir / "luxpower.db")
+    con = ldb.connect(null_db)
+    try:
+        ldb.ensure_schema(con)
+        fresh_ts = (now_utc - dt.timedelta(minutes=1)).isoformat()
+        con.execute(
+            "INSERT INTO sync_state (source, updated_at, last_good_at, last_good_soc, consecutive_rejections)"
+            " VALUES ('luxpower_portal', ?, NULL, NULL, 12)",
+            (fresh_ts,),
+        )
+        con.commit()
+    finally:
+        con.close()
+    with _running_server(db_path=null_db, clock=lambda: now_utc) as base:
+        code, _, body = _request(f"{base}/health")
+        assert code == 503
+        data = json.loads(body.decode("utf-8"))
+        assert data["ok"] is False
+        assert data["ha_sync_last_good_at"] is None
+        assert any("last_good_at" in r.lower() for r in data["reasons"])
+
+    # 4. Schema mismatch (v5) -> 503
+    old_dir = tmp_path / "v5"
+    old_dir.mkdir()
+    old_db = _seed_store(old_dir, now_utc, sync_age_min=1)
+    con = ldb.connect(old_db)
+    try:
+        con.execute("PRAGMA user_version = 5")
+        con.commit()
+    finally:
+        con.close()
+    with _running_server(db_path=old_db, clock=lambda: now_utc) as base:
+        code, _, body = _request(f"{base}/health")
+        assert code == 503
+        data = json.loads(body.decode("utf-8"))
+        assert data["ok"] is False
+        assert any("schema" in r.lower() for r in data["reasons"])
+
+
+def test_cli_port_validation_and_sigterm_shutdown(tmp_path):
+    import socket
+
+    from luxpower import status_server as ss
+
+    with pytest.raises(SystemExit) as exc_info:
+        ss.main(["--port", "70000"])
+    assert exc_info.value.code == 2
+
+    if sys.platform != "win32":
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+
+        repo_root = pathlib.Path(__file__).resolve().parents[1]
+        proc = subprocess.Popen(
+            [
+                sys.executable,
+                str(repo_root / "bin" / "status_server.py"),
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(port),
+                "--db",
+                str(tmp_path / "absent.db"),
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        try:
+            deadline = time.monotonic() + 5.0
+            ready = False
+            while time.monotonic() < deadline:
+                try:
+                    code, _, _ = _request(f"http://127.0.0.1:{port}/health")
+                    if code in (200, 503):
+                        ready = True
+                        break
+                except OSError:
+                    time.sleep(0.05)
+            assert ready, "status_server subprocess did not become ready"
+            proc.send_signal(signal.SIGTERM)
+            rc = proc.wait(timeout=5)
+            assert rc == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+            if proc.stdout is not None:
+                proc.stdout.close()
+            if proc.stderr is not None:
+                proc.stderr.close()
+
+

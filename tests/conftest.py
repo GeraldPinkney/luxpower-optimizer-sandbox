@@ -45,6 +45,12 @@ def pinned_run_log(tmp_path, monkeypatch):
     """
     if not os.environ.get("LUXPOWER_LOG"):
         monkeypatch.setenv("LUXPOWER_LOG", str(tmp_path / "luxpower.log"))
+    if not os.environ.get("LUXPOWER_ALERTS_FILE"):
+        monkeypatch.setenv("LUXPOWER_ALERTS_FILE", str(tmp_path / "alerts.jsonl"))
+    if not os.environ.get("LUXPOWER_STATUS_FILE"):
+        monkeypatch.setenv("LUXPOWER_STATUS_FILE", str(tmp_path / "status.json"))
+    monkeypatch.delenv("LUXPOWER_HA_NOTIFY_SERVICE", raising=False)
+    monkeypatch.delenv("LUXPOWER_ALERT_WEBHOOK_URL", raising=False)
 
 
 @pytest.fixture

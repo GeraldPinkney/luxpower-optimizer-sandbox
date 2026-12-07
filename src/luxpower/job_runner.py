@@ -31,6 +31,7 @@ from collections.abc import Iterator
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from luxpower import alerts as _alerts
 from luxpower import common as lpc
 from luxpower import config as _cfg
 from luxpower import db as ldb
@@ -135,6 +136,7 @@ def load_schedule(path: str | None = None) -> dict[str, Any]:
         tier = int(entry.get("tier", 3))
         enabled = _require_bool(entry, "enabled", True, job_id)
         silent_on_success = _require_bool(entry, "silent_on_success", False, job_id)
+        alert_on_stdout = _require_bool(entry, "alert_on_stdout", False, job_id)
         prune = _require_bool(entry, "prune", False, job_id)
         timeout_s = float(entry.get("timeout_s", DEFAULT_TIMEOUT_S))
         if timeout_s <= 0:
@@ -154,6 +156,7 @@ def load_schedule(path: str | None = None) -> dict[str, Any]:
                 "enabled": enabled,
                 "timeout_s": timeout_s,
                 "silent_on_success": silent_on_success,
+                "alert_on_stdout": alert_on_stdout,
                 "prune": prune,
                 "retention_days": retention_days,
             }
@@ -359,6 +362,88 @@ def _retention_map(jobs: list[dict[str, Any]]) -> dict[str, int]:
     return {j["id"]: int(j.get("retention_days", DEFAULT_RETENTION_DAYS)) for j in jobs}
 
 
+_WARNING_RE = re.compile(
+    r"(?:⚠️|\bunrecovered\b|\bunresolved\b|\bcheck_failed\b|\bfailed\b|trial heartbeat\s*\[)",
+    re.IGNORECASE,
+)
+_RECOVERY_RE = re.compile(
+    r"(?:✅|\brecovered\b|\bknown fault cleared\b|\bcleared\b)",
+    re.IGNORECASE,
+)
+
+
+def _classify_stdout_severity(message: str) -> str:
+    """Return INFO only when stdout is purely a recovery/cleared notice; WARNING otherwise."""
+    if _WARNING_RE.search(message):
+        return "WARNING"
+    non_empty = [ln for ln in message.splitlines() if ln.strip()]
+    top_level = [ln for ln in non_empty if not ln[:1].isspace()] or non_empty
+    if top_level and all(_RECOVERY_RE.search(ln) for ln in top_level):
+        return "INFO"
+    return "WARNING"
+
+
+def _maybe_emit_alert_and_refresh_status(
+    *,
+    job: dict[str, Any],
+    status: str,
+    exit_code: int | None,
+    stdout_tail: str,
+    stderr_tail: str,
+    code_ver: str,
+    finished_dt: dt.datetime,
+    db_path: str | None,
+    schedule_path: str | None,
+    override_path: str | None,
+) -> None:
+    """Emit standalone alert when warranted and atomically refresh `status.json`.
+
+    Never raises: alert transport or status-file I/O failures must never mask a
+    job's captured output or exit code.
+    """
+    job_id = str(job["id"])
+    try:
+        if status in ("failed", "timeout"):
+            body = (
+                stderr_tail.strip()
+                or stdout_tail.strip()
+                or f"job {job_id} exited with status={status} exit_code={exit_code}"
+            )
+            _alerts.emit_alert(
+                job_id=job_id,
+                severity="ERROR",
+                message=body,
+                exit_code=exit_code,
+                status=status,
+                code_version=code_ver,
+                now=finished_dt,
+            )
+        elif status == "ok" and job.get("alert_on_stdout") and stdout_tail.strip():
+            body = stdout_tail.strip()
+            _alerts.emit_alert(
+                job_id=job_id,
+                severity=_classify_stdout_severity(body),
+                message=body,
+                exit_code=exit_code,
+                status=status,
+                code_version=code_ver,
+                now=finished_dt,
+            )
+    except Exception as exc:  # noqa: BLE001 - alert failure must not mask child result
+        lpc.log_event("ERROR", "job_runner_alert_error", job_id=job_id, error_type=type(exc).__name__)
+
+    try:
+        snap = _alerts.build_status_snapshot(
+            db_path=db_path,
+            schedule_path=schedule_path,
+            override_path=override_path,
+            now=finished_dt,
+        )
+        _alerts.write_status_snapshot(snap)
+    except Exception as exc:  # noqa: BLE001 - status refresh failure must not mask child result
+        lpc.log_event("ERROR", "job_runner_status_error", job_id=job_id, error_type=type(exc).__name__)
+
+
 def run_job(
     job_id: str,
     *,
@@ -376,6 +461,16 @@ def run_job(
     except (OSError, ValueError) as exc:
         print(f"job_runner: configuration error for {job_id}: {exc}", file=sys.stderr)
         lpc.log_event("ERROR", "job_runner_config_error", job_id=job_id, error=str(exc))
+        try:
+            snap = _alerts.build_status_snapshot(
+                db_path=db_path,
+                schedule_path=schedule_path,
+                override_path=override_path,
+                now=_utc_now(now),
+            )
+            _alerts.write_status_snapshot(snap)
+        except Exception as snap_exc:  # noqa: BLE001 - status refresh must not mask config error
+            lpc.log_event("ERROR", "job_runner_status_error", job_id=job_id, error_type=type(snap_exc).__name__)
         return 2
 
     by_id = {j["id"]: j for j in jobs}
@@ -404,6 +499,18 @@ def run_job(
             level="INFO",
             extra_log={"reason": job.get("paused_reason", "")},
         )
+        _maybe_emit_alert_and_refresh_status(
+            job=job,
+            status="skipped_paused",
+            exit_code=None,
+            stdout_tail="",
+            stderr_tail="",
+            code_ver=code_ver,
+            finished_dt=started_dt,
+            db_path=db_path,
+            schedule_path=schedule_path,
+            override_path=override_path,
+        )
         return 0
 
     lock_root = _cfg.locks_dir(locks_dir)
@@ -424,12 +531,25 @@ def run_job(
                     code_ver=code_ver,
                     level="WARNING",
                 )
+                _maybe_emit_alert_and_refresh_status(
+                    job=job,
+                    status="skipped_locked",
+                    exit_code=None,
+                    stdout_tail="",
+                    stderr_tail="",
+                    code_ver=code_ver,
+                    finished_dt=started_dt,
+                    db_path=db_path,
+                    schedule_path=schedule_path,
+                    override_path=override_path,
+                )
                 return 0
 
             try:
                 script_path = _resolve_script(job["script"], allow_external=allow_external_scripts)
             except (OSError, ValueError) as exc:
                 print(f"job_runner: script error for {job_id}: {exc}", file=sys.stderr)
+                err_tail = _tail(str(exc))
                 _persist_and_log(
                     db_path=db_path,
                     job_id=job_id,
@@ -439,9 +559,21 @@ def run_job(
                     status="failed",
                     exit_code=2,
                     stdout_tail="",
-                    stderr_tail=_tail(str(exc)),
+                    stderr_tail=err_tail,
                     code_ver=code_ver,
                     level="ERROR",
+                )
+                _maybe_emit_alert_and_refresh_status(
+                    job=job,
+                    status="failed",
+                    exit_code=2,
+                    stdout_tail="",
+                    stderr_tail=err_tail,
+                    code_ver=code_ver,
+                    finished_dt=started_dt,
+                    db_path=db_path,
+                    schedule_path=schedule_path,
+                    override_path=override_path,
                 )
                 return 2
 
@@ -458,11 +590,12 @@ def run_job(
                     timeout=job["timeout_s"],
                 )
                 duration_ms = max(0, int(round((time.monotonic() - t0) * 1000)))
-                finished_iso = (
+                finished_dt = (
                     started_dt + dt.timedelta(milliseconds=duration_ms)
                     if now is not None
                     else dt.datetime.now(dt.UTC)
-                ).isoformat()
+                )
+                finished_iso = finished_dt.isoformat()
                 exit_code = int(proc.returncode)
                 status = "ok" if exit_code == 0 else "failed"
                 stdout_tail = _tail(proc.stdout)
@@ -470,11 +603,12 @@ def run_job(
                 level = "INFO" if exit_code == 0 else "ERROR"
             except subprocess.TimeoutExpired as exc:
                 duration_ms = max(0, int(round((time.monotonic() - t0) * 1000)))
-                finished_iso = (
+                finished_dt = (
                     started_dt + dt.timedelta(milliseconds=duration_ms)
                     if now is not None
                     else dt.datetime.now(dt.UTC)
-                ).isoformat()
+                )
+                finished_iso = finished_dt.isoformat()
                 exit_code = 124
                 status = "timeout"
                 raw_out = (
@@ -518,6 +652,19 @@ def run_job(
                 except Exception as exc:  # noqa: BLE001 - prune failure must not mask child result
                     print(f"job_runner: prune error after {job_id}: {exc}", file=sys.stderr)
                     lpc.log_event("ERROR", "job_run_prune_error", job_id=job_id, error=str(exc))
+
+            _maybe_emit_alert_and_refresh_status(
+                job=job,
+                status=status,
+                exit_code=exit_code,
+                stdout_tail=stdout_tail,
+                stderr_tail=stderr_tail,
+                code_ver=code_ver,
+                finished_dt=finished_dt,
+                db_path=db_path,
+                schedule_path=schedule_path,
+                override_path=override_path,
+            )
 
             emit_output = exit_code != 0 or not job["silent_on_success"]
             if emit_output:
