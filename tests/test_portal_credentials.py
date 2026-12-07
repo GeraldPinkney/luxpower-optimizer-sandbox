@@ -79,7 +79,7 @@ def test_world_readable_file_is_called_out(tmp_path):
     with redirect_stderr(buf):
         lpc.load_portal_env(loose)
     assert "600" in buf.getvalue(), f"a world-readable file is called out {buf.getvalue()}"
-    source = pathlib.Path(SCRIPTS, "src", "luxpower", "common.py").read_text()
+    source = pathlib.Path(SCRIPTS, "src", "luxpower", "common.py").read_text(encoding="utf-8")
     assert SECRET not in buf.getvalue() and SECRET not in source, \
         "no message ever contains the value"
 

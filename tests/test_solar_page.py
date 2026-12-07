@@ -617,7 +617,7 @@ def test_state_path_uses_data_dir_independently_of_luxpower_log(tmp_path, monkey
     assert sp.state_path() == str(tmp_path / "data_root" / "solar_publish_state.json")
 
     monkeypatch.delenv("LUXPOWER_DATA_DIR", raising=False)
-    assert sp.state_path() == "/opt/data/scripts/logs/solar_publish_state.json"
+    assert sp.state_path() == os.path.join("/opt/data/scripts/logs", "solar_publish_state.json")
 
 
 def test_subprocess_exit_codes_for_publish_failure_vs_unable_to_run(tmp_path):

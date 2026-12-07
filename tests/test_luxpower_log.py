@@ -13,11 +13,13 @@ happened to deliver a message. These cases pin the contract:
   * nothing is written to stdout or stderr, and a write failure is swallowed so a
     diagnostic can never take down the job it describes.
 """
+import errno
 import json
 import os
 import subprocess
 import sys
 import textwrap
+import types
 
 import pytest
 
@@ -109,7 +111,7 @@ def test_the_path_follows_the_data_dir_when_no_file_is_named(tmp_path, monkeypat
 def test_the_canonical_dir_is_the_deployment_logs_directory(monkeypatch):
     monkeypatch.delenv("LUXPOWER_LOG", raising=False)
     monkeypatch.delenv("LUXPOWER_DATA_DIR", raising=False)
-    assert lpc.log_path() == "/opt/data/scripts/logs/luxpower.log"
+    assert lpc.log_path() == os.path.join("/opt/data/scripts/logs", "luxpower.log")
 
 
 def test_an_unwritable_path_is_swallowed_not_raised(tmp_path, monkeypatch):
@@ -242,3 +244,64 @@ def test_a_healthy_run_logs_one_info_record_and_stays_silent(sync_module, capsys
     assert record["level"] == "INFO" and record["ok"] is True, record
     assert record["soc"] == 68 and record["vbat"] == 52.2, record
     assert record["published"] == 8 and record["sensors"] == 8, record
+
+
+# --- Windows msvcrt lock fallback -------------------------------------------------
+
+def _fake_msvcrt(locking_fn):
+    return types.SimpleNamespace(LK_NBLCK=2, LK_UNLCK=0, locking=locking_fn)
+
+
+def test_file_lock_uses_msvcrt_fallback_when_fcntl_unavailable(log_dir, monkeypatch):
+    calls = []
+
+    def fake_locking(fd, mode, nbytes):
+        calls.append((os.lseek(fd, 0, os.SEEK_CUR), mode, nbytes))
+
+    monkeypatch.setattr(lpc, "fcntl", None)
+    monkeypatch.setattr(lpc, "msvcrt", _fake_msvcrt(fake_locking))
+    assert lpc.log_event("INFO", "win_ok", val=1) is True
+    assert calls == [(0, 2, 1), (0, 0, 1)]
+    records = lines(log_dir / "luxpower.log")
+    assert len(records) == 1 and records[0]["event"] == "win_ok"
+
+
+def test_file_lock_msvcrt_retries_contention_then_succeeds(log_dir, monkeypatch):
+    attempts = {"lock": 0, "unlock": 0}
+
+    def fake_locking(fd, mode, nbytes):
+        if mode == 2:
+            attempts["lock"] += 1
+            if attempts["lock"] < 3:
+                raise OSError(errno.EACCES, "locked by sibling worker")
+        else:
+            attempts["unlock"] += 1
+
+    monkeypatch.setattr(lpc, "fcntl", None)
+    monkeypatch.setattr(lpc, "msvcrt", _fake_msvcrt(fake_locking))
+    monkeypatch.setattr(lpc.time, "sleep", lambda _s: None)
+    assert lpc.log_event("INFO", "win_retry") is True
+    assert attempts == {"lock": 3, "unlock": 1}
+    assert [r["event"] for r in lines(log_dir / "luxpower.log")] == ["win_retry"]
+
+
+def test_file_lock_msvcrt_timeout_returns_false_cleanly(log_dir, monkeypatch):
+    clock = {"now": 0.0}
+    unlocks = []
+
+    def fake_monotonic():
+        clock["now"] += 1.0
+        return clock["now"]
+
+    def always_locked(fd, mode, nbytes):
+        if mode == 2:
+            raise OSError(errno.EDEADLK, "persistent lock contention")
+        unlocks.append((mode, nbytes))
+
+    monkeypatch.setattr(lpc, "fcntl", None)
+    monkeypatch.setattr(lpc, "msvcrt", _fake_msvcrt(always_locked))
+    monkeypatch.setattr(lpc.time, "monotonic", fake_monotonic)
+    monkeypatch.setattr(lpc.time, "sleep", lambda _s: None)
+    assert lpc.log_event("ERROR", "win_timeout") is False
+    assert unlocks == []
+    assert lines(log_dir / "luxpower.log") == []

@@ -166,7 +166,8 @@ def test_ensure_schema_never_lowers_the_stamp(tmp_path):
 
 
 def test_a_killed_migration_can_be_rerun_without_losing_history(tmp_path):
-    import selectors
+    import queue
+    import threading
     path = _store_at(tmp_path, 3)
     con = ldb.connect(path)
     try:
@@ -190,19 +191,31 @@ db.migrate_v4(con)
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             env=dict(os.environ, PYTHONPATH=os.path.join(ROOT, "src")),
                             text=True)
+    lines_q: queue.Queue[str] = queue.Queue()
+
+    def _read_marker() -> None:
+        assert proc.stdout is not None
+        lines_q.put(proc.stdout.readline())
+
+    reader = threading.Thread(target=_read_marker, daemon=True)
+    reader.start()
     try:
-        with selectors.DefaultSelector() as selector:
-            selector.register(proc.stdout, selectors.EVENT_READ)
-            assert selector.select(timeout=15), 'migration never reached interruption point'
-            assert proc.stdout.readline().strip() == 'between-drop-and-create'
+        try:
+            marker = lines_q.get(timeout=15)
+        except queue.Empty:
+            raise AssertionError('migration never reached interruption point') from None
+        reader.join(timeout=5)
+        assert marker.strip() == 'between-drop-and-create'
         proc.kill()
         proc.communicate(timeout=15)
     finally:
         if proc.poll() is None:
             proc.kill()
-            proc.communicate(timeout=15)
+            proc.wait(timeout=15)
+        reader.join(timeout=5)
         for stream in (proc.stdin, proc.stdout, proc.stderr):
-            stream.close()
+            if stream is not None:
+                stream.close()
     assert _version(path) == 3
     assert _view_columns(path) == []
     res = _run('migrate', '--db', path)
