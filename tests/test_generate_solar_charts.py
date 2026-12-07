@@ -222,7 +222,7 @@ def test_dashboard_writes_the_file_and_never_uploads(monkeypatch, tmp_path):
     gsc.generate_html_dashboard(_data(), output_file=str(out))
     assert attempts == [], "the dashboard must not PUT to Nextcloud"
 
-    html = out.read_text()
+    html = out.read_text(encoding="utf-8")
     assert html.startswith("<!DOCTYPE html>")
     assert html.rstrip().endswith("</html>")
     assert "12.00 kWh" in html, "forecast solar total (24 x 0.5)"
@@ -243,7 +243,7 @@ def test_dashboard_says_na_when_there_is_no_soc(monkeypatch, tmp_path):
     gsc.generate_html_dashboard(_data(actual_soc={h: None for h in range(24)}), output_file=str(out))
     assert attempts == [], "the dashboard must not PUT to Nextcloud"
 
-    html = out.read_text()
+    html = out.read_text(encoding="utf-8")
     assert ">N/A</div>" in html, "no SoC data must not be rendered as a number"
     assert "50.0%" not in html, "the old 50.0 fallback is gone"
     assert 'class="line-soc"' not in html, "no line without points"
@@ -256,7 +256,7 @@ def test_dashboard_shows_the_latest_measured_soc(monkeypatch, tmp_path):
     gsc.generate_html_dashboard(_data(actual_soc={10: 61.0, 11: None, 12: 55.5}), output_file=str(out))
     assert attempts == [], "the dashboard must not PUT to Nextcloud"
 
-    html = out.read_text()
+    html = out.read_text(encoding="utf-8")
     assert ">55.5%</div>" in html, "the last non-None hour wins"
     assert ">61.0%</div>" not in html
 
@@ -366,7 +366,7 @@ def test_the_dashboard_stamps_the_local_zone(monkeypatch, tmp_path):
 
     gsc.generate_html_dashboard(_data(), output_file=str(out))
 
-    html = out.read_text()
+    html = out.read_text(encoding="utf-8")
     assert f"Generated: {gsc.generated_at_label()}</p>" in html
     assert "BST</p>" not in html or gsc.generated_at_label().endswith("BST"), \
         "a BST label is only correct while the local zone is BST"
@@ -435,6 +435,24 @@ def test_dashboard_renders_byte_identical_to_golden_fixture(monkeypatch, tmp_pat
     rendered = gsc.generate_html_dashboard(data, output_file=str(out))
     assert rendered.encode("utf-8") == golden_html.encode("utf-8")
     assert out.read_bytes() == golden_html.encode("utf-8")
+
+
+def test_dashboard_opens_output_with_lf_newline(monkeypatch, tmp_path):
+    """Windows defaults open(..., 'w') to CRLF unless newline='\\n' is explicit."""
+    out = tmp_path / "dashboard.html"
+    _no_upload(monkeypatch)
+    real_open = builtins.open
+    seen_newlines = []
+
+    def tracking_open(file, *args, **kwargs):
+        if os.path.abspath(str(file)) == os.path.abspath(str(out)):
+            seen_newlines.append(kwargs.get("newline"))
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", tracking_open)
+    gsc.generate_html_dashboard(_data(), output_file=str(out))
+    assert seen_newlines == ["\n"]
+    assert b"\r\n" not in out.read_bytes()
 
 
 def test_dashboard_html_env_override_writes_target_and_leaves_canonical_untouched(monkeypatch, tmp_path):

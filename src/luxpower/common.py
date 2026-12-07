@@ -10,17 +10,35 @@ Duplicated copies of these drifted apart once already.
 
 import contextlib
 import datetime
-import fcntl
+import errno
 import json
 import math
 import os
 import subprocess
 import sys
+import time
 import urllib.parse
 import urllib.request
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from luxpower import db as _ldb
+
+fcntl: Any
+try:
+    import fcntl as _fcntl
+except ImportError:
+    fcntl = None
+else:
+    fcntl = _fcntl
+
+msvcrt: Any
+try:
+    import msvcrt as _msvcrt
+except ImportError:
+    msvcrt = None
+else:
+    msvcrt = _msvcrt
 
 HA_ENV_FILE = "/opt/data/.homeassistant.env"
 DAV_ENV_FILE = "/opt/data/.nextcloud_dav.env"
@@ -104,6 +122,46 @@ def _rotate_log(path, keep):
             os.replace(older, f"{path}.{index}")
 
 
+@contextlib.contextmanager
+def _file_lock(lock_path, timeout=10.0):
+    """Exclusive cross-process file lock: POSIX fcntl.flock, Windows msvcrt fallback."""
+    if fcntl is not None:
+        with open(lock_path, "a", encoding="utf-8") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+        return
+    if msvcrt is not None:
+        flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_BINARY", 0)
+        fd = os.open(lock_path, flags, 0o666)
+        try:
+            lock_fh = os.fdopen(fd, "r+b", buffering=0)
+        except BaseException:
+            os.close(fd)
+            raise
+        with lock_fh as lock:
+            deadline = time.monotonic() + timeout
+            while True:
+                lock.seek(0)
+                try:
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError as exc:
+                    if exc.errno not in (errno.EACCES, errno.EDEADLK) or time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.005)
+            try:
+                yield
+            finally:
+                with contextlib.suppress(OSError):
+                    lock.seek(0)
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+        return
+    yield
+
+
 def log_event(level, event, **detail):
     """Append one JSON line: ts (UTC, Z), level, script, event, then `detail`.
 
@@ -124,16 +182,12 @@ def log_event(level, event, **detail):
     path = log_path()
     try:
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-        with open(path + ".lock", "a", encoding="utf-8") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            try:
-                size = os.path.getsize(path) if os.path.exists(path) else 0
-                if size and size + len(data) > LOG_MAX_BYTES:
-                    _rotate_log(path, LOG_BACKUPS)
-                with open(path, "ab") as stream:
-                    stream.write(data)
-            finally:
-                fcntl.flock(lock, fcntl.LOCK_UN)
+        with _file_lock(path + ".lock"):
+            size = os.path.getsize(path) if os.path.exists(path) else 0
+            if size and size + len(data) > LOG_MAX_BYTES:
+                _rotate_log(path, LOG_BACKUPS)
+            with open(path, "ab") as stream:
+                stream.write(data)
         return True
     except OSError:
         return False

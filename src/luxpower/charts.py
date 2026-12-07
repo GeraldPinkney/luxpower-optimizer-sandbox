@@ -477,7 +477,7 @@ def generate_html_dashboard(data, output_file=None, template_file=None):
     for placeholder, value in replacements.items():
         html_content = html_content.replace(placeholder, value)
 
-    with open(target, "w", encoding="utf-8") as f:
+    with open(target, "w", encoding="utf-8", newline="\n") as f:
         f.write(html_content)
     print(f"\n✅ Standalone Dark-Themed HTML Dashboard generated: {target}")
     return html_content
