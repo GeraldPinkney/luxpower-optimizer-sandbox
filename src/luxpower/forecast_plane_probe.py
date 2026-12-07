@@ -25,12 +25,13 @@ import os
 import urllib.request
 
 from luxpower import common as lpc  # noqa: E402
+from luxpower import config as _cfg  # noqa: E402
 from luxpower.ha import load_env  # noqa: E402
 
 LOGS = lpc.data_dir()   # env-overridable via LUXPOWER_DATA_DIR; was a private root derivation
 CAPTURE_CSV = os.path.join(LOGS, "forecast_planes_capture.csv")
 SCORE_CSV = os.path.join(LOGS, "forecast_planes_scores.csv")
-GROUPS_JSON = lpc.forecast_groups_path()
+GROUPS_JSON = _cfg.DEFAULT_FORECAST_GROUPS_FILE
 SOLAR_POWER_ENTITY = "sensor.luxpower_solar_power"
 
 CAPTURE_FIELDS = [
@@ -187,7 +188,7 @@ def load_groups(path=None):
         {"EW": ["id1", "id2"]}
         {"EW": {"entries": ["id1", "id2"], "scales": [1.0, 2.0], "cap_w": 3600}}
     """
-    path = GROUPS_JSON if path is None else path
+    path = _cfg.forecast_groups_path(path, module_value=GROUPS_JSON)
     if not os.path.exists(path):
         return {}
     try:

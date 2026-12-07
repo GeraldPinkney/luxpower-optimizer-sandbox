@@ -165,16 +165,11 @@ deliberately absent — it changes without a commit, so read it from the job sto
 | Schedule | Script | Job |
 |---|---|---|
 | every 2m | `bin/ha_sync.py` | LuxPower HA Sync Service |
-| every 2m | `bin/sync_nextcloud_log.py` | Nextcloud Log Sync for CrowdSec |
 | every 15m | `kitchen_solar_publish.sh` | Kitchen panel solar page publish |
-| every 15m | `kitchen_panel_watch.py` | Kitchen panel health watchdog (#11 K9) |
-| every 30m | `container_log_watchdog.py` | Container log watchdog (P-53) |
 | every 60m | `bin/watch.py` | LuxPower active-event alert |
 | every 60m | `bin/trial_heartbeat.py` | LuxPower trial heartbeat |
 | 00:10 daily | `forecast_plane_probe_daily.sh` | Forecast.Solar per-plane scoring (P-43) |
 | 02:00 daily | `luxpower_sim_pass1.sh` | LuxPower Optimizer Simulation - Pass 1 |
-| 04:00 daily | `backup_watchdog.py` | Backup watchdog |
-| 06:00 daily | `container_update_check.py` | Container Update Watchdog |
 | 08:00 daily | `luxpower_trial_log.sh` | LuxPower Optimizer Trial Log (Stage 0) |
 | 09:00 daily | `bin/shadow_forecast.py` | LuxPower shadow forecast score |
 | 09:20 daily | `forecast_daily_review.sh` | Forecast performance daily review (P-41) |
@@ -191,10 +186,9 @@ Times are scheduler-local (Europe/London), so they shift between GMT and BST.
 
 | Path | What lives there |
 |---|---|
-| `bin/` | thin entry points, cron and manual (`watch.py`, `ha_sync.py`, `optimizer.py`, `trial_log.py`, `trial_heartbeat.py`, `shadow_forecast.py`, `charts.py`, `solar_page.py`, `post_analysis.py`, `sync_nextcloud_log.py`, `verify_daily_catchup.py`, `forecast_plane_probe.py`, `forecast_daily_review.py`) |
-| `src/luxpower/` | importable library package (`optimizer.py`, `common.py`, `db.py`, `trial_log.py`, `ha_sync.py`, `watch.py`, `trial_heartbeat.py`, `shadow_forecast.py`, `forecast_live_shadow.py`, `forecast_plane_probe.py`, `forecast_daily_review.py`, `charts.py`, `solar_page.py`, `post_analysis.py`, `verify_daily_catchup.py`, `ha.py`) |
+| `bin/` | thin entry points, cron and manual (`watch.py`, `ha_sync.py`, `optimizer.py`, `trial_log.py`, `trial_heartbeat.py`, `shadow_forecast.py`, `charts.py`, `solar_page.py`, `post_analysis.py`, `verify_daily_catchup.py`, `forecast_plane_probe.py`, `forecast_daily_review.py`) |
+| `src/luxpower/` | importable library package (`config.py`, `optimizer.py`, `common.py`, `db.py`, `trial_log.py`, `ha_sync.py`, `watch.py`, `trial_heartbeat.py`, `shadow_forecast.py`, `forecast_live_shadow.py`, `forecast_plane_probe.py`, `forecast_daily_review.py`, `charts.py`, `solar_page.py`, `post_analysis.py`, `verify_daily_catchup.py`, `ha.py`) |
 | `*.sh` | cron shell wrappers calling `bin/optimizer.py`, `bin/trial_log.py`, `bin/forecast_plane_probe.py`, `bin/forecast_daily_review.py`, `bin/solar_page.py`, `bin/verify_daily_catchup.py` |
-| `*_watchdog.py`, `container_update_check.py`, `github_device_auth_poll.py` | five-line `/opt/data/ops/` compatibility shims at repo root; `bin/sync_nextcloud_log.py` delegates to `/opt/data/nextcloud-tools/` |
 | `tools/` | human-run write-path probes (`probe_write_path.py`, `test_write_propagation.py`, `test_forced_discharge_write.py`) |
 | `tests/` | pytest suites (one file per module), fixtures and the golden planner fixture |
 | `docs/` | design notes, dated code reviews (`docs/reviews/`), archived reviews and the DB schema |
@@ -243,11 +237,11 @@ jq -r 'select(.level!="INFO") | "\(.ts) \(.level) \(.script) \(.event)"' logs/lu
   repository. The CSV board repository, `GeraldPinkney/scripts-board`, was archived on
   17 Nov 2026 and is read-only; this repo keeps only the code the board talks about.
 - [Script inventory](docs/script-inventory.md) — deployment boundary. Non-solar implementations
-  and their tests live outside this repo: `/opt/data/ops/` (backup/container/GitHub tools) and
-  `/opt/data/nextcloud-tools/` (Nextcloud tooling and the manual restore drill). The four five-line
-  `*_watchdog.py` / `container_update_check.py` / `github_device_auth_poll.py` compatibility
-  entry points, plus `sync_nextcloud_log.py`, only delegate there; no operational logic lives
-  in those shims. Cron names and schedules are unchanged. The WhatsApp bridge is not this
+  and their tests live outside this repo: `/opt/data/ops/` (backup/container/GitHub/kiosk watchdogs)
+  and `/opt/data/nextcloud-tools/` (Nextcloud log sync and the manual restore drill). The legacy
+  compatibility shims have been retired from this repository as part of standalone Phase 1 (#5);
+  see `docs/deployment-architecture.md` Section 3.1 for repointing Hermes cron directly at
+  `/opt/data/ops/` and `/opt/data/nextcloud-tools/` before cutover. The WhatsApp bridge is not this
   repo's: it is Hermes's own platform adapter, and Hermes resolves it to
   `/opt/data/scripts/whatsapp-bridge` (the `HERMES_HOME` mirror, because the install tree is
   read-only) — that directory is Hermes's, not a repo artefact, and deleting it only makes

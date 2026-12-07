@@ -23,11 +23,12 @@ from typing import Any
 import websockets
 
 from luxpower import common as lpc
+from luxpower import config as _cfg
 
-HA_ENV_FILE = "/opt/data/.homeassistant.env"
+HA_ENV_FILE = _cfg.DEFAULT_HA_ENV_FILE
 TRIAL_CSV = "/opt/data/scripts/logs/luxpower_optimizer_trial.csv"
 CSV_LOG_FILE = "/opt/data/scripts/logs/luxpower_optimizer_history.csv"
-PLAN_FILE = "/opt/data/scripts/logs/luxpower_optimizer_plan.json"
+PLAN_FILE = _cfg.DEFAULT_PLAN_FILE
 
 # Parser version stamped on every history row. Calibration only trusts rows
 # whose forecast came from the current parser: version 1 collapsed today's,
@@ -45,7 +46,7 @@ FORECAST_PARSER_VERSION = lpc.FORECAST_PARSER_VERSION
 # Only this group's entries contribute to the planner's solar forecast.
 FORECAST_GROUP_NAME = "EW"
 # Tuned, gitignored per-plane config.
-FORECAST_GROUPS_JSON = lpc.forecast_groups_path()
+FORECAST_GROUPS_JSON = _cfg.DEFAULT_FORECAST_GROUPS_FILE
 
 # P-65: the forecast group must never fail open. If the config is missing,
 # corrupt or lacks the EW group, the planner narrows to this EW entry list held
@@ -236,13 +237,13 @@ DEFAULT_HOURLY_LOAD_KWH = {
     18: 1.50, 19: 1.20, 20: 0.90, 21: 0.70, 22: 0.50, 23: 0.40
 }
 
-VIRTUAL_STATE_FILE = "/opt/data/scripts/.virtual_battery_state.json"
-BACKUP_DIR = "/opt/data/scripts/backups"
+VIRTUAL_STATE_FILE = _cfg.DEFAULT_VIRTUAL_STATE_FILE
+BACKUP_DIR = _cfg.DEFAULT_BACKUP_DIR
 
 def create_timestamped_backup(dest_dir=None, source=None):
     """Verified timestamped backup copy of this module (src/luxpower/optimizer.py) in BACKUP_DIR."""
     if dest_dir is None:
-        dest_dir = BACKUP_DIR
+        dest_dir = _cfg.backup_dir(module_value=BACKUP_DIR)
     if source is None:
         source = os.path.abspath(__file__)
     try:
@@ -287,7 +288,7 @@ def save_virtual_state(state):
         raise
 
 def load_ha_env(ha_env_file=None):
-    return lpc.load_ha_env(ha_env_file or os.environ.get("HA_ENV_FILE") or HA_ENV_FILE)
+    return lpc.load_ha_env(_cfg.ha_env_file(ha_env_file, module_value=HA_ENV_FILE))
 
 # One implementation, in luxpower_common: these were near-verbatim copies in
 # three modules. Call shape is unchanged.
@@ -432,7 +433,7 @@ def load_forecast_group(path=None, name=None):
     unavailable it raises ForecastGroupConfigError - no forecast at all is the
     correct answer, not a doubled one.
     """
-    path = path or FORECAST_GROUPS_JSON
+    path = _cfg.forecast_groups_path(path, module_value=FORECAST_GROUPS_JSON)
     name = name or FORECAST_GROUP_NAME
     try:
         with open(path) as f:
@@ -588,7 +589,7 @@ def solar_calibration_factor(min_days=SOLAR_FACTOR_MIN_DAYS, max_days=SOLAR_FACT
 def write_plan_artifact(plan, path=None):
     """Persist the machine-readable plan Stage 2 executes and Stage 0 scores."""
     try:
-        return lpc.atomic_write_json(path or PLAN_FILE, plan)
+        return lpc.atomic_write_json(_cfg.plan_file(path, module_value=PLAN_FILE), plan)
     except OSError as e:
         print(f"Warning: failed to write plan artifact: {e}", file=sys.stderr)
         return None

@@ -26,15 +26,10 @@ Read-only: never acknowledges or modifies anything on the portal.
 import http.cookiejar
 import json
 import os
-import subprocess
 import urllib.parse
 import urllib.request
 
 from luxpower import common as lpc  # noqa: E402  (TASK-32: run log)
-
-CHROME = "/opt/data/workspace/pw/browsers/chromium_headless_shell-1234/chrome-linux/headless_shell"
-CHROME_PROFILE = "/opt/data/workspace/pw/profile"
-EVENT_PAGE = "https://server.luxpowertek.com/WManage/web/analyze/event"
 
 LOGIN_URL = "https://eu.luxpowertek.com/WManage/web/login"
 EVENT_API = "https://server.luxpowertek.com/WManage/api/analyze/event/list"
@@ -118,24 +113,6 @@ def active_events(events):
                 "status": status or "UNKNOWN",
             })
     return out
-
-
-def take_screenshot(path):
-    """Best-effort screenshot of the event page via headless Chrome.
-
-    Uses the persistent profile so the session cookie is present.
-    Returns True on success.
-    """
-    try:
-        subprocess.run(
-            [CHROME, "--headless", "--no-sandbox", "--disable-gpu",
-             f"--user-data-dir={CHROME_PROFILE}", "--window-size=1280,900",
-             f"--screenshot={path}",
-             "--virtual-time-budget=12000", EVENT_PAGE],
-            timeout=60, capture_output=True)
-        return os.path.exists(path) and os.path.getsize(path) > 1000
-    except Exception:
-        return False
 
 
 def fetch_events_via_portal():

@@ -15,17 +15,18 @@ import tempfile
 
 from luxpower import charts as gsc
 from luxpower import common as lpc
+from luxpower import config as _cfg
 from luxpower.charts import fetch_data
 
-SOLAR_PAGE_FILE = "/opt/data/scripts/logs/solar_kiosk.html"
-KIOSK_ENV_FILE = "/opt/data/.kitchen_display.env"
+SOLAR_PAGE_FILE = _cfg.DEFAULT_SOLAR_PAGE_FILE
+KIOSK_ENV_FILE = _cfg.DEFAULT_KIOSK_ENV_FILE
 SOLAR_TEMPLATE_FILE = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "templates", "solar_kiosk.html"
 )
 DEFAULT_KIOSK_SSH_HOST = "hermes@192.168.178.56"
-DEFAULT_KIOSK_SSH_KEY = "/opt/data/home/.ssh/id_ed25519"
+DEFAULT_KIOSK_SSH_KEY = _cfg.DEFAULT_KIOSK_SSH_KEY
 DEFAULT_KIOSK_REMOTE_PATH = ".local/share/kitchen-display/solar.html"
-STATE_FILENAME = "solar_publish_state.json"
+STATE_FILENAME = _cfg.DEFAULT_SOLAR_PUBLISH_STATE_FILENAME
 STATE_PATH_ENV = "LUXPOWER_SOLAR_PUBLISH_STATE"
 ALERT_AFTER_ENV = "LUXPOWER_SOLAR_PUBLISH_ALERT_AFTER"
 DEFAULT_ALERT_AFTER = 3
@@ -217,7 +218,7 @@ def render_solar_page(data, live=None, now=None, output_file=None, template_file
     for placeholder, value in replacements.items():
         html = html.replace(placeholder, value)
 
-    target_path = output_file or os.environ.get("LUXPOWER_SOLAR_PAGE") or SOLAR_PAGE_FILE
+    target_path = _cfg.solar_page_path(output_file, module_value=SOLAR_PAGE_FILE)
     _atomic_write_text(target_path, html)
     return html
 
@@ -252,10 +253,10 @@ def load_kiosk_env(kiosk_env_file=None):
     """Load kiosk SSH settings: defaults -> KIOSK_ENV_FILE -> os.environ."""
     values = {
         "KIOSK_SSH_HOST": DEFAULT_KIOSK_SSH_HOST,
-        "KIOSK_SSH_KEY": DEFAULT_KIOSK_SSH_KEY,
+        "KIOSK_SSH_KEY": _cfg.kiosk_ssh_key(module_value=DEFAULT_KIOSK_SSH_KEY),
         "KIOSK_REMOTE_PATH": DEFAULT_KIOSK_REMOTE_PATH,
     }
-    env_path = kiosk_env_file or os.environ.get("KIOSK_ENV_FILE") or KIOSK_ENV_FILE
+    env_path = _cfg.kiosk_env_file(kiosk_env_file, module_value=KIOSK_ENV_FILE)
     if env_path and os.path.exists(env_path):
         try:
             with open(env_path, encoding="utf-8") as handle:
@@ -283,7 +284,7 @@ def publish_solar_page(html, env=None) -> bool:
 
     cfg = load_kiosk_env() if env is None else {
         "KIOSK_SSH_HOST": env.get("KIOSK_SSH_HOST") or DEFAULT_KIOSK_SSH_HOST,
-        "KIOSK_SSH_KEY": env.get("KIOSK_SSH_KEY") or DEFAULT_KIOSK_SSH_KEY,
+        "KIOSK_SSH_KEY": env.get("KIOSK_SSH_KEY") or _cfg.kiosk_ssh_key(module_value=DEFAULT_KIOSK_SSH_KEY),
         "KIOSK_REMOTE_PATH": env.get("KIOSK_REMOTE_PATH") or DEFAULT_KIOSK_REMOTE_PATH,
     }
     key = cfg["KIOSK_SSH_KEY"]
@@ -352,10 +353,7 @@ def publish_solar_page(html, env=None) -> bool:
 
 def state_path():
     """Resolved alert-state file path (LUXPOWER_SOLAR_PUBLISH_STATE, else <data dir>/solar_publish_state.json)."""
-    explicit = os.environ.get(STATE_PATH_ENV)
-    if explicit:
-        return explicit
-    return os.path.join(lpc.data_dir(), STATE_FILENAME)
+    return _cfg.solar_publish_state_path()
 
 
 def _alert_after():

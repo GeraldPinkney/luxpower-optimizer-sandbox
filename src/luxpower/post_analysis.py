@@ -18,6 +18,7 @@ import subprocess
 import sys
 
 from luxpower import common as lpc
+from luxpower import config as _cfg
 from luxpower import db as ldb
 from luxpower import fault_window as fw
 from luxpower import optimizer as opt
@@ -847,7 +848,7 @@ def publish_performance_page(html, env=None) -> bool:
 
 def main(day=None, ha_env_file=None, db_path=None):
     """Run post-pass analysis for `day`: silent on success (0), 1-line print and exit 1 on failure."""
-    env_path = ha_env_file or os.environ.get("HA_ENV_FILE") or lpc.HA_ENV_FILE
+    env_path = _cfg.ha_env_file(ha_env_file, module_value=lpc.HA_ENV_FILE)
     env = lpc.load_ha_env(env_path)
     if not env.get("HA_URL") or not env.get("HA_TOKEN"):
         print(f"FAIL: missing Home Assistant credentials in {env_path}")

@@ -23,6 +23,7 @@ import urllib.parse
 import urllib.request
 
 from luxpower import common as lpc  # noqa: E402
+from luxpower import config as _cfg  # noqa: E402
 
 LOGS = lpc.data_dir()   # env-overridable via LUXPOWER_DATA_DIR; was a private root derivation
 ALT_SCORES_CSV = os.path.join(LOGS, "forecast_alt_scores.csv")
@@ -81,16 +82,17 @@ def _read(path):
     return ldb.phase2_rows_safe(table) or []
 
 
-HA_ENV_FILE = "/opt/data/.homeassistant.env"
+HA_ENV_FILE = _cfg.DEFAULT_HA_ENV_FILE
 
 
 def actual_kwh(day, history_fn=None):
     """Measured PV energy for `day` via the same path the plane probe uses."""
     from luxpower import forecast_plane_probe as probe
     history_fn = history_fn or lpc.fetch_history
-    env = lpc.load_ha_env(HA_ENV_FILE)
+    env_path = _cfg.ha_env_file(module_value=HA_ENV_FILE)
+    env = lpc.load_ha_env(env_path)
     if not env.get("HA_URL"):
-        raise RuntimeError(f"no HA_URL in {HA_ENV_FILE}; refusing to guess")
+        raise RuntimeError(f"no HA_URL in {env_path}; refusing to guess")
     start, end = lpc.window_bounds(day, lpc.DAY_START_HOUR, lpc.DAY_START_HOUR + 24)
     samples = history_fn(env, probe.SOLAR_POWER_ENTITY, start, end)
     by_hour = probe.hourly_kwh(samples, start, end)
