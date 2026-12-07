@@ -22,6 +22,7 @@ import urllib.request
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from luxpower import config as _cfg
 from luxpower import db as _ldb
 
 fcntl: Any
@@ -40,13 +41,16 @@ except ImportError:
 else:
     msvcrt = _msvcrt
 
-HA_ENV_FILE = "/opt/data/.homeassistant.env"
-DAV_ENV_FILE = "/opt/data/.nextcloud_dav.env"
-REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+HA_ENV_FILE = _cfg.DEFAULT_HA_ENV_FILE
+DAV_ENV_FILE = _cfg.DEFAULT_DAV_ENV_FILE
+REPO_ROOT = _cfg.REPO_ROOT
 
 
 def code_version(repo_dir=None):
     """Short commit of the code that produced the row (R7: every row names its code)."""
+    sha = _cfg.git_sha()
+    if sha:
+        return sha
     target = repo_dir or REPO_ROOT
     try:
         out = subprocess.run(["git", "-C", target, "rev-parse", "--short", "HEAD"],
@@ -72,9 +76,9 @@ def code_version(repo_dir=None):
 # The log is a mirror, never a substitute: a diagnostic that prints to stderr still
 # prints, so alert bodies are unchanged, and nothing that is silent on success
 # starts printing.
-LOG_CANONICAL_DIR = "/opt/data/scripts/logs"
-LOG_FILENAME = "luxpower.log"
-FORECAST_GROUPS_FILENAME = "forecast_plane_groups.json"
+LOG_CANONICAL_DIR = _cfg.DEFAULT_DATA_DIR
+LOG_FILENAME = _cfg.DEFAULT_LOG_FILENAME
+FORECAST_GROUPS_FILENAME = _cfg.DEFAULT_FORECAST_GROUPS_FILENAME
 LOG_FILE_ENV = "LUXPOWER_LOG"           # explicit file (tests, probes)
 LOG_LEVEL_ENV = "LUXPOWER_LOG_LEVEL"    # DEBUG/INFO/WARNING/ERROR, default INFO
 LOG_MAX_BYTES = 5 * 1024 * 1024         # roll at 5 MB, keep three generations
@@ -84,20 +88,17 @@ LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
 
 def data_dir():
     """The runtime logs/state directory, resolved per call so LUXPOWER_DATA_DIR wins."""
-    return os.environ.get("LUXPOWER_DATA_DIR") or LOG_CANONICAL_DIR
+    return _cfg.data_dir()
 
 
 def log_path():
     """The log file, resolved per call so LUXPOWER_DATA_DIR/LUXPOWER_LOG win."""
-    explicit = os.environ.get(LOG_FILE_ENV)
-    if explicit:
-        return explicit
-    return os.path.join(data_dir(), LOG_FILENAME)
+    return _cfg.log_path()
 
 
 def forecast_groups_path():
-    """The per-plane forecast groups config, resolved per call so LUXPOWER_DATA_DIR wins."""
-    return os.path.join(data_dir(), FORECAST_GROUPS_FILENAME)
+    """The per-plane forecast groups config, resolved per call."""
+    return _cfg.forecast_groups_path()
 
 
 def log_level():
@@ -230,7 +231,7 @@ def is_current_forecast_parser(value) -> bool:
     return text in (str(FORECAST_PARSER_VERSION), f"{FORECAST_PARSER_VERSION}.0")
 
 
-LUX_ENV_FILE = os.environ.get("LUXPOWER_ENV_FILE", "/opt/data/.luxpower.env")
+LUX_ENV_FILE = _cfg.DEFAULT_LUX_ENV_FILE
 
 
 class CredentialError(RuntimeError):
@@ -258,7 +259,7 @@ def load_portal_env(path=None, required=True):
     counting silent 401s. The file's mode is checked too - a group- or
     world-readable credential file is a finding, not a warning to bury.
     """
-    path = path or LUX_ENV_FILE
+    path = _cfg.luxpower_env_file(path, module_value=LUX_ENV_FILE)
     values = {"LUX_USER": "", "LUX_PASS": ""}
     if os.path.exists(path):
         try:
@@ -285,11 +286,12 @@ def load_portal_env(path=None, required=True):
     return values
 
 
-def load_ha_env(path=HA_ENV_FILE):
+def load_ha_env(path=None):
     """Read HA_URL / HA_TOKEN from the env file (never logged)."""
+    resolved = _cfg.ha_env_file(module_value=HA_ENV_FILE) if path is None else path
     env = {"HA_URL": "", "HA_TOKEN": ""}
     try:
-        with open(path) as f:
+        with open(resolved) as f:
             for line in f:
                 line = line.strip()
                 if line and not line.startswith("#") and "=" in line:
@@ -301,11 +303,12 @@ def load_ha_env(path=HA_ENV_FILE):
 
 
 def publish_nextcloud_file(remote_rel_path, content, content_type="text/html; charset=utf-8",
-                           dav_env_file=DAV_ENV_FILE) -> bool:
+                           dav_env_file=None) -> bool:
     """PUT *content* to Nextcloud WebDAV at *remote_rel_path*. Returns True on HTTP 2xx."""
+    resolved_dav = _cfg.dav_env_file(module_value=DAV_ENV_FILE) if dav_env_file is None else dav_env_file
     dav_env = {}
-    if dav_env_file and os.path.exists(dav_env_file):
-        with open(dav_env_file) as f:
+    if resolved_dav and os.path.exists(resolved_dav):
+        with open(resolved_dav) as f:
             for line in f:
                 if "=" in line and not line.startswith("#"):
                     k, v = line.split("=", 1)

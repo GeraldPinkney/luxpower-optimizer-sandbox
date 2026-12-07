@@ -6,12 +6,6 @@
     "(cron contract wrapper around code that lives elsewhere), test (suite).",
     "`cron_job` must match the job that runs it, so drift fails the test in both directions."
   ],
-  "backup_watchdog.py": {
-    "role": "shim_external",
-    "owner": "home-infra",
-    "cron_job": "638b38e25a40",
-    "reason": "compatibility shim only; backup status checks implementation and tests live in /opt/data/ops"
-  },
   "bin/charts.py": {
     "role": "cron_entry",
     "owner": "optimizer",
@@ -55,12 +49,6 @@
     "owner": "optimizer",
     "reason": "entry point: renders and publishes the kitchen-display solar page (cron registration follows in a separate change)"
   },
-  "bin/sync_nextcloud_log.py": {
-    "role": "shim_external",
-    "owner": "home-infra",
-    "cron_job": "7ae80a8095ae",
-    "reason": "cron requires a script under this directory; implementation lives in /opt/data/nextcloud-tools"
-  },
   "bin/trial_heartbeat.py": {
     "role": "cron_entry",
     "owner": "optimizer",
@@ -88,18 +76,6 @@
     "cron_job": "6ae0822d5f69",
     "reason": "entry point: hourly inverter active-event watcher"
   },
-  "container_log_watchdog.py": {
-    "role": "shim_external",
-    "owner": "home-infra",
-    "cron_job": "a57e764fb3fa",
-    "reason": "compatibility shim only; Docker stdout/access-log watchdog implementation and tests live in /opt/data/ops"
-  },
-  "container_update_check.py": {
-    "role": "shim_external",
-    "owner": "home-infra",
-    "cron_job": "32bc5dfc4bce",
-    "reason": "compatibility shim only; Docker registry update checks implementation and tests live in /opt/data/ops"
-  },
   "forecast_daily_review.sh": {
     "role": "cron_entry",
     "owner": "optimizer",
@@ -111,17 +87,6 @@
     "owner": "optimizer",
     "cron_job": "8d9a3e13be9b",
     "reason": "daily per-plane Forecast.Solar scoring (P-43)"
-  },
-  "github_device_auth_poll.py": {
-    "role": "cli_tool",
-    "owner": "dev-tooling",
-    "reason": "manual compatibility shim only; device-flow helper lives in /opt/data/ops"
-  },
-  "kitchen_panel_watch.py": {
-    "role": "shim_external",
-    "owner": "kiosk",
-    "cron_job": "981ed65dcda9",
-    "reason": "compatibility shim only; the panel health watchdog implementation and its specs live in /opt/data/ops (kitchen-display #11, K9)"
   },
   "kitchen_solar_publish.sh": {
     "role": "cron_entry",
@@ -161,6 +126,11 @@
     "role": "library",
     "owner": "optimizer",
     "reason": "shared HA/history/tariff primitives"
+  },
+  "src/luxpower/config.py": {
+    "role": "library",
+    "owner": "optimizer",
+    "reason": "centralized stdlib-only env-driven runtime, config, and secrets path resolver (Phase 1 / #5)"
   },
   "src/luxpower/db.py": {
     "role": "library",
@@ -291,6 +261,11 @@
     "role": "test",
     "owner": "optimizer",
     "reason": "P-72: every bin/ entry point must import in a fresh interpreter - cron's import order, which the suite never exercised"
+  },
+  "tests/test_config.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "Phase 1 (#5): env-driven config path resolution, precedence, LUXPOWER_GIT_SHA fallback, and shim/watch cleanup"
   },
   "tests/test_crosscutting_hazards.py": {
     "role": "test",

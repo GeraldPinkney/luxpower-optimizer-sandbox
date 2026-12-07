@@ -5,10 +5,12 @@ import sys
 import urllib.error
 import urllib.request
 
+from luxpower import config as _cfg
+
 
 def load_env():
     env = {}
-    env_file = os.environ.get("HA_ENV_FILE", "/opt/data/.homeassistant.env")
+    env_file = _cfg.ha_env_file()
     if os.path.exists(env_file):
         with open(env_file) as f:
             for line in f:

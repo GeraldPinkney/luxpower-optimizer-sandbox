@@ -18,15 +18,15 @@ Exit codes: 0 = day logged (or already logged), 1 = failure (used by cron alerti
 """
 
 import datetime
-import os
 import sys
 
 from luxpower import common as lpc  # noqa: E402
+from luxpower import config as _cfg  # noqa: E402
 from luxpower import db as ldb  # noqa: E402
 from luxpower import optimizer as lpo  # noqa: E402
 from luxpower.fault_window import faulted_day  # noqa: E402
 
-HA_ENV_FILE = "/opt/data/.homeassistant.env"
+HA_ENV_FILE = _cfg.DEFAULT_HA_ENV_FILE
 OPT_HISTORY_CSV = "/opt/data/scripts/logs/luxpower_optimizer_history.csv"
 TRIAL_CSV = "/opt/data/scripts/logs/luxpower_optimizer_trial.csv"
 
@@ -90,7 +90,7 @@ MAX_SAMPLE_GAP_S = lpc.MAX_SAMPLE_GAP_S
 
 def load_ha_env(ha_env_file=None):
     """Re-exported from luxpower_common (single source of truth)."""
-    return lpc.load_ha_env(ha_env_file or os.environ.get("HA_ENV_FILE") or HA_ENV_FILE)
+    return lpc.load_ha_env(_cfg.ha_env_file(ha_env_file, module_value=HA_ENV_FILE))
 
 
 # Home Assistant access, energy integration, lookups and tariffs all live in

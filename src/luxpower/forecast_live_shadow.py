@@ -21,6 +21,7 @@ from collections import Counter
 from zoneinfo import ZoneInfo
 
 from luxpower import common as lpc
+from luxpower import config as _cfg
 from luxpower import optimizer as opt
 
 LOGS = lpc.data_dir()   # env-overridable via LUXPOWER_DATA_DIR; was a private root derivation
@@ -28,7 +29,12 @@ CAPTURE_CSV = os.path.join(LOGS, 'forecast_live_shadow_capture.csv')
 SCORE_CSV = os.path.join(LOGS, 'forecast_live_shadow_score.csv')
 LOCAL_TZ = ZoneInfo('Europe/London')
 MODEL_VERSION = 'openmeteo-live-v2'
-LIVE_FORECAST_GROUPS_JSON = '/opt/data/scripts/logs/forecast_plane_groups.json'
+LIVE_FORECAST_GROUPS_JSON = _cfg.DEFAULT_FORECAST_GROUPS_FILE
+
+
+def forecast_groups_path():
+    """Per-plane forecast groups JSON path, resolved at call time."""
+    return _cfg.forecast_groups_path(module_value=LIVE_FORECAST_GROUPS_JSON)
 FIT_WINDOW = 10
 FIT_MIN_DAYS = 5
 MAX_SAMPLE_GAP_S = 900
@@ -166,7 +172,7 @@ def fetch_forecast_solar_curve(env, day, entries_fn=None):
     curves = {}
     old_groups_path = opt.FORECAST_GROUPS_JSON
     old_fetch = opt.fetch_forecast_entries
-    opt.FORECAST_GROUPS_JSON = LIVE_FORECAST_GROUPS_JSON
+    opt.FORECAST_GROUPS_JSON = forecast_groups_path()
     opt.fetch_forecast_entries = lambda _env: entries
     try:
         for local_day in (day, day + dt.timedelta(days=1)):
@@ -203,7 +209,7 @@ def live_forecast_group():
     a fallback curve is a different (deliberately under-scaled) series, so it
     must stop the capture rather than be scored as if it were the deployment.
     """
-    group = opt.load_forecast_group(path=LIVE_FORECAST_GROUPS_JSON,
+    group = opt.load_forecast_group(path=forecast_groups_path(),
                                    name=opt.FORECAST_GROUP_NAME)
     if group is None:
         raise RuntimeError('live Forecast.Solar group is missing')

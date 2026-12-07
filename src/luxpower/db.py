@@ -32,21 +32,23 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-HERE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from luxpower import config as _cfg
+
+HERE = _cfg.REPO_ROOT
 SCHEMA_PATH = os.path.join(HERE, "docs", "db", "schema_v2.sql")
 PHASE2_SCHEMA_PATH = os.path.join(HERE, "docs", "db", "schema_phase2.sql")
 SCHEMA_V4_PATH = os.path.join(HERE, "docs", "db", "schema_v4.sql")
 SCHEMA_V5_PATH = os.path.join(HERE, "docs", "db", "schema_v5.sql")
 SCHEMA_VERSION = 5
 MIN_SCHEMA_VERSION = 2
-DEFAULT_DB = os.path.join(HERE, "logs", "luxpower.db")
+DEFAULT_DB = _cfg.DEFAULT_DB_FILE
 DAY_GLOB = "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]"
 
 _warned: set[str] = set()
 
 
 def db_path(path: str | None = None) -> str:
-    return path or os.environ.get("LUXPOWER_DB") or DEFAULT_DB
+    return _cfg.db_path(path, module_value=DEFAULT_DB)
 
 
 # TASK-55: the csv/sqlite switch is gone. The store is the only store, so there is no

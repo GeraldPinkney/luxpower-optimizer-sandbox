@@ -59,7 +59,7 @@ def test_incumbent_curve_uses_live_forecast_group_file_and_restores_module_confi
         return {h: 0.1 for h in range(24)}
     with patch.object(shadow.opt, 'get_hourly_solar_forecast', side_effect=fake_forecast):
         curve = shadow.fetch_forecast_solar_curve({}, day, entries_fn=lambda _env: entries)
-    assert seen == [shadow.LIVE_FORECAST_GROUPS_JSON] * 2
+    assert seen == [shadow.forecast_groups_path()] * 2
     assert original == shadow.opt.FORECAST_GROUPS_JSON
     assert len(curve) == 24
     assert sum(curve.values()) == pytest.approx(2.4)

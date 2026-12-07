@@ -32,9 +32,10 @@ import urllib.parse
 import urllib.request
 
 from luxpower import common as lpc
+from luxpower import config as _cfg
 from luxpower import db as ldb
 
-HA_ENV_FILE = "/opt/data/.homeassistant.env"
+HA_ENV_FILE = _cfg.DEFAULT_HA_ENV_FILE
 
 LOGIN_URL = "https://eu.luxpowertek.com/WManage/web/login"
 RUNTIME_API = "https://server.luxpowertek.com/WManage/api/inverter/getInverterRuntime"
@@ -82,7 +83,7 @@ STATE_FILE = os.environ.get(
 
 def get_ha_config(ha_env_file=None):
     config = {"url": "http://192.168.178.84", "token": ""}
-    path = ha_env_file or os.environ.get("HA_ENV_FILE") or HA_ENV_FILE
+    path = _cfg.ha_env_file(ha_env_file, module_value=HA_ENV_FILE)
     if path and os.path.exists(path):
         with open(path) as f:
             for line in f:
@@ -341,7 +342,7 @@ def sync_luxpower(state_path=None, now=None, fetch=None, ha_env_file=None):
     """
     ha_cfg = get_ha_config() if ha_env_file is None else get_ha_config(ha_env_file=ha_env_file)
     if not ha_cfg['token']:
-        env_path = ha_env_file or os.environ.get("HA_ENV_FILE") or HA_ENV_FILE
+        env_path = _cfg.ha_env_file(ha_env_file, module_value=HA_ENV_FILE)
         print(f"ERROR: Missing HA_TOKEN in {env_path}", file=sys.stderr)
         lpc.log_event("ERROR", "ha_token_missing", env_file=env_path)
         return False, None, {}

@@ -16,9 +16,11 @@ import sys
 import urllib.request
 from zoneinfo import ZoneInfo
 
-HA_ENV_FILE = "/opt/data/.homeassistant.env"
-HTML_OUTPUT_FILE = "/opt/data/scripts/logs/luxpower_dashboard.html"
-DAV_ENV_FILE = "/opt/data/.nextcloud_dav.env"
+from luxpower import config as _cfg
+
+HA_ENV_FILE = _cfg.DEFAULT_HA_ENV_FILE
+HTML_OUTPUT_FILE = _cfg.DEFAULT_DASHBOARD_HTML
+DAV_ENV_FILE = _cfg.DEFAULT_DAV_ENV_FILE
 REMOTE_DASHBOARD_PATH = "Documents/hermes_dir/luxpower_dashboard.html"
 DASHBOARD_TEMPLATE_FILE = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "templates", "dashboard.html"
@@ -26,13 +28,13 @@ DASHBOARD_TEMPLATE_FILE = os.path.join(
 
 
 def dashboard_html_path(output_file=None):
-    """Target HTML output path: explicit parameter, LUXPOWER_DASHBOARD_HTML, or HTML_OUTPUT_FILE."""
-    return output_file or os.environ.get("LUXPOWER_DASHBOARD_HTML") or HTML_OUTPUT_FILE
+    """Target HTML output path: explicit parameter, LUXPOWER_DASHBOARD_HTML, LUXPOWER_DATA_DIR, or HTML_OUTPUT_FILE."""
+    return _cfg.dashboard_html_path(output_file, module_value=HTML_OUTPUT_FILE)
 
 
 def load_ha_env(ha_env_file=None):
     """HA_URL/HA_TOKEN from the env file, defaulting the URL as before."""
-    env = lpc.load_ha_env(ha_env_file or HA_ENV_FILE)
+    env = lpc.load_ha_env(_cfg.ha_env_file(ha_env_file, module_value=HA_ENV_FILE))
     return {"HA_URL": env.get("HA_URL") or "http://192.168.178.84",
             "HA_TOKEN": env.get("HA_TOKEN", "")}
 
@@ -494,7 +496,7 @@ def publish_dashboard(html_content, remote_path=None, dav_env_file=None):
     return lpc.publish_nextcloud_file(
         remote_path or REMOTE_DASHBOARD_PATH,
         html_content,
-        dav_env_file=dav_env_file or DAV_ENV_FILE,
+        dav_env_file=_cfg.dav_env_file(dav_env_file, module_value=DAV_ENV_FILE),
     )
 
 
@@ -502,8 +504,8 @@ def main(output_file=None, template_file=None, ha_env_file=None,
          dav_env_file=None, remote_path=None):
     output_file = dashboard_html_path(output_file)
     template_file = template_file or DASHBOARD_TEMPLATE_FILE
-    ha_env_file = ha_env_file or HA_ENV_FILE
-    dav_env_file = dav_env_file or DAV_ENV_FILE
+    ha_env_file = _cfg.ha_env_file(ha_env_file, module_value=HA_ENV_FILE)
+    dav_env_file = _cfg.dav_env_file(dav_env_file, module_value=DAV_ENV_FILE)
     remote_path = remote_path or REMOTE_DASHBOARD_PATH
     print("Fetching live Home Assistant forecast & historical actuals...")
     lpc.log_event("INFO", "dashboard_run_start")
