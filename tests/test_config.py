@@ -110,7 +110,6 @@ def test_container_dir_env_vars_eliminate_all_opt_data_paths(clean_env, tmp_path
         "solar_page_path": cfg.solar_page_path(),
         "solar_publish_state_path": cfg.solar_publish_state_path(),
         "forecast_groups_path": cfg.forecast_groups_path(),
-        "schedule_file": cfg.schedule_file(),
         "jobs_override_file": cfg.jobs_override_file(),
         "locks_dir": cfg.locks_dir(),
         "alerts_path": cfg.alerts_path(),
@@ -123,8 +122,11 @@ def test_container_dir_env_vars_eliminate_all_opt_data_paths(clean_env, tmp_path
     }
 
     for name, value in resolved.items():
-        assert "/opt/data" not in value.replace("\\", "/"), f"{name} still points to /opt/data: {value}"
+        assert pathlib.Path(value).is_relative_to(tmp_path), (
+            f"{name} escaped container dirs ({tmp_path}): {value}"
+        )
 
+    assert resolved["data_dir"] == str(data)
     assert resolved["db_path"] == os.path.join(str(data), "luxpower.db")
     assert resolved["log_path"] == os.path.join(str(data), "luxpower.log")
     assert resolved["plan_file"] == os.path.join(str(data), "luxpower_optimizer_plan.json")
@@ -134,7 +136,6 @@ def test_container_dir_env_vars_eliminate_all_opt_data_paths(clean_env, tmp_path
     assert resolved["solar_page_path"] == os.path.join(str(data), "solar_kiosk.html")
     assert resolved["solar_publish_state_path"] == os.path.join(str(data), "solar_publish_state.json")
     assert resolved["forecast_groups_path"] == os.path.join(str(config_dir), "forecast_plane_groups.json")
-    assert resolved["schedule_file"] == os.path.join(str(REPO_ROOT), "config", "schedule.json")
     assert resolved["jobs_override_file"] == os.path.join(str(config_dir), "jobs_override.json")
     assert resolved["locks_dir"] == os.path.join(str(data), "locks")
     assert resolved["alerts_path"] == os.path.join(str(data), "alerts.jsonl")
@@ -144,6 +145,31 @@ def test_container_dir_env_vars_eliminate_all_opt_data_paths(clean_env, tmp_path
     assert resolved["dav_env_file"] == os.path.join(str(secrets), ".nextcloud_dav.env")
     assert resolved["kiosk_env_file"] == os.path.join(str(secrets), ".kitchen_display.env")
     assert resolved["kiosk_ssh_key"] == os.path.join(str(secrets), "id_ed25519")
+
+    # schedule_file() is a tracked repo asset (not container-dir-overridden) and honors LUXPOWER_SCHEDULE_FILE
+    assert cfg.schedule_file() == os.path.join(str(REPO_ROOT), "config", "schedule.json")
+    custom_sched = str(config_dir / "custom_schedule.json")
+    monkeypatch.setenv("LUXPOWER_SCHEDULE_FILE", custom_sched)
+    assert cfg.schedule_file() == custom_sched
+
+
+def test_container_dir_resolution_tolerates_opt_data_checkout_and_basetemp(clean_env, tmp_path, monkeypatch):
+    """Issue #36: checkouts/basetemps under /opt/data must not false-fail config tests."""
+    from luxpower import config as cfg
+
+    fake_opt_root = tmp_path / "opt" / "data" / "run"
+    data = fake_opt_root / "data"
+    config_dir = fake_opt_root / "config"
+    secrets = fake_opt_root / "secrets"
+    monkeypatch.setenv("LUXPOWER_DATA_DIR", str(data))
+    monkeypatch.setenv("LUXPOWER_CONFIG_DIR", str(config_dir))
+    monkeypatch.setenv("LUXPOWER_SECRETS_DIR", str(secrets))
+    monkeypatch.setattr(cfg, "DEFAULT_SCHEDULE_FILE", "/opt/data/scripts/config/schedule.json")
+
+    assert pathlib.Path(cfg.db_path()).is_relative_to(data)
+    assert pathlib.Path(cfg.jobs_override_file()).is_relative_to(config_dir)
+    assert pathlib.Path(cfg.ha_env_file()).is_relative_to(secrets)
+    assert cfg.schedule_file() == "/opt/data/scripts/config/schedule.json"
 
 
 def test_five_tier_precedence_explicit_env_module_dir_default(clean_env, tmp_path, monkeypatch):
