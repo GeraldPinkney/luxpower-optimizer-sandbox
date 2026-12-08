@@ -33,22 +33,32 @@ def seed_history(rows):
 
 # --- data dir is not the code dir ------------------------------------------------
 
-def test_default_paths_are_the_live_tree(monkeypatch):
+def test_default_paths_are_the_live_tree(tmp_path, monkeypatch):
+    from luxpower import config as _cfg
+
     # The autouse isolation fixture points LUXPOWER_DATA_DIR at tmp_path; this case is
     # about the default when nothing is configured, so drop it for the call.
     monkeypatch.delenv("LUXPOWER_DATA_DIR", raising=False)
+    monkeypatch.delenv("LUXPOWER_DB", raising=False)
     paths = hb.resolve_paths()
     assert paths["data_dir"] == hb.CANONICAL_DATA_DIR, \
         "default data dir is the live tree, not the code dir"
-    assert paths["history"].startswith(hb.CANONICAL_DATA_DIR), \
-        "default history path is under the live tree"
+    assert "history" not in paths, "dead frozen-CSV history key must not be returned"
+    assert "state" not in paths, "dead dot-file state key must not be returned"
+    assert paths["db"] == _cfg.db_path()
     worktree_dir = os.path.dirname(os.path.abspath(hb.__file__))
     if worktree_dir != hb.CANONICAL_DATA_DIR:
-        assert not paths["history"].startswith(worktree_dir), \
-            "history path does not follow __file__ (the worktree bug)"
+        assert not paths["data_dir"].startswith(worktree_dir), \
+            "data_dir does not follow __file__ (the worktree bug)"
     else:
-        assert paths["history"].startswith(hb.CANONICAL_DATA_DIR), \
-            "history path does not follow __file__ (running from the live tree)"
+        assert paths["data_dir"].startswith(hb.CANONICAL_DATA_DIR), \
+            "data_dir does not follow __file__ (running from the live tree)"
+
+    # Container layout: LUXPOWER_DATA_DIR=/data with no logs/ subdir resolves db directly under /data
+    monkeypatch.setenv("LUXPOWER_DATA_DIR", str(tmp_path))
+    container_paths = hb.resolve_paths()
+    assert container_paths["data_dir"] == str(tmp_path)
+    assert container_paths["db"] == os.path.join(str(tmp_path), "luxpower.db")
 
 
 # --- 1. healthy system is silent --------------------------------------------------
@@ -254,5 +264,18 @@ def test_main_exits_zero(heartbeat):
                              "--data-dir", str(heartbeat.data),
                              "--jobs-file", str(heartbeat.jobs)])
     assert rc == 0, "main() exits 0"
+
+
+def test_no_state_flag_neither_reads_nor_writes_sqlite_heartbeat_state(heartbeat, monkeypatch):
+    def _boom(*_args, **_kwargs):
+        raise AssertionError("--no-state must neither read nor write SQLite heartbeat state")
+
+    monkeypatch.setattr(hb, "load_state", _boom)
+    monkeypatch.setattr(hb, "save_state", _boom)
+    rc = heartbeat.run_main(["--no-state", "--now", NOON.isoformat(),
+                             "--data-dir", str(heartbeat.data),
+                             "--jobs-file", str(heartbeat.jobs)])
+    assert rc == 0
+
 
 
