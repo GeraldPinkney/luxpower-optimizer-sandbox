@@ -577,3 +577,73 @@ def test_entrypoint_backup_subcommand_cli_and_pending_v5_preflight_end_to_end(tm
     assert not (tmp_path / "does_not_exist.db").exists()
 
 
+# --------------------------------------------------------------------------- Issue #38: Graceful drain
+
+
+def test_entrypoint_shutdown_timeout_and_lock_drain_contract(tmp_path, monkeypatch):
+    import pytest
+
+    from luxpower import entrypoint as ep
+
+    # 1. Default shutdown timeout is 45s (< Compose stop_grace_period: 60s) and honors env override
+    monkeypatch.delenv("LUXPOWER_SHUTDOWN_TIMEOUT_S", raising=False)
+    assert ep.shutdown_timeout_s() == 45.0
+    monkeypatch.setenv("LUXPOWER_SHUTDOWN_TIMEOUT_S", "30")
+    assert ep.shutdown_timeout_s() == 30.0
+    for bad in ("0", "-5", "abc"):
+        monkeypatch.setenv("LUXPOWER_SHUTDOWN_TIMEOUT_S", bad)
+        with pytest.raises(ValueError, match="LUXPOWER_SHUTDOWN_TIMEOUT_S"):
+            ep.shutdown_timeout_s()
+        assert ep.main(["serve"]) == 2
+    monkeypatch.delenv("LUXPOWER_SHUTDOWN_TIMEOUT_S", raising=False)
+
+    # Compose stop_grace_period and LUXPOWER_SHUTDOWN_TIMEOUT_S passthrough must align
+    compose = (REPO_ROOT / "deploy" / "docker-compose.yml").read_text(encoding="utf-8")
+    assert "stop_grace_period: 60s" in compose
+    assert "LUXPOWER_SHUTDOWN_TIMEOUT_S" in compose
+
+    # 2. wait_for_job_locks() deterministically detects a held lock until released via sentinel file
+    locks_dir = tmp_path / "locks"
+    locks_dir.mkdir()
+    assert ep.wait_for_job_locks(str(locks_dir), timeout=0.5) == []
+
+    ready = tmp_path / "lock.ready"
+    release = tmp_path / "lock.release"
+    holder = (
+        "import pathlib, sys, time\n"
+        f"sys.path.insert(0, {str(REPO_ROOT / 'src')!r})\n"
+        "from luxpower import job_runner as jr\n"
+        f"with jr.try_job_lock({str(locks_dir / 'pass1.lock')!r}) as ok:\n"
+        "    assert ok\n"
+        f"    pathlib.Path({str(ready)!r}).write_text('locked', encoding='utf-8')\n"
+        f"    rel = pathlib.Path({str(release)!r})\n"
+        "    deadline = time.monotonic() + 10.0\n"
+        "    while not rel.exists() and time.monotonic() < deadline:\n"
+        "        time.sleep(0.02)\n"
+    )
+    proc = subprocess.Popen([sys.executable, "-c", holder], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        deadline = time.monotonic() + 5.0
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert ready.exists()
+        # While sentinel is absent, timeout reports the still-active job lock deterministically
+        still_active = ep.wait_for_job_locks(str(locks_dir), timeout=0.06, poll_interval=0.02)
+        assert still_active == ["pass1"]
+        # Release the holder and confirm wait_for_job_locks returns [] cleanly
+        release.write_text("go", encoding="utf-8")
+        drained = ep.wait_for_job_locks(str(locks_dir), timeout=5.0, poll_interval=0.02)
+        assert drained == []
+        proc.wait(timeout=5.0)
+    finally:
+        release.write_text("go", encoding="utf-8")
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5.0)
+        if proc.stdout is not None:
+            proc.stdout.close()
+        if proc.stderr is not None:
+            proc.stderr.close()
+
+
+

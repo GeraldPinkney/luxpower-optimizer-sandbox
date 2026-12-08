@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import math
 import os
 import pathlib
 import shutil
@@ -32,12 +33,13 @@ from typing import Any
 from luxpower import common as lpc
 from luxpower import config as _cfg
 from luxpower import db as ldb
+from luxpower import job_runner as _job_runner
 
 REPO_ROOT = pathlib.Path(_cfg.REPO_ROOT)
 BIN_DIR = REPO_ROOT / "bin"
 DEFAULT_CRONTAB_FILE = str(REPO_ROOT / "config" / "crontab")
 DEFAULT_SUPERCRONIC_BIN = "supercronic"
-DEFAULT_SHUTDOWN_TIMEOUT_S = 10.0
+DEFAULT_SHUTDOWN_TIMEOUT_S = 45.0
 
 
 def _contains_execute_flag(args: list[str]) -> bool:
@@ -104,6 +106,61 @@ def _run_child_once(argv: list[str]) -> int:
         return 2
 
 
+def shutdown_timeout_s() -> float:
+    """Resolve graceful shutdown drain budget (`LUXPOWER_SHUTDOWN_TIMEOUT_S`, default 45.0s)."""
+    raw = (os.environ.get("LUXPOWER_SHUTDOWN_TIMEOUT_S") or "").strip()
+    if not raw:
+        return DEFAULT_SHUTDOWN_TIMEOUT_S
+    try:
+        val = float(raw)
+    except ValueError as exc:
+        raise ValueError(f"LUXPOWER_SHUTDOWN_TIMEOUT_S must be a positive number: {raw!r}") from exc
+    if not math.isfinite(val) or val <= 0.0:
+        raise ValueError(f"LUXPOWER_SHUTDOWN_TIMEOUT_S must be > 0: {raw!r}")
+    return val
+
+
+def wait_for_job_locks(
+    locks_dir: str | None = None,
+    *,
+    timeout: float = DEFAULT_SHUTDOWN_TIMEOUT_S,
+    poll_interval: float = 0.2,
+) -> list[str]:
+    """Wait up to `timeout` seconds for active per-job locks under locks_dir to clear."""
+    active = _job_runner.active_job_locks(locks_dir)
+    if not active:
+        return []
+    lpc.log_event("INFO", "entrypoint_draining_jobs", jobs=active, timeout_s=round(float(timeout), 2))
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    step = max(0.02, float(poll_interval))
+    while active and time.monotonic() < deadline:
+        time.sleep(min(step, max(0.0, deadline - time.monotonic())))
+        active = _job_runner.active_job_locks(locks_dir)
+    if active:
+        print(
+            f"entrypoint: shutdown drain budget exhausted with active job lock(s): {', '.join(active)}",
+            file=sys.stderr,
+        )
+        lpc.log_event("WARNING", "entrypoint_drain_timeout", jobs=active)
+    return active
+
+
+def _signal_process_group(proc: subprocess.Popen[Any], sig: int) -> None:
+    """Send signal to a child's POSIX process group (falling back to proc.terminate/kill)."""
+    if sys.platform != "win32" and hasattr(os, "killpg"):
+        try:
+            os.killpg(proc.pid, sig)
+            return
+        except OSError:
+            pass
+    if sig == getattr(signal, "SIGKILL", 9):
+        with contextlib.suppress(OSError):
+            proc.kill()
+    else:
+        with contextlib.suppress(OSError):
+            proc.terminate()
+
+
 def _terminate_children(
     running: list[tuple[str, subprocess.Popen[Any]]],
     *,
@@ -122,11 +179,27 @@ def _terminate_children(
             return
         time.sleep(0.05)
 
+    # Budget expired with child(ren) still running (e.g. supercronic waiting on an overrunning job):
+    # send SIGTERM to each child's process group first so job_runner.py can record exit 143 + alert,
+    # giving a short grace window before final SIGKILL.
+    still_alive = [(name, proc) for name, proc in running if proc.poll() is None]
+    if still_alive and sys.platform != "win32":
+        for name, proc in still_alive:
+            print(
+                f"entrypoint: drain budget reached; forwarding SIGTERM to process group of {name} (pid={proc.pid})",
+                file=sys.stderr,
+            )
+            _signal_process_group(proc, signal.SIGTERM)
+        grace_deadline = time.monotonic() + min(5.0, max(0.5, float(shutdown_timeout) * 0.2))
+        while time.monotonic() < grace_deadline:
+            if all(proc.poll() is not None for _, proc in still_alive):
+                return
+            time.sleep(0.05)
+
     for name, proc in running:
         if proc.poll() is None:
             print(f"entrypoint: escalating SIGKILL for {name} (pid={proc.pid})", file=sys.stderr)
-            with contextlib.suppress(OSError):
-                proc.kill()
+            _signal_process_group(proc, getattr(signal, "SIGKILL", 9))
             with contextlib.suppress(subprocess.TimeoutExpired, OSError):
                 proc.wait(timeout=5.0)
 
@@ -136,6 +209,7 @@ def supervise_processes(
     *,
     poll_interval: float = 0.25,
     shutdown_timeout: float = DEFAULT_SHUTDOWN_TIMEOUT_S,
+    locks_dir: str | None = None,
 ) -> int:
     """Supervise child processes with clean SIGTERM/SIGINT shutdown and fail-fast sibling teardown."""
     if not specs:
@@ -162,7 +236,11 @@ def supervise_processes(
             if stop_requested:
                 break
             try:
-                proc = subprocess.Popen(cmd, cwd=str(REPO_ROOT))
+                proc = subprocess.Popen(
+                    cmd,
+                    cwd=str(REPO_ROOT),
+                    start_new_session=(sys.platform != "win32"),
+                )
             except OSError as exc:
                 print(f"entrypoint: failed to start {name}: {exc}", file=sys.stderr)
                 lpc.log_event("ERROR", "entrypoint_spawn_error", child=name, error=str(exc))
@@ -196,7 +274,23 @@ def supervise_processes(
                 break
             time.sleep(max(0.02, float(poll_interval)))
 
+        drain_deadline = time.monotonic() + max(0.1, float(shutdown_timeout))
+        active_before = _job_runner.active_job_locks(locks_dir)
+        if active_before:
+            print(
+                f"entrypoint: draining active job(s) before exit (budget={shutdown_timeout:.0f}s): "
+                f"{', '.join(active_before)}",
+                file=sys.stderr,
+            )
+            lpc.log_event(
+                "INFO",
+                "entrypoint_shutdown_draining",
+                jobs=active_before,
+                budget_s=round(float(shutdown_timeout), 2),
+            )
         _terminate_children(children, shutdown_timeout=shutdown_timeout)
+        remaining = max(0.0, drain_deadline - time.monotonic())
+        wait_for_job_locks(locks_dir, timeout=remaining)
         terminated = True
         return exit_code if crashed else 0
     finally:
@@ -210,6 +304,12 @@ def supervise_processes(
 def _cmd_serve(extra: list[str]) -> int:
     if extra:
         print(f"entrypoint: unexpected arguments for 'serve': {' '.join(extra)}", file=sys.stderr)
+        return 2
+
+    try:
+        drain_timeout = shutdown_timeout_s()
+    except ValueError as exc:
+        print(f"entrypoint: invalid configuration — {exc}", file=sys.stderr)
         return 2
 
     ok, msg = check_db_ready()
@@ -236,12 +336,14 @@ def _cmd_serve(extra: list[str]) -> int:
         "entrypoint_serve_start",
         detail=msg,
         code_version=lpc.code_version(),
+        shutdown_timeout_s=drain_timeout,
     )
     return supervise_processes(
         [
             ("supercronic", [resolved_supercronic, crontab_path]),
             ("status_server", [sys.executable, str(BIN_DIR / "status_server.py")]),
-        ]
+        ],
+        shutdown_timeout=drain_timeout,
     )
 
 

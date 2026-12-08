@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import json
 import os
@@ -581,3 +582,138 @@ def test_job_runner_silent_on_success_truncation_override_precedence_and_cli(
     assert len(listed) == 14
     assert jr.main(["--prune", "--db", str(db_file)]) == 0
     assert "pruned" in capsys.readouterr().out
+
+
+def test_job_runner_active_locks_and_sigterm_records_failed_143(tmp_path, monkeypatch):
+    import signal
+
+    from luxpower import alerts as _alerts
+    from luxpower import job_runner as jr
+
+    db_file = tmp_path / "luxpower.db"
+    con = ldb.connect(str(db_file))
+    try:
+        ldb.ensure_schema(con)
+    finally:
+        con.close()
+
+    locks_dir = tmp_path / "locks"
+    locks_dir.mkdir()
+    alerts_file = tmp_path / "alerts.jsonl"
+    status_file = tmp_path / "status.json"
+    ready_file = tmp_path / "child.ready"
+
+    # 1. Cross-platform active_job_locks() detects a held lock and clears on release
+    assert jr.active_job_locks(str(locks_dir)) == []
+    lock_path = locks_dir / "pass_probe.lock"
+    with jr.try_job_lock(str(lock_path)) as acquired:
+        assert acquired is True
+        # From the same process, POSIX flock allows re-locking only on a separate fd? No:
+        # separate open() fd on POSIX flock blocks! (And Windows msvcrt blocks on separate fd too.)
+        assert jr.active_job_locks(str(locks_dir)) == ["pass_probe"]
+    assert jr.active_job_locks(str(locks_dir)) == []
+
+    if sys.platform == "win32":
+        return
+
+    # 2. POSIX end-to-end: SIGTERM sent to in-flight job_runner records job_runs (143) + alert + releases lock
+    child_script = tmp_path / "slow_pass.py"
+    child_script.write_text(
+        "import pathlib, signal, sys, time\n"
+        "def _stop(*_a):\n"
+        "    time.sleep(0.2)\n"
+        "    sys.exit(0)\n"
+        "signal.signal(signal.SIGTERM, _stop)\n"
+        f"pathlib.Path({str(ready_file)!r}).write_text('ready', encoding='utf-8')\n"
+        "time.sleep(30)\n",
+        encoding="utf-8",
+    )
+    sched_file = tmp_path / "schedule.json"
+    sched_file.write_text(
+        json.dumps(
+            {
+                "timezone": "Europe/London",
+                "jobs": [
+                    {
+                        "id": "slow_pass",
+                        "name": "Slow Pass",
+                        "cron": "0 2 * * *",
+                        "script": str(child_script),
+                        "args": [],
+                        "tier": 4,
+                        "enabled": True,
+                        "timeout_s": 60,
+                        "silent_on_success": False,
+                        "alert_on_stdout": False,
+                        "retention_days": 180,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    driver = (
+        "import sys\n"
+        f"sys.path.insert(0, {str(REPO_ROOT / 'src')!r})\n"
+        "from luxpower import job_runner as jr\n"
+        f"rc = jr.run_job('slow_pass', schedule_path={str(sched_file)!r}, "
+        f"override_path={str(tmp_path / 'none.json')!r}, db_path={str(db_file)!r}, "
+        f"locks_dir={str(locks_dir)!r}, allow_external_scripts=True)\n"
+        "raise SystemExit(rc)\n"
+    )
+    env = os.environ.copy()
+    env["LUXPOWER_DB"] = str(db_file)
+    env["LUXPOWER_DATA_DIR"] = str(tmp_path)
+    env["LUXPOWER_ALERTS_FILE"] = str(alerts_file)
+    env["LUXPOWER_STATUS_FILE"] = str(status_file)
+    env["LUXPOWER_LOG"] = str(tmp_path / "luxpower.log")
+    env.pop("LUXPOWER_HA_NOTIFY_SERVICE", None)
+    env.pop("LUXPOWER_ALERT_WEBHOOK_URL", None)
+
+    proc = subprocess.Popen(
+        [sys.executable, "-c", driver],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+    )
+    try:
+        deadline = time.monotonic() + 5.0
+        while not ready_file.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert ready_file.exists(), "child job never started"
+        assert jr.active_job_locks(str(locks_dir)) == ["slow_pass"]
+
+        # Send double SIGTERM to verify one-shot handler never aborts DB/alert persistence
+        proc.send_signal(signal.SIGTERM)
+        time.sleep(0.05)
+        with contextlib.suppress(ProcessLookupError, OSError):
+            proc.send_signal(signal.SIGTERM)
+        rc = proc.wait(timeout=8.0)
+        assert rc == 143
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5.0)
+        if proc.stdout is not None:
+            proc.stdout.close()
+        if proc.stderr is not None:
+            proc.stderr.close()
+
+    assert jr.active_job_locks(str(locks_dir)) == []
+    runs = ldb.recent_job_runs(str(db_file), job_id="slow_pass", limit=5)
+    assert len(runs) == 1
+    assert runs[0]["status"] == "failed"
+    assert runs[0]["exit_code"] == 143
+    assert "SIGTERM" in (runs[0]["stderr_tail"] or "")
+
+    monkeypatch.setenv("LUXPOWER_ALERTS_FILE", str(alerts_file))
+    alerts = _alerts.read_alerts(path=str(alerts_file), limit=10)
+    assert any(a.get("job_id") == "slow_pass" and a.get("exit_code") == 143 for a in alerts)
+    assert status_file.is_file()
+    status_data = json.loads(status_file.read_text(encoding="utf-8"))
+    assert status_data["jobs"]["slow_pass"]["status"] == "failed"
+    assert status_data["jobs"]["slow_pass"]["exit_code"] == 143
+

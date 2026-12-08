@@ -24,6 +24,7 @@ import json
 import os
 import pathlib
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -297,6 +298,73 @@ def try_job_lock(lock_path: str) -> Iterator[bool]:
         return
 
     yield True
+
+
+def active_job_locks(locks_dir: str | None = None) -> list[str]:
+    """Return sorted job IDs currently holding a per-job lock under locks_dir.
+
+    Probes existing `*.lock` files with a non-blocking exclusive lock and releases
+    immediately if unheld (intended for shutdown drain checks, not concurrent hot loops).
+    """
+    lock_root = pathlib.Path(_cfg.locks_dir(locks_dir))
+    if not lock_root.is_dir():
+        return []
+    try:
+        entries = sorted(lock_root.glob("*.lock"))
+    except OSError:
+        return []
+
+    active: list[str] = []
+    for entry in entries:
+        try:
+            if not entry.is_file():
+                continue
+        except OSError:
+            continue
+
+        if fcntl is not None:
+            try:
+                with open(entry, "rb") as fh:
+                    try:
+                        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        active.append(entry.stem)
+                    else:
+                        with contextlib.suppress(OSError):
+                            fcntl.flock(fh, fcntl.LOCK_UN)
+            except OSError:
+                continue
+        elif msvcrt is not None:
+            flags = os.O_RDWR | getattr(os, "O_BINARY", 0)
+            try:
+                fd = os.open(str(entry), flags)
+            except OSError:
+                continue
+            try:
+                lock_fh = os.fdopen(fd, "r+b", buffering=0)
+            except OSError:
+                with contextlib.suppress(OSError):
+                    os.close(fd)
+                continue
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    os.close(fd)
+                raise
+            try:
+                with lock_fh as lock:
+                    lock.seek(0)
+                    try:
+                        msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                    except OSError as exc:
+                        if exc.errno in (errno.EACCES, errno.EDEADLK):
+                            active.append(entry.stem)
+                    else:
+                        with contextlib.suppress(OSError):
+                            lock.seek(0)
+                            msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+            except OSError:
+                continue
+    return sorted(active)
 
 
 def _resolve_script(script: str, *, allow_external: bool) -> pathlib.Path:
@@ -579,92 +647,174 @@ def run_job(
 
             cmd = [sys.executable, str(script_path), *job["args"]]
             t0 = time.monotonic()
-            try:
-                proc = subprocess.run(
-                    cmd,
-                    cwd=REPO_ROOT,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=job["timeout_s"],
-                )
-                duration_ms = max(0, int(round((time.monotonic() - t0) * 1000)))
-                finished_dt = (
-                    started_dt + dt.timedelta(milliseconds=duration_ms)
-                    if now is not None
-                    else dt.datetime.now(dt.UTC)
-                )
-                finished_iso = finished_dt.isoformat()
-                exit_code = int(proc.returncode)
-                status = "ok" if exit_code == 0 else "failed"
-                stdout_tail = _tail(proc.stdout)
-                stderr_tail = _tail(proc.stderr)
-                level = "INFO" if exit_code == 0 else "ERROR"
-            except subprocess.TimeoutExpired as exc:
-                duration_ms = max(0, int(round((time.monotonic() - t0) * 1000)))
-                finished_dt = (
-                    started_dt + dt.timedelta(milliseconds=duration_ms)
-                    if now is not None
-                    else dt.datetime.now(dt.UTC)
-                )
-                finished_iso = finished_dt.isoformat()
-                exit_code = 124
-                status = "timeout"
-                raw_out = (
-                    exc.stdout.decode("utf-8", errors="replace")
-                    if isinstance(exc.stdout, bytes)
-                    else (exc.stdout or "")
-                )
-                raw_err = (
-                    exc.stderr.decode("utf-8", errors="replace")
-                    if isinstance(exc.stderr, bytes)
-                    else (exc.stderr or "")
-                )
-                stdout_tail = _tail(raw_out)
-                stderr_tail = _tail(f"{raw_err}\njob_runner: timed out after {job['timeout_s']}s".strip())
-                level = "ERROR"
 
-            _persist_and_log(
-                db_path=db_path,
-                job_id=job_id,
-                started_at=started_iso,
-                finished_at=finished_iso,
-                duration_ms=duration_ms,
-                status=status,
-                exit_code=exit_code,
-                stdout_tail=stdout_tail,
-                stderr_tail=stderr_tail,
-                code_ver=code_ver,
-                level=level,
-            )
+            class _TerminatedBySignal(Exception):
+                def __init__(self, signum: int) -> None:
+                    super().__init__(f"signal {signum}")
+                    self.signum = signum
 
-            if prune or job.get("prune"):
+            sigterm_hit = False
+
+            def _on_sigterm(signum: int, _frame: Any) -> None:
+                nonlocal sigterm_hit
+                if sigterm_hit:
+                    return
+                sigterm_hit = True
+                with contextlib.suppress(ValueError, OSError):
+                    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+                raise _TerminatedBySignal(signum)
+
+            def _decode_stream(raw: Any) -> str:
+                if isinstance(raw, bytes):
+                    return raw.decode("utf-8", errors="replace")
+                return str(raw) if raw else ""
+
+            def _drain_stopped_child(child: subprocess.Popen[str], *, grace_s: float) -> tuple[str, str]:
+                if grace_s > 0:
+                    with contextlib.suppress(OSError):
+                        child.terminate()
+                    try:
+                        return child.communicate(timeout=grace_s)
+                    except subprocess.TimeoutExpired:
+                        pass
+                    except (AttributeError, ValueError, OSError):
+                        with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+                            child.wait(timeout=grace_s)
+                if child.poll() is None:
+                    with contextlib.suppress(OSError):
+                        child.kill()
                 try:
-                    target_db = ldb.db_path(db_path)
-                    if os.path.exists(target_db):
-                        con = ldb.connect(target_db)
-                        try:
-                            if ldb.schema_version(con) >= 6:
-                                ldb.prune_job_runs(con, _retention_map(jobs), now=started_dt)
-                        finally:
-                            con.close()
-                except Exception as exc:  # noqa: BLE001 - prune failure must not mask child result
-                    print(f"job_runner: prune error after {job_id}: {exc}", file=sys.stderr)
-                    lpc.log_event("ERROR", "job_run_prune_error", job_id=job_id, error=str(exc))
+                    return child.communicate(timeout=5.0)
+                except subprocess.TimeoutExpired as drain_exc:
+                    with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+                        child.wait(timeout=2.0)
+                    return _decode_stream(drain_exc.stdout), _decode_stream(drain_exc.stderr)
+                except (AttributeError, ValueError, OSError):
+                    with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+                        child.wait(timeout=2.0)
+                    return "", ""
 
-            _maybe_emit_alert_and_refresh_status(
-                job=job,
-                status=status,
-                exit_code=exit_code,
-                stdout_tail=stdout_tail,
-                stderr_tail=stderr_tail,
-                code_ver=code_ver,
-                finished_dt=finished_dt,
-                db_path=db_path,
-                schedule_path=schedule_path,
-                override_path=override_path,
-            )
+            saved_sigterm: Any = None
+            installed_sigterm = False
+            try:
+                with contextlib.suppress(ValueError, OSError):
+                    saved_sigterm = signal.signal(signal.SIGTERM, _on_sigterm)
+                    installed_sigterm = True
+
+                proc: subprocess.Popen[str] | None = None
+                try:
+                    proc = subprocess.Popen(
+                        cmd,
+                        cwd=REPO_ROOT,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                    )
+                    raw_out_text, raw_err_text = proc.communicate(timeout=job["timeout_s"])
+                    duration_ms = max(0, int(round((time.monotonic() - t0) * 1000)))
+                    finished_dt = (
+                        started_dt + dt.timedelta(milliseconds=duration_ms)
+                        if now is not None
+                        else dt.datetime.now(dt.UTC)
+                    )
+                    finished_iso = finished_dt.isoformat()
+                    exit_code = int(proc.returncode)
+                    status = "ok" if exit_code == 0 else "failed"
+                    stdout_tail = _tail(raw_out_text)
+                    stderr_tail = _tail(raw_err_text)
+                    level = "INFO" if exit_code == 0 else "ERROR"
+                except _TerminatedBySignal as term_exc:
+                    raw_out_text, raw_err_text = (
+                        _drain_stopped_child(proc, grace_s=3.0) if proc is not None else ("", "")
+                    )
+                    duration_ms = max(0, int(round((time.monotonic() - t0) * 1000)))
+                    finished_dt = (
+                        started_dt + dt.timedelta(milliseconds=duration_ms)
+                        if now is not None
+                        else dt.datetime.now(dt.UTC)
+                    )
+                    finished_iso = finished_dt.isoformat()
+                    exit_code = 128 + int(term_exc.signum)
+                    status = "failed"
+                    stdout_tail = _tail(raw_out_text)
+                    stderr_tail = _tail(f"{raw_err_text}\njob_runner: terminated by SIGTERM".strip())
+                    level = "ERROR"
+                except subprocess.TimeoutExpired:
+                    raw_out_text, raw_err_text = (
+                        _drain_stopped_child(proc, grace_s=0.0) if proc is not None else ("", "")
+                    )
+                    duration_ms = max(0, int(round((time.monotonic() - t0) * 1000)))
+                    finished_dt = (
+                        started_dt + dt.timedelta(milliseconds=duration_ms)
+                        if now is not None
+                        else dt.datetime.now(dt.UTC)
+                    )
+                    finished_iso = finished_dt.isoformat()
+                    exit_code = 124
+                    status = "timeout"
+                    stdout_tail = _tail(raw_out_text)
+                    stderr_tail = _tail(f"{raw_err_text}\njob_runner: timed out after {job['timeout_s']}s".strip())
+                    level = "ERROR"
+                finally:
+                    if proc is not None:
+                        if proc.poll() is None:
+                            with contextlib.suppress(OSError):
+                                proc.kill()
+                            with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+                                proc.wait(timeout=5.0)
+                        if proc.stdout is not None:
+                            with contextlib.suppress(OSError):
+                                proc.stdout.close()
+                        if proc.stderr is not None:
+                            with contextlib.suppress(OSError):
+                                proc.stderr.close()
+
+                _persist_and_log(
+                    db_path=db_path,
+                    job_id=job_id,
+                    started_at=started_iso,
+                    finished_at=finished_iso,
+                    duration_ms=duration_ms,
+                    status=status,
+                    exit_code=exit_code,
+                    stdout_tail=stdout_tail,
+                    stderr_tail=stderr_tail,
+                    code_ver=code_ver,
+                    level=level,
+                )
+
+                if prune or job.get("prune"):
+                    try:
+                        target_db = ldb.db_path(db_path)
+                        if os.path.exists(target_db):
+                            con = ldb.connect(target_db)
+                            try:
+                                if ldb.schema_version(con) >= 6:
+                                    ldb.prune_job_runs(con, _retention_map(jobs), now=started_dt)
+                            finally:
+                                con.close()
+                    except Exception as exc:  # noqa: BLE001 - prune failure must not mask child result
+                        print(f"job_runner: prune error after {job_id}: {exc}", file=sys.stderr)
+                        lpc.log_event("ERROR", "job_run_prune_error", job_id=job_id, error=str(exc))
+
+                _maybe_emit_alert_and_refresh_status(
+                    job=job,
+                    status=status,
+                    exit_code=exit_code,
+                    stdout_tail=stdout_tail,
+                    stderr_tail=stderr_tail,
+                    code_ver=code_ver,
+                    finished_dt=finished_dt,
+                    db_path=db_path,
+                    schedule_path=schedule_path,
+                    override_path=override_path,
+                )
+            finally:
+                if installed_sigterm:
+                    with contextlib.suppress(ValueError, OSError):
+                        signal.signal(signal.SIGTERM, saved_sigterm)
 
             emit_output = exit_code != 0 or not job["silent_on_success"]
             if emit_output:

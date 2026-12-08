@@ -397,6 +397,11 @@ The image entrypoint (`bin/entrypoint.py`) supports six operational subcommands
 - `run [--prune] <job_id>`: one-shot execution via `bin/job_runner.py`.
 
 ```sh
+# Perform routine upgrades during quiet windows (10:00-15:20 or 16:00-20:55 Europe/London),
+# avoiding daily passes (00:10, 02:00, 08:00, 09:00-09:40, 15:30, 21:05, 22:30).
+# Compose waits up to 60s (`stop_grace_period: 60s`) while `entrypoint.py` drains
+# `supercronic` + active `/data/locks/*.lock` holders (45s budget, `LUXPOWER_SHUTDOWN_TIMEOUT_S`).
+
 # 1. Pin new tag in deploy/.env (e.g. IMAGE_TAG=sha-abc1234 or v1.2.0)
 # 2. Pull and recreate container
 docker compose -f deploy/docker-compose.yml pull luxpower-optimizer
@@ -412,9 +417,10 @@ works even offline.
 
 ### 4.3 Release With a SQLite Schema Migration
 The container refuses to start if `luxpower.db` is behind `SCHEMA_VERSION`, so
-schema changes follow an explicit, zero-race sequence:
+schema changes follow an explicit, zero-race sequence (prefer quiet windows
+`10:00–15:20` or `16:00–20:55` Europe/London):
 ```sh
-# 1. Stop container so no 2-minute ha_sync tick races the backup/migration
+# 1. Stop container (drains active jobs up to 45s / 60s stop_grace_period)
 docker compose -f deploy/docker-compose.yml stop luxpower-optimizer
 
 # 2. Verified online SQLite backup (writes /data/backups/luxpower.db.bak.<ts>-pre-vN)
