@@ -1,0 +1,251 @@
+name: Docker Release
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    name: verify (gates + tests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Verify golden fixture integrity
+        run: uv run python tests/test_fixture_integrity.py
+
+      - name: Repo boundary check
+        run: uv run python tests/test_repo_boundary.py
+
+      - name: Lint (ruff)
+        run: uv run ruff check src tests bin .agents/hooks
+
+      - name: Type check (mypy linux + win32)
+        run: |
+          uv run mypy src/luxpower
+          uv run mypy --platform win32 src/luxpower
+
+      - name: Verify crontab sync
+        run: uv run python bin/job_runner.py --check-crontab
+
+      - name: Run offline pytest suite
+        run: uv run pytest -m "not live and not liveseed"
+
+  smoke-test:
+    name: docker build & smoke test (linux/amd64)
+    runs-on: ubuntu-latest
+    needs: [verify]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Compute short SHA
+        id: sha
+        run: echo "short=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Build local test image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: luxpower-optimizer:smoke
+          build-args: |
+            GIT_SHA=${{ steps.sha.outputs.short }}
+          cache-from: type=gha,scope=smoke-amd64
+          cache-to: type=gha,mode=max,scope=smoke-amd64
+
+      - name: Smoke test image invariants and read-only runtime
+        env:
+          EXPECTED_SHA: ${{ steps.sha.outputs.short }}
+        run: |
+          set -euo pipefail
+          WORK_DIR="$(mktemp -d)"
+          trap 'docker rm -f luxpower-smoke >/dev/null 2>&1 || true; rm -rf "$WORK_DIR"' EXIT
+          mkdir -p "$WORK_DIR/data" "$WORK_DIR/config" "$WORK_DIR/secrets"
+          chmod 0777 "$WORK_DIR/data"
+
+          # 1. Non-root user, tzdata, CA bundle, runtime deps, ssh, supercronic, zero dev/secret artefacts
+          docker run --rm --entrypoint sh -e EXPECTED_SHA luxpower-optimizer:smoke -c '
+            set -eu
+            test "$(id -u)" -ne 0
+            test ! -e /app/.git
+            test ! -e /app/tests
+            test ! -e /app/logs
+            test -z "$(find /app -name "*.env" -o -name ".env*" -o -name "*.cpython-312.pyc")"
+            ssh -V
+            supercronic -test /app/config/crontab
+            python3 -c "
+import os, ssl, websockets
+from zoneinfo import ZoneInfo
+assert os.environ.get(\"TZ\") == \"Europe/London\"
+assert ZoneInfo(\"Europe/London\") is not None
+assert os.environ[\"EXPECTED_SHA\"] and os.environ.get(\"LUXPOWER_GIT_SHA\") == os.environ[\"EXPECTED_SHA\"]
+assert ssl.create_default_context().cert_store_stats()[\"x509_ca\"] > 50
+try:
+    import pytest
+    raise SystemExit(\"dev dependency pytest must not be in runtime image\")
+except ImportError:
+    pass
+"
+          '
+
+          # 2. Subcommand help checks
+          docker run --rm luxpower-optimizer:smoke preflight --help >/dev/null
+
+          # 3. Fail-loud on missing DB under --read-only rootfs (must never auto-create)
+          if docker run --rm --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+              -v "$WORK_DIR/data:/data" \
+              -v "$WORK_DIR/config:/config:ro" \
+              -v "$WORK_DIR/secrets:/secrets:ro" \
+              luxpower-optimizer:smoke serve; then
+            echo "ERROR: serve should have failed on missing DB" >&2
+            exit 1
+          fi
+          test ! -e "$WORK_DIR/data/luxpower.db"
+
+          # 4. Explicit migrate --create initializes current schema; db.py version matches SCHEMA_VERSION
+          docker run --rm --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+              -v "$WORK_DIR/data:/data" \
+              -v "$WORK_DIR/config:/config:ro" \
+              -v "$WORK_DIR/secrets:/secrets:ro" \
+              luxpower-optimizer:smoke migrate --create
+          docker run --rm --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+              --entrypoint python3 \
+              -v "$WORK_DIR/data:/data" \
+              luxpower-optimizer:smoke -c '
+import subprocess, sys
+from luxpower import db as ldb
+out = subprocess.check_output([sys.executable, "-m", "luxpower.db", "version"], text=True)
+assert f"schema v{ldb.SCHEMA_VERSION}" in out, out
+'
+
+          # 5. Seed fresh sync_state, start serve under --read-only, verify /health 200, /status, POST 405, and SIGTERM exit 0
+          docker run --rm --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+              --entrypoint python3 \
+              -v "$WORK_DIR/data:/data" \
+              luxpower-optimizer:smoke -c '
+import datetime as dt, sqlite3
+now = dt.datetime.now(dt.UTC).isoformat()
+con = sqlite3.connect("/data/luxpower.db")
+con.execute(
+    "INSERT INTO sync_state (source, updated_at, last_good_at, last_good_soc, consecutive_rejections) "
+    "VALUES (?, ?, ?, 55.0, 0)",
+    ("smoke", now, now),
+)
+con.commit()
+con.close()
+'
+          docker run -d --name luxpower-smoke --init \
+              --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+              -e LUXPOWER_STATUS_HOST=0.0.0.0 \
+              -v "$WORK_DIR/data:/data" \
+              -v "$WORK_DIR/config:/config:ro" \
+              -v "$WORK_DIR/secrets:/secrets:ro" \
+              luxpower-optimizer:smoke serve
+
+          docker exec luxpower-smoke python3 -c '
+import json, os, time, urllib.error, urllib.request
+deadline = time.monotonic() + 15.0
+while True:
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:8080/health", timeout=3) as r:
+            assert r.status == 200
+            h = json.loads(r.read().decode("utf-8"))
+            assert h["ok"] is True
+        break
+    except Exception:
+        if time.monotonic() >= deadline:
+            raise
+        time.sleep(0.25)
+
+with urllib.request.urlopen("http://127.0.0.1:8080/status", timeout=3) as r:
+    st = json.loads(r.read().decode("utf-8"))
+    assert st["git_sha"] == os.environ["LUXPOWER_GIT_SHA"]
+
+req = urllib.request.Request("http://127.0.0.1:8080/health", method="POST")
+try:
+    urllib.request.urlopen(req, timeout=3)
+    raise AssertionError("POST /health must return 405")
+except urllib.error.HTTPError as exc:
+    assert exc.code == 405
+    exc.close()
+'
+
+          docker stop -t 10 luxpower-smoke
+          rc="$(docker inspect -f '{{.State.ExitCode}}' luxpower-smoke)"
+          test "$rc" -eq 0
+
+  publish:
+    name: publish multi-arch image to GHCR
+    runs-on: ubuntu-latest
+    needs: [verify, smoke-test]
+    if: github.event_name == 'push'
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute image name and immutable tags
+        id: meta
+        run: |
+          repo_lower="$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          short_sha="$(git rev-parse --short HEAD)"
+          image="ghcr.io/${repo_lower}"
+          tags="${image}:sha-${short_sha}"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            tag_name="${GITHUB_REF#refs/tags/}"
+            tags="${tags},${image}:${tag_name}"
+          fi
+          echo "short_sha=${short_sha}" >> "$GITHUB_OUTPUT"
+          echo "tags=${tags}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push multi-arch OCI image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          build-args: |
+            GIT_SHA=${{ steps.meta.outputs.short_sha }}
+          cache-from: type=gha,scope=release-multiarch
+          cache-to: type=gha,mode=max,scope=release-multiarch
