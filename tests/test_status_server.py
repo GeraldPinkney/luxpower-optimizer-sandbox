@@ -158,6 +158,7 @@ def test_all_six_endpoints_get_and_head_and_readonly_proof(tmp_path, monkeypatch
         assert status["bank_epoch"] == "e2"
         assert "luxpower_sim_pass1" in status["paused_jobs"]
         assert status["jobs"]["ha_sync"]["status"] == "ok"
+        assert status["alert_delivery"] == {"configured": True, "channels": ["webhook"]}
 
         # 3. /alerts
         code, _, body = _request(f"{base}/alerts?limit=5")

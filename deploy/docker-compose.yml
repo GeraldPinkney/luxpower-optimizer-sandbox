@@ -17,6 +17,8 @@ services:
     init: true
     stop_grace_period: 60s
     restart: unless-stopped
+    labels:
+      - "autoheal=true"
     read_only: true
     cap_drop:
       - ALL
@@ -34,6 +36,7 @@ services:
       LUXPOWER_BANK_EPOCH: "${LUXPOWER_BANK_EPOCH:-unassigned}"
       LUXPOWER_LOG_LEVEL: "${LUXPOWER_LOG_LEVEL:-INFO}"
       LUXPOWER_SHUTDOWN_TIMEOUT_S: "${LUXPOWER_SHUTDOWN_TIMEOUT_S:-45}"
+      LUXPOWER_REQUIRE_ALERT_DELIVERY: "${LUXPOWER_REQUIRE_ALERT_DELIVERY:-0}"
       LUXPOWER_HA_NOTIFY_SERVICE: "${LUXPOWER_HA_NOTIFY_SERVICE:-}"
       LUXPOWER_ALERT_WEBHOOK_URL: "${LUXPOWER_ALERT_WEBHOOK_URL:-}"
     volumes:

@@ -492,3 +492,63 @@ def test_job_runner_severity_classification_timeout_and_resilience(tmp_path, mon
     snap = json.loads((data_dir / "status.json").read_text(encoding="utf-8"))
     assert "schedule_error" in snap
 
+
+def test_alert_delivery_channel_status_and_no_secret_leak(tmp_path, monkeypatch):
+    from luxpower import alerts
+
+    db_file = tmp_path / "luxpower.db"
+    con = ldb.connect(str(db_file))
+    try:
+        ldb.ensure_schema(con)
+    finally:
+        con.close()
+
+    # 1. Unconfigured (unset or whitespace)
+    monkeypatch.delenv("LUXPOWER_HA_NOTIFY_SERVICE", raising=False)
+    monkeypatch.delenv("LUXPOWER_ALERT_WEBHOOK_URL", raising=False)
+    assert alerts.configured_delivery_channels() == {"configured": False, "channels": []}
+
+    monkeypatch.setenv("LUXPOWER_HA_NOTIFY_SERVICE", "   ")
+    monkeypatch.setenv("LUXPOWER_ALERT_WEBHOOK_URL", "  ")
+    snap_empty = alerts.build_status_snapshot(db_path=str(db_file), override_path=str(tmp_path / "none.json"))
+    assert snap_empty["alert_delivery"] == {"configured": False, "channels": []}
+
+    # 2. HA notify only — target name never leaks into status snapshot
+    monkeypatch.setenv("LUXPOWER_HA_NOTIFY_SERVICE", "notify.mobile_app_secret_phone")
+    snap_ha = alerts.build_status_snapshot(db_path=str(db_file), override_path=str(tmp_path / "none.json"))
+    assert snap_ha["alert_delivery"] == {"configured": True, "channels": ["ha_notify"]}
+    assert "mobile_app_secret_phone" not in json.dumps(snap_ha)
+
+    # 3. Both HA notify and webhook — neither target nor webhook secret URL leaks
+    monkeypatch.setenv("LUXPOWER_ALERT_WEBHOOK_URL", "https://user:supersecret@hooks.example.com/tok123")
+    snap_both = alerts.build_status_snapshot(db_path=str(db_file), override_path=str(tmp_path / "none.json"))
+    assert snap_both["alert_delivery"] == {"configured": True, "channels": ["ha_notify", "webhook"]}
+    dumped = json.dumps(snap_both)
+    assert "supersecret" not in dumped
+    assert "tok123" not in dumped
+    assert "hooks.example.com" not in dumped
+
+    # 4. Malformed values are reported as invalid_channels (not configured) without leaking raw strings
+    monkeypatch.setenv("LUXPOWER_HA_NOTIFY_SERVICE", "notify.bad/secret_path")
+    monkeypatch.setenv("LUXPOWER_ALERT_WEBHOOK_URL", "ftp://leaked_host/secret_tok")
+    snap_bad = alerts.build_status_snapshot(db_path=str(db_file), override_path=str(tmp_path / "none.json"))
+    assert snap_bad["alert_delivery"] == {
+        "configured": False,
+        "channels": [],
+        "invalid_channels": ["ha_notify", "webhook"],
+    }
+    bad_dumped = json.dumps(snap_bad)
+    assert "secret_path" not in bad_dumped
+    assert "leaked_host" not in bad_dumped
+    assert "secret_tok" not in bad_dumped
+
+    # 5. Mixed: one valid + one malformed reports configured=True AND surfaces invalid_channels without leaking
+    monkeypatch.setenv("LUXPOWER_HA_NOTIFY_SERVICE", "notify.mobile_app_phone")
+    monkeypatch.setenv("LUXPOWER_ALERT_WEBHOOK_URL", "ftp://mixed_secret_host/tok")
+    snap_mixed = alerts.build_status_snapshot(db_path=str(db_file), override_path=str(tmp_path / "none.json"))
+    assert snap_mixed["alert_delivery"] == {
+        "configured": True,
+        "channels": ["ha_notify"],
+        "invalid_channels": ["webhook"],
+    }
+    assert "mixed_secret_host" not in json.dumps(snap_mixed)

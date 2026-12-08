@@ -146,11 +146,31 @@ containers attached to `luxpower-monitor` (never published to LAN `ports:`).
 Accepts `GET` and `HEAD` only (`405` + `Allow: GET, HEAD` on all other methods):
 
 - `GET http://luxpower-optimizer:8080/health` (`200` healthy / `503` degraded)
-- `GET http://luxpower-optimizer:8080/status`
+- `GET http://luxpower-optimizer:8080/status` (includes non-secret `alert_delivery: {"configured": ..., "channels": [...]}`)
 - `GET http://luxpower-optimizer:8080/alerts?limit=50&since=2026-11-29T00:00:00Z`
 - `GET http://luxpower-optimizer:8080/preflight`
 - `GET http://luxpower-optimizer:8080/trial?limit=30`
 - `GET http://luxpower-optimizer:8080/logs?tail=100&level=WARNING`
+
+### Alert Push Delivery, External Dead-Man Check & Opt-In Autoheal
+
+1. **Require push alert delivery in production:** Without `LUXPOWER_HA_NOTIFY_SERVICE` or `LUXPOWER_ALERT_WEBHOOK_URL`, alerts are written only to `/data/alerts.jsonl` and `entrypoint.py serve` logs a startup `WARNING` (`alert_delivery_unconfigured`). For production, configure at least one push channel in `deploy/.env`, set `LUXPOWER_REQUIRE_ALERT_DELIVERY=1` (fails closed with exit `2` if neither channel is validly configured), and verify `"alert_delivery": {"configured": true, "channels": [...]}` in `GET /status`.
+2. **External dead-man check (mandatory for silence detection):** A stopped or wedged container cannot alert on itself. Run an external observer:
+   - **Hermes observer job (recommended):** poll `GET http://luxpower-optimizer:8080/health` (and optionally `/alerts?since=...`) every 10–15 minutes over `luxpower-monitor` and alert via Hermes's chat channel (e.g. Telegram/WhatsApp) on non-`200`, timeout, or connection refused.
+   - **Host cron / systemd fallback (without Hermes):**
+     ```sh
+     state="$(docker inspect -f '{{.State.Running}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' luxpower-optimizer 2>/dev/null || echo 'missing')"
+     [ "$state" = "true healthy" ] || echo "ALERT: luxpower-optimizer state=$state"
+     ```
+3. **Opt-in autoheal for `unhealthy` containers:** Docker's `restart: unless-stopped` only restarts *exited* containers — it does **not** restart a running container stuck in `HEALTHCHECK` `unhealthy`. `luxpower-optimizer` never mounts `/var/run/docker.sock`. Choose one opt-in recovery path on the host:
+   - **Host watchdog (zero third-party images):** alert the operator first, then restart when `Health.Status == unhealthy` (prefer a cooldown/rate-limit so crash loops don't hide faults):
+     ```sh
+     if [ "$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}}' luxpower-optimizer 2>/dev/null)" = "unhealthy" ]; then
+       # notify operator first, then restart
+       docker compose -f deploy/docker-compose.yml restart luxpower-optimizer
+     fi
+     ```
+   - **Separate `willfarrell/autoheal` sidecar (opt-in):** `deploy/docker-compose.yml` labels `luxpower-optimizer` with `autoheal=true`. You can run a separate operator-managed `willfarrell/autoheal` container (`AUTOHEAL_CONTAINER_LABEL=autoheal`) that holds the socket isolated from both `luxpower-optimizer` and Hermes.
 
 ---
 
@@ -173,7 +193,8 @@ docker build --build-arg "GIT_SHA=${SHA}" -t "luxpower-optimizer:sha-${SHA}" .
 | Symptom | Likely Cause | Check / Fix |
 |---|---|---|
 | Container exits immediately with code `2` (`refusing to start — database missing` or `schema v5`) | `/data/luxpower.db` is missing or behind `SCHEMA_VERSION` (`v6`). Container never auto-creates or auto-migrates. | Run `docker compose -f deploy/docker-compose.yml run --rm luxpower-optimizer backup --label pre-v6`, then `migrate` (or `migrate --create` for a fresh DB). |
-| Container shows `unhealthy` (`GET /health` returns `503`) | `ha_sync` `last_good_at` is missing or older than 45 min, or DB schema mismatch. | Inspect `reasons` from `GET /health` and check `docker compose -f deploy/docker-compose.yml logs --tail=100` or `/opt/data/luxpower/alerts.jsonl`. |
+| Container exits immediately with code `2` (`LUXPOWER_REQUIRE_ALERT_DELIVERY is enabled`) | `LUXPOWER_REQUIRE_ALERT_DELIVERY=1` is set in `deploy/.env` without a valid `LUXPOWER_HA_NOTIFY_SERVICE` or `LUXPOWER_ALERT_WEBHOOK_URL`. | Configure a valid HA notify target (e.g. `notify.mobile_app_phone`) or `http(s)://` webhook URL in `deploy/.env`, or set `LUXPOWER_REQUIRE_ALERT_DELIVERY=0` for local dev. |
+| Container shows `unhealthy` (`GET /health` returns `503`) | `ha_sync` `last_good_at` is missing or older than 45 min, or DB schema mismatch. | Inspect `reasons` from `GET /health` and check `docker compose -f deploy/docker-compose.yml logs --tail=100` or `/opt/data/luxpower/alerts.jsonl`. Note `restart: unless-stopped` does not auto-restart `unhealthy` containers unless an external watchdog/autoheal is configured. |
 | `kitchen_solar_publish` / `post_analysis` SSH fails | Missing `/opt/data/luxpower-secrets/known_hosts`, wrong key permissions, or runtime UID not in `/etc/passwd`. | Run `ssh-keyscan -H <pi-ip> > /opt/data/luxpower-secrets/known_hosts`, verify `id_ed25519` is mode `600` owned by `LUXPOWER_UID`, and rebuild with `APP_UID`/`APP_GID` if host UID != `1000`. |
 | `job_runner` fails with exit `2` (`configuration error`) | Malformed JSON in `/opt/data/luxpower-cfg/jobs_override.json` (fails loud so paused jobs never run silently). | Validate with `python3 -m json.tool /opt/data/luxpower-cfg/jobs_override.json` and check `schedule_error` in `/data/status.json`. |
 | `PermissionError` writing `/data/...` | Host `/opt/data/luxpower` ownership does not match `LUXPOWER_UID:LUXPOWER_GID` in `deploy/.env`. | Align `LUXPOWER_UID`/`LUXPOWER_GID` or `chown -R` `/opt/data/luxpower`. |
