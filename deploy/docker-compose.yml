@@ -15,7 +15,7 @@ services:
     container_name: luxpower-optimizer
     user: "${LUXPOWER_UID:-1000}:${LUXPOWER_GID:-1000}"
     init: true
-    stop_grace_period: 15s
+    stop_grace_period: 60s
     restart: unless-stopped
     read_only: true
     cap_drop:
@@ -33,6 +33,7 @@ services:
       LUXPOWER_STATUS_PORT: "${LUXPOWER_STATUS_PORT:-8080}"
       LUXPOWER_BANK_EPOCH: "${LUXPOWER_BANK_EPOCH:-unassigned}"
       LUXPOWER_LOG_LEVEL: "${LUXPOWER_LOG_LEVEL:-INFO}"
+      LUXPOWER_SHUTDOWN_TIMEOUT_S: "${LUXPOWER_SHUTDOWN_TIMEOUT_S:-45}"
       LUXPOWER_HA_NOTIFY_SERVICE: "${LUXPOWER_HA_NOTIFY_SERVICE:-}"
       LUXPOWER_ALERT_WEBHOOK_URL: "${LUXPOWER_ALERT_WEBHOOK_URL:-}"
     volumes:

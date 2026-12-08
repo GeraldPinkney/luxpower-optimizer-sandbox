@@ -133,6 +133,12 @@ docker compose -f deploy/docker-compose.yml run --rm luxpower-optimizer backup -
 docker compose -f deploy/docker-compose.yml run --rm luxpower-optimizer migrate
 ```
 
+### Quiet Upgrade Windows & Graceful Stop Drain
+
+- **Scheduled daily pass times (`Europe/London`):** `00:10` (`forecast_plane_probe`), `02:00` (`PASS_1_MORNING`), `08:00` (`luxpower_trial_log`, `post_analysis_morning`), `09:00`–`09:40` (`shadow_forecast`, `forecast_daily_review`, `verify_daily_catchup`), `15:30` (`PASS_2_EVENING`), `21:05` (`charts`), `22:30` (`post_analysis_evening`).
+- **Recommended quiet windows for upgrades/restarts:** **`10:00–15:20`** or **`16:00–20:55`** `Europe/London` (between daily passes).
+- **Graceful drain on `docker compose stop`:** Compose waits up to `stop_grace_period: 60s` and `entrypoint.py` drains `supercronic` + active `/data/locks/*.lock` holders for up to `45s` (`LUXPOWER_SHUTDOWN_TIMEOUT_S`). If an in-flight job receives `SIGTERM`, `job_runner.py` records a `job_runs` failure (`exit_code=143`, `"terminated by SIGTERM"`) and emits an alert so interrupted passes are never silent.
+
 ### Read-only HTTP Monitoring API (internal `luxpower-monitor` network only)
 
 Bound on `0.0.0.0:${LUXPOWER_STATUS_PORT:-8080}` inside Docker, exposed only to
