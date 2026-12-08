@@ -17,6 +17,11 @@
     "cron_job": "charts",
     "reason": "entry point: renders the LuxPower dashboard HTML and publishes it to Nextcloud hermes_dir (daily 21:05)"
   },
+  "bin/entrypoint.py": {
+    "role": "ops",
+    "owner": "optimizer",
+    "reason": "container entrypoint supervisor and operational subcommand dispatcher (serve, migrate, preflight, catchup, run) (#8)"
+  },
   "bin/forecast_daily_review.py": {
     "role": "cron_entry",
     "owner": "optimizer",
@@ -127,6 +132,11 @@
     "role": "library",
     "owner": "optimizer",
     "reason": "P-64 SQLite contract: schema apply, row upserts, source import and parity"
+  },
+  "src/luxpower/entrypoint.py": {
+    "role": "library",
+    "owner": "optimizer",
+    "reason": "container fail-loud DB gate, dual-process supervisor, and operational subcommand dispatcher (#8)"
   },
   "src/luxpower/fault_window.py": {
     "role": "library",
@@ -292,6 +302,11 @@
     "role": "test",
     "owner": "optimizer",
     "reason": "P-71 pure portal fault-window overlap tests"
+  },
+  "tests/test_entrypoint.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "TDD suite for container entrypoint supervisor, fail-loud DB gate, and Docker/compose/CI contracts (#8)"
   },
   "tests/test_faulted_quarantine.py": {
     "role": "test",

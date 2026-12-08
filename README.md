@@ -184,9 +184,10 @@ Times are scheduler-local (`Europe/London`), so they shift between GMT and BST.
 
 | Path | What lives there |
 |---|---|
-| `bin/` | thin entry points, cron and manual (`job_runner.py`, `status_server.py`, `watch.py`, `ha_sync.py`, `optimizer.py`, `trial_log.py`, `trial_heartbeat.py`, `shadow_forecast.py`, `charts.py`, `solar_page.py`, `post_analysis.py`, `verify_daily_catchup.py`, `forecast_plane_probe.py`, `forecast_daily_review.py`, `trial_preflight.py`) |
-| `src/luxpower/` | importable library package (`config.py`, `job_runner.py`, `alerts.py`, `status_server.py`, `optimizer.py`, `common.py`, `db.py`, `trial_log.py`, `ha_sync.py`, `watch.py`, `trial_heartbeat.py`, `shadow_forecast.py`, `forecast_live_shadow.py`, `forecast_plane_probe.py`, `forecast_daily_review.py`, `charts.py`, `solar_page.py`, `post_analysis.py`, `verify_daily_catchup.py`, `preflight.py`, `ha.py`) |
+| `bin/` | thin entry points, cron and manual (`entrypoint.py`, `job_runner.py`, `status_server.py`, `watch.py`, `ha_sync.py`, `optimizer.py`, `trial_log.py`, `trial_heartbeat.py`, `shadow_forecast.py`, `charts.py`, `solar_page.py`, `post_analysis.py`, `verify_daily_catchup.py`, `forecast_plane_probe.py`, `forecast_daily_review.py`, `trial_preflight.py`) |
+| `src/luxpower/` | importable library package (`config.py`, `entrypoint.py`, `job_runner.py`, `alerts.py`, `status_server.py`, `optimizer.py`, `common.py`, `db.py`, `trial_log.py`, `ha_sync.py`, `watch.py`, `trial_heartbeat.py`, `shadow_forecast.py`, `forecast_live_shadow.py`, `forecast_plane_probe.py`, `forecast_daily_review.py`, `charts.py`, `solar_page.py`, `post_analysis.py`, `verify_daily_catchup.py`, `preflight.py`, `ha.py`) |
 | `config/` | standalone solar schedule manifest (`schedule.json`) and generated `supercronic` crontab (`crontab`) |
+| `deploy/` | standalone Docker Compose deployment template (`docker-compose.yml`) and `.env.example` |
 | `tools/` | human-run write-path probes (`probe_write_path.py`, `test_write_propagation.py`, `test_forced_discharge_write.py`) |
 | `tests/` | pytest suites (one file per module), fixtures and the golden planner fixture |
 | `docs/` | design notes, dated code reviews (`docs/reviews/`), archived reviews and the DB schema |
