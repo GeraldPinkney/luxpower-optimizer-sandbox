@@ -9,6 +9,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+from pathlib import Path
 
 from luxpower import db as ldb
 
@@ -31,10 +32,9 @@ def _store_at(tmp_path, version, name="luxpower.db"):
         if version == ldb.SCHEMA_VERSION:
             ldb.ensure_schema(con)
         elif version >= 2:
-            from pathlib import Path
-            con.executescript(Path(ldb.SCHEMA_PATH).read_text())
+            con.executescript(Path(ldb.SCHEMA_PATH).read_text(encoding="utf-8"))
             if version >= 3:
-                con.executescript(Path(ldb.PHASE2_SCHEMA_PATH).read_text())
+                con.executescript(Path(ldb.PHASE2_SCHEMA_PATH).read_text(encoding="utf-8"))
             assert "expected_soc_1530" not in {
                 r[1] for r in con.execute("pragma table_info(optimizer_history)")}
         if version < ldb.SCHEMA_VERSION:
@@ -45,16 +45,26 @@ def _store_at(tmp_path, version, name="luxpower.db"):
     return path
 
 
-def _version(path):
-    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+def _ro_uri(path: str) -> str:
+    return f"{Path(os.path.abspath(path)).as_uri()}?mode=ro"
+
+
+def _connect_inspect(path: str, *, readonly: bool = True) -> sqlite3.Connection:
+    if readonly:
+        return sqlite3.connect(_ro_uri(path), uri=True, timeout=30.0)
+    return ldb.connect(path)
+
+
+def _version(path, *, readonly: bool = True):
+    con = _connect_inspect(path, readonly=readonly)
     try:
         return con.execute("pragma user_version").fetchone()[0]
     finally:
         con.close()
 
 
-def _view_columns(path, view="v_optimizer_history_csv"):
-    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+def _view_columns(path, view="v_optimizer_history_csv", *, readonly: bool = True):
+    con = _connect_inspect(path, readonly=readonly)
     try:
         return [r[1] for r in con.execute(f"pragma table_info({view})")]
     finally:
@@ -216,8 +226,10 @@ db.migrate_v4(con)
         for stream in (proc.stdin, proc.stdout, proc.stderr):
             if stream is not None:
                 stream.close()
-    assert _version(path) == 3
-    assert _view_columns(path) == []
+    # After TerminateProcess/SIGKILL mid-write, the WAL is hot and requires a
+    # read-write open to perform SQLite WAL crash recovery before ?mode=ro reads.
+    assert _version(path, readonly=False) == 3
+    assert _view_columns(path, readonly=False) == []
     res = _run('migrate', '--db', path)
     assert res.returncode == 0, res.stderr
     assert _version(path) == ldb.SCHEMA_VERSION
@@ -231,3 +243,12 @@ def test_the_cli_rejects_an_unknown_action(tmp_path):
     res = _run("downgrade", "--db", path)
     assert res.returncode != 0
     assert "invalid choice" in res.stderr.lower() or "usage" in res.stderr.lower()
+
+
+def test_ro_helpers_handle_spaces_and_special_chars_via_rfc_uri(tmp_path):
+    special_dir = tmp_path / "dir with space#1"
+    special_dir.mkdir()
+    path = _store_at(special_dir, ldb.SCHEMA_VERSION)
+    assert _version(path) == ldb.SCHEMA_VERSION
+    assert "expected_soc_1530" in _view_columns(path)
+
