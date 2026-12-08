@@ -73,8 +73,7 @@ def resolve_paths(data_dir=None, jobs_file=None, override_file=None):
     )
     return {
         "data_dir": d,
-        "history": os.path.join(d, "logs", "luxpower_optimizer_history.csv"),
-        "state": os.path.join(d, ".luxpower_heartbeat_state.json"),
+        "db": _cfg.db_path(),
         "jobs": resolved_jobs,
         "override": override_file or _cfg.jobs_override_file(),
     }
@@ -215,7 +214,7 @@ def _earlier_from_state(raw):
             "names": sorted({str(n) for n in (raw.get("names") or []) if str(n)})}
 
 
-def tracked_misses(state, now, hist_path):
+def tracked_misses(state, now):
     """(rows, earlier): dated alerted misses still waiting for row evidence.
 
     `rows` maps a date to the pass names that were alerted missing there and
@@ -255,7 +254,7 @@ def tracked_misses(state, now, hist_path):
     return rows, earlier
 
 
-def review_misses(rows, earlier, day, passes_today, now, hist_path):
+def review_misses(rows, earlier, day, passes_today, now):
     """Fold fresh evidence and today's misses into the tracked rows.
 
     Returns (rows, earlier, current). A tracked row that now exists in the CSV
@@ -473,14 +472,14 @@ def cleared_notice(previous):
 
 
 def check(now=None, env=None, paths=None, soc_reader=None, data_dir=None, jobs_file=None,
-          fault_reader=None):
+          fault_reader=None, use_state=True):
     """Return (alert_lines, conditions, state). The SoC and portal reads hit the network."""
     now = now or datetime.datetime.now()
     env = env if env is not None else load_ha_env()
     paths = paths or resolve_paths(data_dir, jobs_file)
     conditions = []
 
-    state = load_state()
+    state = load_state() if use_state else {}
     previous = state.get("known_fault") if isinstance(state.get("known_fault"), dict) else None
 
     # The known-fault window is derived from the portal, not from a dated marker:
@@ -531,11 +530,11 @@ def check(now=None, env=None, paths=None, soc_reader=None, data_dir=None, jobs_f
         if not hist_err:
             current = missing_passes(day, now, passes_today)
     else:
-        rows, earlier = tracked_misses(state, now, paths["history"])
+        rows, earlier = tracked_misses(state, now)
         passes_today, hist_err = read_passes(day)
         if not hist_err:
             rows, earlier, current = review_misses(
-                rows, earlier, day, passes_today, now, paths["history"])
+                rows, earlier, day, passes_today, now)
 
     if hist_err:
         # never suppressed: a missing data path is a surprise even mid-outage
@@ -628,13 +627,10 @@ def main(argv=None):
 
     now = datetime.datetime.fromisoformat(args.now) if args.now else None
     paths = resolve_paths(args.data_dir, args.jobs_file, args.override_file)
-    before = None
-    if args.no_state:
-        paths["state"] = os.devnull
-    else:
-        before = load_state()
+    before = None if args.no_state else load_state()
     lines, _, state = check(now=now, paths=paths,
-                            fault_reader=offline_fault_reader if args.offline else None)
+                            fault_reader=offline_fault_reader if args.offline else None,
+                            use_state=not args.no_state)
     # Save when the state changed, not only when something was printed: a run
     # that is silent because the alert was already delivered still has to
     # persist the dated miss evidence the next run will re-check.
