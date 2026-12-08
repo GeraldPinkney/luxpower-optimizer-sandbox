@@ -646,4 +646,104 @@ def test_entrypoint_shutdown_timeout_and_lock_drain_contract(tmp_path, monkeypat
             proc.stderr.close()
 
 
+# --------------------------------------------------------------------------- Issue #39: Alert delivery visibility
 
+
+def test_entrypoint_alert_delivery_warning_and_require_gate(tmp_path, monkeypatch, capsys):
+    from luxpower import entrypoint as ep
+
+    db_file = tmp_path / "luxpower.db"
+    con = ldb.connect(str(db_file))
+    try:
+        ldb.ensure_schema(con)
+    finally:
+        con.close()
+
+    fake_sc = tmp_path / "supercronic"
+    fake_sc.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake_tab = tmp_path / "crontab"
+    fake_tab.write_text("*/2 * * * * echo ok\n", encoding="utf-8")
+    log_file = tmp_path / "luxpower.log"
+
+    monkeypatch.setenv("LUXPOWER_DB", str(db_file))
+    monkeypatch.setenv("LUXPOWER_LOG", str(log_file))
+    monkeypatch.setenv("LUXPOWER_SUPERCRONIC_BIN", str(fake_sc))
+    monkeypatch.setenv("LUXPOWER_CRONTAB_FILE", str(fake_tab))
+    monkeypatch.delenv("LUXPOWER_HA_NOTIFY_SERVICE", raising=False)
+    monkeypatch.delenv("LUXPOWER_ALERT_WEBHOOK_URL", raising=False)
+    monkeypatch.delenv("LUXPOWER_REQUIRE_ALERT_DELIVERY", raising=False)
+
+    launched: list[list[str]] = []
+
+    def fake_supervise(specs, **_kw):
+        launched.append([name for name, _ in specs])
+        return 0
+
+    monkeypatch.setattr(ep, "supervise_processes", fake_supervise)
+
+    # 1. Default warn-only mode: starts cleanly (rc=0) but emits loud WARNING to stderr + log
+    assert ep.main(["serve"]) == 0
+    err1 = capsys.readouterr().err
+    assert "warning" in err1.lower()
+    assert "LUXPOWER_HA_NOTIFY_SERVICE" in err1 and "LUXPOWER_ALERT_WEBHOOK_URL" in err1
+    assert len(launched) == 1
+    assert "alert_delivery_unconfigured" in log_file.read_text(encoding="utf-8")
+
+    # 2. Fail-closed mode (LUXPOWER_REQUIRE_ALERT_DELIVERY=1): refuses to start (rc=2) without launching children
+    monkeypatch.setenv("LUXPOWER_REQUIRE_ALERT_DELIVERY", "1")
+    assert ep.main(["serve"]) == 2
+    err2 = capsys.readouterr().err
+    assert "LUXPOWER_REQUIRE_ALERT_DELIVERY" in err2 or "alert delivery" in err2.lower()
+    assert len(launched) == 1
+
+    # 3. Malformed webhook URL + LUXPOWER_REQUIRE_ALERT_DELIVERY=1 still fails closed without leaking URL
+    monkeypatch.setenv("LUXPOWER_ALERT_WEBHOOK_URL", "ftp://secret.invalid/token123")
+    assert ep.main(["serve"]) == 2
+    err_bad = capsys.readouterr().err
+    assert "invalid alert delivery" in err_bad.lower()
+    assert "token123" not in err_bad
+    assert len(launched) == 1
+    monkeypatch.delenv("LUXPOWER_ALERT_WEBHOOK_URL", raising=False)
+
+    # 4. Boolean aliases and invalid value for LUXPOWER_REQUIRE_ALERT_DELIVERY
+    for truthy in ("1", "true", "TRUE", "yes", "on"):
+        monkeypatch.setenv("LUXPOWER_REQUIRE_ALERT_DELIVERY", truthy)
+        assert ep.require_alert_delivery() is True
+    for falsy in ("", "0", "false", "FALSE", "no", "off"):
+        monkeypatch.setenv("LUXPOWER_REQUIRE_ALERT_DELIVERY", falsy)
+        assert ep.require_alert_delivery() is False
+    monkeypatch.setenv("LUXPOWER_REQUIRE_ALERT_DELIVERY", "maybe")
+    assert ep.main(["serve"]) == 2
+    err_bool = capsys.readouterr().err
+    assert "LUXPOWER_REQUIRE_ALERT_DELIVERY" in err_bool
+    assert len(launched) == 1
+    monkeypatch.setenv("LUXPOWER_REQUIRE_ALERT_DELIVERY", "1")
+
+    # 5. With a valid HA notify channel + LUXPOWER_REQUIRE_ALERT_DELIVERY=1: starts cleanly with zero warning
+    monkeypatch.setenv("LUXPOWER_HA_NOTIFY_SERVICE", "notify.mobile_app_phone")
+    assert ep.main(["serve"]) == 0
+    err3 = capsys.readouterr().err
+    assert "LUXPOWER_HA_NOTIFY_SERVICE" not in err3
+    assert len(launched) == 2
+
+    # 6. Mixed 1 valid + 1 malformed channel under require gate: warns on invalid without leaking, still starts
+    monkeypatch.setenv("LUXPOWER_ALERT_WEBHOOK_URL", "ftp://bad_secret/tok999")
+    assert ep.main(["serve"]) == 0
+    err_mixed = capsys.readouterr().err
+    assert "invalid alert delivery" in err_mixed.lower()
+    assert "tok999" not in err_mixed
+    assert len(launched) == 3
+
+    # 7. Valid webhook-only channel satisfies LUXPOWER_REQUIRE_ALERT_DELIVERY=1 with zero warning
+    monkeypatch.delenv("LUXPOWER_HA_NOTIFY_SERVICE", raising=False)
+    monkeypatch.setenv("LUXPOWER_ALERT_WEBHOOK_URL", "https://hooks.example.com/ok")
+    assert ep.main(["serve"]) == 0
+    err_wh = capsys.readouterr().err
+    assert err_wh == ""
+    assert len(launched) == 4
+
+    # 8. Compose exposes LUXPOWER_REQUIRE_ALERT_DELIVERY and opt-in autoheal label (still zero docker.sock)
+    compose = (REPO_ROOT / "deploy" / "docker-compose.yml").read_text(encoding="utf-8")
+    assert "LUXPOWER_REQUIRE_ALERT_DELIVERY" in compose
+    assert "autoheal=true" in compose
+    assert "docker.sock" not in compose

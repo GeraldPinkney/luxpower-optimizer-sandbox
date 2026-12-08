@@ -130,7 +130,7 @@ The replacement architecture establishes four hard boundaries:
   `config/schedule.json` + `/config/jobs_override.json` instead of
   `/opt/data/cron/`.
 
-### 2.4 Standalone Alert Delivery
+### 2.4 Standalone Alert Delivery, Dead-Man Check & Opt-In Autoheal
 
 Because Hermes cron will no longer capture stdout/exit codes from solar jobs,
 `job_runner.py` routes alert conditions (non-zero exit or non-empty output from
@@ -143,9 +143,32 @@ silent-on-success watchdogs) through `src/luxpower/alerts.py`:
    credentials (`LUXPOWER_HA_NOTIFY_SERVICE`), requiring zero new secret files.
 3. **Optional out-of-band fallback:** `LUXPOWER_ALERT_WEBHOOK_URL` (e.g. `ntfy` /
    Pushover) for alerting when Home Assistant itself is unreachable.
-4. **Optional Hermes forwarding:** a passive Hermes observer job can poll
-   `GET http://luxpower-optimizer:8080/alerts?since=...` and forward/summarize
-   alerts into WhatsApp without holding any control capability.
+4. **Deploy-time visibility & fail-closed gate:** If neither push channel is
+   validly configured, `entrypoint.py serve` emits a loud startup `WARNING`
+   (`alert_delivery_unconfigured`) to stderr and `/data/luxpower.log`. Setting
+   `LUXPOWER_REQUIRE_ALERT_DELIVERY=1` in `deploy/.env` refuses to start (exit
+   `2`) unless at least one valid push channel is configured. `status.json` and
+   `GET /status` expose non-secret `alert_delivery: {"configured": bool, "channels": [...]}`
+   (channel names only — never URLs, targets, or tokens).
+5. **External dead-man check (required for stopped/wedged detection):** A container
+   cannot alert when stopped or wedged. Run an external observer:
+   - **Hermes observer job (primary):** poll `GET http://luxpower-optimizer:8080/health`
+     and `/alerts?since=...` every 10–15 minutes over `luxpower-monitor` and alert
+     via Hermes's chat channel (e.g. Telegram/WhatsApp) on non-`200`, connection
+     failure, or timeout — without granting Hermes any control capability.
+   - **Host cron / systemd fallback:** verify `docker inspect` reports
+     `Running=true` and `Health.Status=healthy` when running without Hermes.
+6. **Opt-in autoheal for `unhealthy` containers:** Docker's
+   `restart: unless-stopped` restarts *exited* containers only; it ignores
+   `HEALTHCHECK` `unhealthy` transitions. Neither `luxpower-optimizer` nor Hermes
+   ever receives `/var/run/docker.sock`. Operators who want automatic recovery of
+   a wedged container can enable either:
+   - a host cron/systemd watchdog that alerts the operator first and then runs
+     `docker compose -f deploy/docker-compose.yml restart luxpower-optimizer` when
+     `Health.Status == unhealthy`, or
+   - a separate operator-managed `willfarrell/autoheal` sidecar scoped to
+     `AUTOHEAL_CONTAINER_LABEL=autoheal` (matching `labels: ["autoheal=true"]`
+     on `luxpower-optimizer` in `deploy/docker-compose.yml`).
 
 ### 2.5 Read-Only HTTP API Contract (Internal Network Only)
 
@@ -155,7 +178,7 @@ LAN `0.0.0.0:<port>`). Rejects any method other than `GET`/`HEAD` with `405`.
 | Endpoint | Purpose |
 |---|---|
 | `GET /health` | `200` if DB schema matches `SCHEMA_VERSION` and `ha_sync` is fresh (`<= 45m`); `503` otherwise. |
-| `GET /status` | Build `git_sha`, `bank_epoch`, latest `sync_state`, paused jobs from `jobs_override.json`, last `job_runs` row per job. |
+| `GET /status` | Build `git_sha`, `bank_epoch`, latest `sync_state`, paused jobs from `jobs_override.json`, last `job_runs` row per job, non-secret `alert_delivery` channel status. |
 | `GET /alerts?limit=50&since=...` | Recent alert records from `alerts.jsonl`. |
 | `GET /preflight` | Read-only JSON output of `preflight.collect()` + `preflight.evaluate()`. |
 | `GET /trial` | Latest `trial_log` rows and computed advisory `stage1_gate` (`N/4`) verdict. |
@@ -222,11 +245,14 @@ Before live cutover, prepare these items on the host and neighbouring systems:
    - Confirm `/opt/data/ops/backup_watchdog.py` validates the new backup target
      and age threshold.
 
-5. **Home Assistant alerting setup (if using HA push alerts):**
+5. **Push alerting setup (recommended for production):**
    - Verify the target notify service (e.g. `notify.mobile_app_<device>`) exists
      in HA and that the token in `.homeassistant.env` can POST to
-     `/api/services/notify/<target>`.
-   - Set `LUXPOWER_HA_NOTIFY_SERVICE` in the container's compose `.env`.
+     `/api/services/notify/<target>`, and/or provision an out-of-band webhook
+     (`LUXPOWER_ALERT_WEBHOOK_URL`).
+   - Set `LUXPOWER_HA_NOTIFY_SERVICE` (and/or `LUXPOWER_ALERT_WEBHOOK_URL`) and
+     `LUXPOWER_REQUIRE_ALERT_DELIVERY=1` in `deploy/.env`, then verify
+     `"alert_delivery": {"configured": true, ...}` in `GET /status`.
 
 6. **GitHub Container Registry (GHCR) pull auth on the host:**
    - If the package/repo is private, create a read-only GitHub PAT (`read:packages`)
@@ -271,11 +297,12 @@ apply these three changes to Hermes at cutover:
      `container_log_watchdog.py`, `backup_watchdog.py`,
      `container_update_check.py`, `kitchen_panel_watch.py`) and Hermes's
      prompt-only jobs (daily kanban review, Nextcloud log reviews).
-   - **Optional:** Add a single lightweight read-only observer job in Hermes
-     (e.g. every 15m or daily digest) that queries
-     `GET http://luxpower-optimizer:8080/health` and `/alerts?since=...` (or
-     reads `/mnt/luxpower/alerts.jsonl`) to surface optimizer health/alerts in
-     Hermes's chat channel.
+   - **Recommended dead-man check:** Add a single lightweight read-only observer
+     job in Hermes (e.g. every 10–15 minutes) that polls
+     `GET http://luxpower-optimizer:8080/health` and `/alerts?since=...` over
+     `luxpower-monitor` and alerts via Hermes's chat channel (e.g. Telegram/WhatsApp)
+     on non-`200`, connection failure, or timeout (or use the host `docker inspect`
+     fallback in `deploy/README.md` if running without Hermes).
 
 3. **Hermes prompts, skills & runbooks:**
    - Update any Hermes prompt or skill that previously inspected

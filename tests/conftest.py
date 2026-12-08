@@ -53,6 +53,7 @@ def pinned_run_log(tmp_path, monkeypatch):
         monkeypatch.setenv("LUXPOWER_LOCKS_DIR", str(tmp_path / "locks"))
     monkeypatch.delenv("LUXPOWER_HA_NOTIFY_SERVICE", raising=False)
     monkeypatch.delenv("LUXPOWER_ALERT_WEBHOOK_URL", raising=False)
+    monkeypatch.delenv("LUXPOWER_REQUIRE_ALERT_DELIVERY", raising=False)
 
 
 @pytest.fixture

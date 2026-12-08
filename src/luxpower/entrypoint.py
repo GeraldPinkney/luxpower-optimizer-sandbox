@@ -30,6 +30,7 @@ import sys
 import time
 from typing import Any
 
+from luxpower import alerts as _alerts
 from luxpower import common as lpc
 from luxpower import config as _cfg
 from luxpower import db as ldb
@@ -301,6 +302,18 @@ def supervise_processes(
                 signal.signal(sig, prev)
 
 
+def require_alert_delivery() -> bool:
+    """Parse ``LUXPOWER_REQUIRE_ALERT_DELIVERY`` (default false; fail loud on invalid values)."""
+    raw = (os.environ.get("LUXPOWER_REQUIRE_ALERT_DELIVERY") or "").strip().lower()
+    if raw in ("", "0", "false", "no", "off"):
+        return False
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    raise ValueError(
+        f"LUXPOWER_REQUIRE_ALERT_DELIVERY must be a boolean (0/1/true/false), got {raw!r}"
+    )
+
+
 def _cmd_serve(extra: list[str]) -> int:
     if extra:
         print(f"entrypoint: unexpected arguments for 'serve': {' '.join(extra)}", file=sys.stderr)
@@ -308,6 +321,7 @@ def _cmd_serve(extra: list[str]) -> int:
 
     try:
         drain_timeout = shutdown_timeout_s()
+        require_delivery = require_alert_delivery()
     except ValueError as exc:
         print(f"entrypoint: invalid configuration — {exc}", file=sys.stderr)
         return 2
@@ -331,12 +345,51 @@ def _cmd_serve(extra: list[str]) -> int:
         print(f"entrypoint: crontab file missing at {crontab_path}", file=sys.stderr)
         return 2
 
+    delivery = _alerts.configured_delivery_channels()
+    invalid_channels = delivery.get("invalid_channels") or []
+    if invalid_channels:
+        print(
+            "entrypoint: WARNING — invalid alert delivery configuration for channel(s): "
+            f"{', '.join(invalid_channels)} (check LUXPOWER_HA_NOTIFY_SERVICE / LUXPOWER_ALERT_WEBHOOK_URL)",
+            file=sys.stderr,
+        )
+        lpc.log_event(
+            "WARNING",
+            "alert_delivery_invalid",
+            invalid_channels=invalid_channels,
+        )
+    if not delivery["configured"]:
+        if require_delivery:
+            print(
+                "entrypoint: refusing to start — LUXPOWER_REQUIRE_ALERT_DELIVERY is enabled "
+                "but neither LUXPOWER_HA_NOTIFY_SERVICE nor LUXPOWER_ALERT_WEBHOOK_URL is validly configured",
+                file=sys.stderr,
+            )
+            lpc.log_event(
+                "ERROR",
+                "entrypoint_alert_delivery_required",
+                invalid_channels=invalid_channels,
+            )
+            return 2
+        print(
+            "entrypoint: WARNING — no external alert push delivery configured "
+            "(set LUXPOWER_HA_NOTIFY_SERVICE and/or LUXPOWER_ALERT_WEBHOOK_URL; "
+            "alerts will be written to alerts.jsonl only)",
+            file=sys.stderr,
+        )
+        lpc.log_event(
+            "WARNING",
+            "alert_delivery_unconfigured",
+            invalid_channels=invalid_channels,
+        )
+
     lpc.log_event(
         "INFO",
         "entrypoint_serve_start",
         detail=msg,
         code_version=lpc.code_version(),
         shutdown_timeout_s=drain_timeout,
+        alert_delivery_channels=delivery["channels"],
     )
     return supervise_processes(
         [

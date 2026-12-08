@@ -467,6 +467,28 @@ def _read_db_status_ro(db_file: str) -> dict[str, Any]:
     return out
 
 
+def configured_delivery_channels() -> dict[str, Any]:
+    """Return non-secret external alert push channel status (`ha_notify` / `webhook` names only)."""
+    channels: list[str] = []
+    invalid: list[str] = []
+    raw_ha = _cfg.ha_notify_service()
+    if raw_ha:
+        if _normalize_ha_notify_target(raw_ha) is not None:
+            channels.append("ha_notify")
+        else:
+            invalid.append("ha_notify")
+    raw_webhook = _cfg.alert_webhook_url()
+    if raw_webhook:
+        if _validate_http_url(raw_webhook):
+            channels.append("webhook")
+        else:
+            invalid.append("webhook")
+    out: dict[str, Any] = {"configured": bool(channels), "channels": channels}
+    if invalid:
+        out["invalid_channels"] = invalid
+    return out
+
+
 def build_status_snapshot(
     *,
     db_path: str | None = None,
@@ -507,6 +529,7 @@ def build_status_snapshot(
         "paused_jobs": sorted(paused_jobs),
         "paused_reason": paused_reason,
         "jobs": db_info["jobs"],
+        "alert_delivery": configured_delivery_channels(),
         "recent_alerts_count": len(recent_alerts),
         "latest_alert": recent_alerts[0] if recent_alerts else None,
     }
