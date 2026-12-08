@@ -99,20 +99,26 @@ jobs:
             test -z "$(find /app -name "*.env" -o -name ".env*" -o -name "*.cpython-312.pyc")"
             ssh -V
             supercronic -test /app/config/crontab
-            python3 -c "
-import os, ssl, websockets
-from zoneinfo import ZoneInfo
-assert os.environ.get(\"TZ\") == \"Europe/London\"
-assert ZoneInfo(\"Europe/London\") is not None
-assert os.environ[\"EXPECTED_SHA\"] and os.environ.get(\"LUXPOWER_GIT_SHA\") == os.environ[\"EXPECTED_SHA\"]
-assert ssl.create_default_context().cert_store_stats()[\"x509_ca\"] > 50
-try:
-    import pytest
-    raise SystemExit(\"dev dependency pytest must not be in runtime image\")
-except ImportError:
-    pass
-"
           '
+          docker run --rm -i --entrypoint python3 -e EXPECTED_SHA luxpower-optimizer:smoke - <<'PY'
+          import os
+          import ssl
+          from zoneinfo import ZoneInfo
+
+          import websockets
+
+          assert websockets is not None
+          assert os.environ.get("TZ") == "Europe/London"
+          assert ZoneInfo("Europe/London") is not None
+          assert os.environ["EXPECTED_SHA"] and os.environ.get("LUXPOWER_GIT_SHA") == os.environ["EXPECTED_SHA"]
+          assert ssl.create_default_context().cert_store_stats()["x509_ca"] > 50
+          try:
+              import pytest  # noqa: F401
+          except ImportError:
+              pass
+          else:
+              raise SystemExit("dev dependency pytest must not be in runtime image")
+          PY
 
           # 2. Subcommand help checks
           docker run --rm luxpower-optimizer:smoke preflight --help >/dev/null
@@ -134,32 +140,37 @@ except ImportError:
               -v "$WORK_DIR/config:/config:ro" \
               -v "$WORK_DIR/secrets:/secrets:ro" \
               luxpower-optimizer:smoke migrate --create
-          docker run --rm --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+          docker run --rm -i --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m \
               --entrypoint python3 \
               -v "$WORK_DIR/data:/data" \
-              luxpower-optimizer:smoke -c '
-import subprocess, sys
-from luxpower import db as ldb
-out = subprocess.check_output([sys.executable, "-m", "luxpower.db", "version"], text=True)
-assert f"schema v{ldb.SCHEMA_VERSION}" in out, out
-'
+              luxpower-optimizer:smoke - <<'PY'
+          import subprocess
+          import sys
+
+          from luxpower import db as ldb
+
+          out = subprocess.check_output([sys.executable, "-m", "luxpower.db", "version"], text=True)
+          assert f"schema v{ldb.SCHEMA_VERSION}" in out, out
+          PY
 
           # 5. Seed fresh sync_state, start serve under --read-only, verify /health 200, /status, POST 405, and SIGTERM exit 0
-          docker run --rm --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+          docker run --rm -i --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m \
               --entrypoint python3 \
               -v "$WORK_DIR/data:/data" \
-              luxpower-optimizer:smoke -c '
-import datetime as dt, sqlite3
-now = dt.datetime.now(dt.UTC).isoformat()
-con = sqlite3.connect("/data/luxpower.db")
-con.execute(
-    "INSERT INTO sync_state (source, updated_at, last_good_at, last_good_soc, consecutive_rejections) "
-    "VALUES (?, ?, ?, 55.0, 0)",
-    ("smoke", now, now),
-)
-con.commit()
-con.close()
-'
+              luxpower-optimizer:smoke - <<'PY'
+          import datetime as dt
+          import sqlite3
+
+          now = dt.datetime.now(dt.UTC).isoformat()
+          con = sqlite3.connect("/data/luxpower.db")
+          con.execute(
+              "INSERT INTO sync_state (source, updated_at, last_good_at, last_good_soc, consecutive_rejections) "
+              "VALUES (?, ?, ?, 55.0, 0)",
+              ("smoke", now, now),
+          )
+          con.commit()
+          con.close()
+          PY
           docker run -d --name luxpower-smoke --init \
               --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m \
               -e LUXPOWER_STATUS_HOST=0.0.0.0 \
@@ -168,33 +179,38 @@ con.close()
               -v "$WORK_DIR/secrets:/secrets:ro" \
               luxpower-optimizer:smoke serve
 
-          docker exec luxpower-smoke python3 -c '
-import json, os, time, urllib.error, urllib.request
-deadline = time.monotonic() + 15.0
-while True:
-    try:
-        with urllib.request.urlopen("http://127.0.0.1:8080/health", timeout=3) as r:
-            assert r.status == 200
-            h = json.loads(r.read().decode("utf-8"))
-            assert h["ok"] is True
-        break
-    except Exception:
-        if time.monotonic() >= deadline:
-            raise
-        time.sleep(0.25)
+          docker exec -i luxpower-smoke python3 - <<'PY'
+          import json
+          import os
+          import time
+          import urllib.error
+          import urllib.request
 
-with urllib.request.urlopen("http://127.0.0.1:8080/status", timeout=3) as r:
-    st = json.loads(r.read().decode("utf-8"))
-    assert st["git_sha"] == os.environ["LUXPOWER_GIT_SHA"]
+          deadline = time.monotonic() + 15.0
+          while True:
+              try:
+                  with urllib.request.urlopen("http://127.0.0.1:8080/health", timeout=3) as r:
+                      assert r.status == 200
+                      h = json.loads(r.read().decode("utf-8"))
+                      assert h["ok"] is True
+                  break
+              except Exception:
+                  if time.monotonic() >= deadline:
+                      raise
+                  time.sleep(0.25)
 
-req = urllib.request.Request("http://127.0.0.1:8080/health", method="POST")
-try:
-    urllib.request.urlopen(req, timeout=3)
-    raise AssertionError("POST /health must return 405")
-except urllib.error.HTTPError as exc:
-    assert exc.code == 405
-    exc.close()
-'
+          with urllib.request.urlopen("http://127.0.0.1:8080/status", timeout=3) as r:
+              st = json.loads(r.read().decode("utf-8"))
+              assert st["git_sha"] == os.environ["LUXPOWER_GIT_SHA"]
+
+          req = urllib.request.Request("http://127.0.0.1:8080/health", method="POST")
+          try:
+              urllib.request.urlopen(req, timeout=3)
+              raise AssertionError("POST /health must return 405")
+          except urllib.error.HTTPError as exc:
+              assert exc.code == 405
+              exc.close()
+          PY
 
           docker stop -t 10 luxpower-smoke
           rc="$(docker inspect -f '{{.State.ExitCode}}' luxpower-smoke)"
