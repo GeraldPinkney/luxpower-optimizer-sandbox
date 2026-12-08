@@ -1,0 +1,169 @@
+# Standalone Docker Deployment & Operations Guide
+
+Operator quick-reference for running `luxpower-optimizer` as a standalone,
+self-scheduled container via [`docker-compose.yml`](docker-compose.yml).
+For full trust boundaries, Hermes read-only observer integration, and legacy
+cutover steps, see [`../docs/deployment-architecture.md`](../docs/deployment-architecture.md).
+
+---
+
+## 1. Host Directory Layout & File Formats
+
+Create three host directories owned by the non-root UID/GID (`1000:1000` by default):
+
+```sh
+sudo mkdir -p /opt/data/luxpower/backups /opt/data/luxpower-cfg /opt/data/luxpower-secrets
+sudo chown -R 1000:1000 /opt/data/luxpower /opt/data/luxpower-cfg /opt/data/luxpower-secrets
+sudo chmod 700 /opt/data/luxpower-secrets
+```
+
+### `/opt/data/luxpower/` (mounted RW at `/data`)
+Runtime state managed by the container (never bind-mount individual SQLite files):
+- `luxpower.db` (+ `-wal` / `-shm`) — SQLite store of record (schema v6)
+- `luxpower.log` — structured JSONL run log (auto-rotates 5 MB × 3)
+- `alerts.jsonl` — append-only alert stream (auto-rotates 5 MB × 3)
+- `status.json` — atomically updated operational summary
+- `luxpower_optimizer_plan.json`, `solar_kiosk.html`, `luxpower_dashboard.html`, `backups/`, `locks/`
+
+### `/opt/data/luxpower-cfg/` (mounted RO at `/config`)
+- **`forecast_plane_groups.json`** — Forecast.Solar EW plane selection and fit:
+  ```json
+  {
+    "EW": {
+      "entries": ["<east-entry-id>", "<west-entry-id>"],
+      "forecast_scale": 1.25,
+      "cap_w": 3600
+    }
+  }
+  ```
+- **`jobs_override.json`** — operator-only pause switch (read on every tick; no restart needed; malformed JSON fails loud):
+  ```json
+  {
+    "disabled": ["luxpower_sim_pass1", "luxpower_sim_pass2", "luxpower_trial_log"],
+    "reason": "W000 BMS fault open — parked pending bank replacement"
+  }
+  ```
+  Use `{}` when all jobs are enabled.
+
+### `/opt/data/luxpower-secrets/` (mounted RO at `/secrets`, files mode `600`)
+- **`.homeassistant.env`** *(required by HA sync, optimizer, charts, trial log, HA notify)*:
+  ```env
+  HA_URL=http://192.168.178.84:8123
+  HA_TOKEN=<long-lived-home-assistant-token>
+  ```
+- **`.luxpower.env`** *(required by `ha_sync` and `watch`)*:
+  ```env
+  LUX_USER=<portal-username>
+  LUX_PASS=<portal-password>
+  ```
+- **`.nextcloud_dav.env`** *(optional — dashboard upload from `charts`)*:
+  ```env
+  NEXTCLOUD_WEBDAV_URL=https://nextcloud.example.local/remote.php/dav/files/<user>/Documents
+  NEXTCLOUD_USER=<nextcloud-user>
+  NEXTCLOUD_APP_PASSWORD=<nextcloud-app-password>
+  ```
+- **`.kitchen_display.env`** *(optional — SSH publish from `kitchen_solar_publish` and `post_analysis`)*:
+  ```env
+  KIOSK_SSH_HOST=hermes@192.168.178.56
+  KIOSK_SSH_KEY=/secrets/id_ed25519
+  KIOSK_REMOTE_PATH=.local/share/kitchen-display/solar.html
+  KIOSK_PERF_REMOTE_PATH=.local/share/kitchen-display/performance.html
+  ```
+- **`id_ed25519`** *(mode `600`)* — SSH private key for the kitchen display Pi.
+- **`known_hosts`** *(mode `644`)* — pinned Pi SSH host key (container `/etc/ssh/ssh_config.d/99-luxpower.conf` points OpenSSH directly here so `read_only: true` works cleanly):
+  ```sh
+  ssh-keyscan -H 192.168.178.56 > /opt/data/luxpower-secrets/known_hosts
+  chmod 644 /opt/data/luxpower-secrets/known_hosts
+  ```
+
+---
+
+## 2. Quick Start
+
+```sh
+# 1. Create the shared internal monitoring network once
+docker network create --internal luxpower-monitor
+
+# 2. Configure deploy/.env (gitignored; never commit)
+cp deploy/.env.example deploy/.env
+# Set IMAGE_TAG to an immutable tag (e.g. sha-627f870 or v1.0.0; never :latest).
+# When testing images published by the sandbox repo, set:
+#   LUXPOWER_IMAGE=ghcr.io/geraldpinkney/luxpower-optimizer-sandbox
+
+# 3. Log in to GHCR if the package is private
+echo "$GHCR_READ_PAT" | docker login ghcr.io -u <github-username> --password-stdin
+
+# 4. Pull the pinned image and apply explicit schema migration
+docker compose -f deploy/docker-compose.yml pull
+docker compose -f deploy/docker-compose.yml run --rm luxpower-optimizer migrate
+# (For a brand-new empty /opt/data/luxpower/ directory, pass: migrate --create)
+
+# 5. Start detached
+docker compose -f deploy/docker-compose.yml up -d
+
+# 6. Verify health and running build SHA
+docker compose -f deploy/docker-compose.yml ps
+docker compose -f deploy/docker-compose.yml exec luxpower-optimizer python3 -c \
+  "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8080/health').read().decode())"
+```
+
+---
+
+## 3. Operational Subcommands (`bin/entrypoint.py`)
+
+All subcommands are strictly read-only with respect to the inverter (`--execute` is rejected with exit `2`):
+
+```sh
+# Run preflight gate (JSON or human output)
+docker compose -f deploy/docker-compose.yml run --rm luxpower-optimizer preflight
+docker compose -f deploy/docker-compose.yml run --rm luxpower-optimizer preflight --json
+
+# Run daily store-freshness check
+docker compose -f deploy/docker-compose.yml run --rm luxpower-optimizer catchup
+
+# Trigger one scheduled job manually (honours jobs_override.json and per-job lock)
+docker compose -f deploy/docker-compose.yml run --rm luxpower-optimizer run ha_sync
+docker compose -f deploy/docker-compose.yml run --rm luxpower-optimizer run --prune verify_daily_catchup
+
+# Explicit DB schema upgrade (take an online SQLite .backup first)
+docker compose -f deploy/docker-compose.yml run --rm luxpower-optimizer migrate
+```
+
+### Read-only HTTP Monitoring API (internal `luxpower-monitor` network only)
+
+Bound on `0.0.0.0:${LUXPOWER_STATUS_PORT:-8080}` inside Docker, exposed only to
+containers attached to `luxpower-monitor` (never published to LAN `ports:`).
+Accepts `GET` and `HEAD` only (`405` + `Allow: GET, HEAD` on all other methods):
+
+- `GET http://luxpower-optimizer:8080/health` (`200` healthy / `503` degraded)
+- `GET http://luxpower-optimizer:8080/status`
+- `GET http://luxpower-optimizer:8080/alerts?limit=50&since=2026-11-29T00:00:00Z`
+- `GET http://luxpower-optimizer:8080/preflight`
+- `GET http://luxpower-optimizer:8080/trial?limit=30`
+- `GET http://luxpower-optimizer:8080/logs?tail=100&level=WARNING`
+
+---
+
+## 4. Building & Shadow-Testing Locally (Without GHCR)
+
+```sh
+SHA="$(git rev-parse --short HEAD)"
+docker build --build-arg "GIT_SHA=${SHA}" -t "luxpower-optimizer:sha-${SHA}" .
+
+# Point deploy/.env at the local image:
+#   LUXPOWER_IMAGE=luxpower-optimizer
+#   IMAGE_TAG=sha-<SHA>
+# (Pass --build-arg APP_UID=$(id -u) --build-arg APP_GID=$(id -g) if host UID != 1000)
+```
+
+---
+
+## 5. Troubleshooting
+
+| Symptom | Likely Cause | Check / Fix |
+|---|---|---|
+| Container exits immediately with code `2` (`refusing to start — database missing` or `schema v5`) | `/data/luxpower.db` is missing or behind `SCHEMA_VERSION` (`v6`). Container never auto-creates or auto-migrates. | Take an online `.backup`, then run `docker compose -f deploy/docker-compose.yml run --rm luxpower-optimizer migrate` (or `migrate --create` for a fresh DB). |
+| Container shows `unhealthy` (`GET /health` returns `503`) | `ha_sync` `last_good_at` is missing or older than 45 min, or DB schema mismatch. | Inspect `reasons` from `GET /health` and check `docker compose -f deploy/docker-compose.yml logs --tail=100` or `/opt/data/luxpower/alerts.jsonl`. |
+| `kitchen_solar_publish` / `post_analysis` SSH fails | Missing `/opt/data/luxpower-secrets/known_hosts`, wrong key permissions, or runtime UID not in `/etc/passwd`. | Run `ssh-keyscan -H <pi-ip> > /opt/data/luxpower-secrets/known_hosts`, verify `id_ed25519` is mode `600` owned by `LUXPOWER_UID`, and rebuild with `APP_UID`/`APP_GID` if host UID != `1000`. |
+| `job_runner` fails with exit `2` (`configuration error`) | Malformed JSON in `/opt/data/luxpower-cfg/jobs_override.json` (fails loud so paused jobs never run silently). | Validate with `python3 -m json.tool /opt/data/luxpower-cfg/jobs_override.json` and check `schedule_error` in `/data/status.json`. |
+| `PermissionError` writing `/data/...` | Host `/opt/data/luxpower` ownership does not match `LUXPOWER_UID:LUXPOWER_GID` in `deploy/.env`. | Align `LUXPOWER_UID`/`LUXPOWER_GID` or `chown -R` `/opt/data/luxpower`. |

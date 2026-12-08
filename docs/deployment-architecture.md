@@ -315,20 +315,21 @@ apply these three changes to Hermes at cutover:
    per-table row counts match `/opt/data/scripts/logs/luxpower.db`.
 4. **Copy runtime config** (`forecast_plane_groups.json`, initial
    `jobs_override.json`) into `/opt/data/luxpower-cfg/` and verify secrets in
-   `/opt/data/luxpower-secrets/` (mode `600`).
+   `/opt/data/luxpower-secrets/` (mode `600`; exact `KEY=VALUE` schemas are in
+   `deploy/README.md`).
 5. **Run explicit schema migration (v5 → v6):**
    ```sh
-   docker compose run --rm luxpower-optimizer migrate
+   docker compose -f deploy/docker-compose.yml run --rm luxpower-optimizer migrate
    ```
-6. **Start the standalone container (pinned tag in `.env`):**
+6. **Start the standalone container (pinned tag in `deploy/.env`):**
    ```sh
-   docker compose up -d luxpower-optimizer
+   docker compose -f deploy/docker-compose.yml up -d luxpower-optimizer
    ```
 7. **Verify immediately:**
    - Container health turns `healthy` (`GET /health` returns `200`).
    - `GET /status` shows expected `git_sha`, `bank_epoch`, and fresh `ha_sync`
      within 2 minutes (`ok: true`, `published: 7`).
-   - `docker compose run --rm luxpower-optimizer preflight` reports expected status.
+   - `docker compose -f deploy/docker-compose.yml run --rm luxpower-optimizer preflight` reports expected status.
 8. **Apply Hermes changes (Section 3.2):** recreate Hermes container with the
    `luxpower-monitor` network and `/opt/data/luxpower:/mnt/luxpower:ro` mount;
    verify Hermes can `curl -sf http://luxpower-optimizer:8080/health` and read

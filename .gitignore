@@ -8,6 +8,10 @@ __pycache__/
 logs/
 backups/
 cache/
+.env
+deploy/.env
+*.env
+!deploy/.env.example
 .virtual_battery_state.json
 *.bak.*
 # runtime state written by cron jobs -- never committed
