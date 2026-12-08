@@ -222,10 +222,54 @@ jq -c 'select(.event=="sync_run") | {ts, soc, vbat, ok}' logs/luxpower.log | tai
 jq -r 'select(.level!="INFO") | "\(.ts) \(.level) \(.script) \(.event)"' logs/luxpower.log | tail
 ```
 
+## Standalone Docker deployment
+
+For the standalone, self-scheduled container deployment (replacing the legacy
+`/opt/data/scripts` checkout), see the full architecture, cutover runbook, and
+rollback procedures in [docs/deployment-architecture.md](docs/deployment-architecture.md).
+
+### Quick start (`deploy/docker-compose.yml`)
+
+```sh
+# 1. Create the shared internal monitoring network once (used by Hermes read-only HTTP queries)
+docker network create --internal luxpower-monitor
+
+# 2. Configure pinned image tag and host bind mounts (never deploy mutable :latest)
+cp deploy/.env.example deploy/.env
+# Edit deploy/.env: set IMAGE_TAG=sha-<short> (or vX.Y.Z), LUXPOWER_UID/GID, and host paths
+
+# 3. Run explicit SQLite schema migration before first start (container refuses unmigrated DBs)
+docker compose -f deploy/docker-compose.yml run --rm luxpower-optimizer migrate
+
+# 4. Start detached (non-root, read_only rootfs, supercronic + read-only HTTP status server)
+docker compose -f deploy/docker-compose.yml up -d
+```
+
+### Container subcommands (`bin/entrypoint.py`)
+
+| Command | Purpose |
+|---|---|
+| `serve` *(default)* | Fail-loud read-only DB schema gate (`?mode=ro`), then supervises `supercronic` (`config/crontab`) and `bin/status_server.py` with clean `SIGTERM` shutdown. |
+| `migrate [--create]` | Runs explicit `python3 -m luxpower.db migrate` (add `--create` only for a brand-new DB). |
+| `preflight [args]` | Runs `bin/trial_preflight.py` (e.g. `docker compose -f deploy/docker-compose.yml run --rm luxpower-optimizer preflight --json`). |
+| `catchup [args]` | Runs `bin/verify_daily_catchup.py`. |
+| `run [--prune] <job>` | One-shot read-only job execution via `bin/job_runner.py` (`--execute` is rejected). |
+
+### Monitoring, alerts & pausing jobs
+
+- **Read-only HTTP API (internal `luxpower-monitor` network only; `GET`/`HEAD` only, `405` on all other methods):**
+  - `GET /health` (`200` healthy / `503` degraded), `GET /status`, `GET /alerts?limit=50&since=...`, `GET /preflight`, `GET /trial`, `GET /logs?tail=100&level=WARNING`.
+- **Standalone alerts:** `job_runner.py` always appends to `/data/alerts.jsonl` and atomically updates `/data/status.json`; set `LUXPOWER_HA_NOTIFY_SERVICE` and/or `LUXPOWER_ALERT_WEBHOOK_URL` in `deploy/.env` for push delivery.
+- **Pausing jobs without rebuilding:** Edit `/opt/data/luxpower-cfg/jobs_override.json` (`{"disabled": [...], "reason": "..."}`) on the host; `job_runner.py` reads it on every tick (malformed JSON fails loud).
+- **Release images:** `.github/workflows/release.yml` runs all tests/lint/mypy/fixture/boundary gates and `--read-only` smoke tests on PRs, and publishes multi-arch (`linux/amd64`, `linux/arm64`) images tagged `sha-<short>` (on `main`) and `vX.Y.Z` (on tags) to GHCR.
+
 ## Repository and operations
 
 - `src/luxpower/optimizer.py` — planner, forecast parser and policy constants.
 - `src/luxpower/common.py` — shared history, tariff and schema helpers.
+- `src/luxpower/config.py` — centralized stdlib-only env-driven path resolver (`LUXPOWER_DATA_DIR`, `LUXPOWER_CONFIG_DIR`, `LUXPOWER_SECRETS_DIR`).
+- `src/luxpower/job_runner.py`, `src/luxpower/entrypoint.py` — standalone scheduler runner, overlap locking, and container supervisor.
+- `src/luxpower/alerts.py`, `src/luxpower/status_server.py` — standalone alert sinks, atomic `status.json`, and strictly read-only HTTP monitoring API.
 - `src/luxpower/trial_log.py` — trial measurement and advisory Stage 1 gate.
 - `src/luxpower/trial_heartbeat.py` — once-per-condition alerts and recovery notices.
 - `src/luxpower/shadow_forecast.py`, `src/luxpower/forecast_plane_probe.py` — solar-only evidence.
@@ -235,6 +279,8 @@ jq -r 'select(.level!="INFO") | "\(.ts) \(.level) \(.script) \(.event)"' logs/lu
 - The board is **not here.** It is GitHub Project #4 `OptimusPrime` plus the issues in this
   repository. The CSV board repository, `GeraldPinkney/scripts-board`, was archived on
   17 Nov 2026 and is read-only; this repo keeps only the code the board talks about.
+- [Standalone Docker deployment architecture & cutover runbook](docs/deployment-architecture.md) —
+  trust boundaries, host mounts, Hermes read-only observer setup, cutover steps, and release/rollback playbooks.
 - [Script inventory](docs/script-inventory.md) — deployment boundary. Non-solar implementations
   and their tests live outside this repo: `/opt/data/ops/` (backup/container/GitHub/kiosk watchdogs)
   and `/opt/data/nextcloud-tools/` (Nextcloud log sync and the manual restore drill). The legacy
@@ -254,14 +300,15 @@ jq -r 'select(.level!="INFO") | "\(.ts) \(.level) \(.script) \(.event)"' logs/lu
   [historical installer handoff](docs/installer-battery-fault-checklist.md),
   and [dated code reviews](docs/reviews/README.md).
 
-Cron executes the **working tree** at `/opt/data/scripts`, not an abstract commit.
-Keep it on `main`; make changes in a separate worktree, test, use a PR, then
-fast-forward the clean deployment checkout. Runtime logs are gitignored. Secrets
-must not be versioned. The portal login lives in `/opt/data/.luxpower.env` (mode 600,
-`LUX_USER` and `LUX_PASS`), read through `luxpower.common.load_portal_env()`; no script
-carries a literal (TASK-36). A missing key fails the job with one line naming the file
-rather than logging in with an empty password. The old literals remain in git history
-by owner decision - rotation, not deletion, is what would retire them.
+In the legacy host deployment (prior to Docker cutover), cron executes the **working tree** at
+`/opt/data/scripts`, not an abstract commit: keep it on `main`, make changes in a separate
+worktree, test, use a PR, then fast-forward the clean deployment checkout. Runtime logs are
+gitignored. Secrets must not be versioned. The portal login lives in `/opt/data/.luxpower.env`
+(or `/secrets/.luxpower.env` in Docker, mode 600, `LUX_USER` and `LUX_PASS`), read through
+`luxpower.common.load_portal_env()`; no script carries a literal (TASK-36). A missing key fails
+the job with one line naming the file rather than logging in with an empty password. The old
+literals remain in git history by owner decision - rotation, not deletion, is what would retire
+them.
 
 How each legacy suite became a pytest case, and the leaks that conversion
 exposed, is recorded in

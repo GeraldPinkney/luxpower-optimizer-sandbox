@@ -363,27 +363,41 @@ apply these three changes to Hermes at cutover:
 
 ### 4.1 CI/CD Pipeline (From PR to Versioned Image)
 1. Work on a dedicated issue branch (`issue-<N>-<slug>`) using TDD.
-2. Pull request triggers GitHub Actions CI:
-   - Golden fixture MD5 check (`tests/fixtures/planner_golden.json`)
+2. Pull request triggers `.github/workflows/ci.yml` (Ubuntu + Windows, Python 3.12 + 3.13)
+   and `.github/workflows/release.yml`:
+   - Golden fixture SHA-256 integrity check (`tests/test_fixture_integrity.py` against
+     `tests/fixture_checksums.sha256`)
    - `tests/test_repo_boundary.py` (validating against `config/schedule.json`)
-   - `ruff check` + `mypy src/luxpower`
+   - `ruff check` + `mypy src/luxpower` (Linux + `--platform win32`)
+   - Crontab sync check (`bin/job_runner.py --check-crontab`)
    - Offline `pytest` suite (`0 failed`, `0 ResourceWarning` leaks)
-   - Docker image build + container smoke test (non-root user, `ZoneInfo`, `ssh -V`,
-     fail-loud check on missing DB, healthcheck on fixture DB)
-3. Rebase-merge PR to `main` → release workflow builds and pushes immutable images
-   to GHCR tagged `ghcr.io/geraldpinkney/luxpower-optimizer:sha-<short>` (and
-   `vX.Y.Z` on annotated git tags).
+   - Docker image build + `--read-only --tmpfs /tmp` container smoke test (non-root user,
+     `ZoneInfo`, CA bundle, `ssh -V`, `supercronic -test`, fail-loud check on missing DB,
+     `migrate --create`, live `/health` `200`, `POST /health` `405`, clean `SIGTERM` exit `0`)
+3. Rebase-merge PR to `main` → `.github/workflows/release.yml` builds and pushes
+   multi-arch (`linux/amd64,linux/arm64`) immutable images to
+   `ghcr.io/<owner>/<repo>:sha-<short>` (and `vX.Y.Z` on version tags).
 
-### 4.2 Routine Release (No Schema Migration)
+### 4.2 Container Subcommands & Routine Release (No Schema Migration)
+
+The image entrypoint (`bin/entrypoint.py`) supports five operational subcommands
+(all strictly read-only; `--execute` is rejected):
+
+- `serve` *(default)*: fail-loud DB schema gate (`?mode=ro`), then supervises `supercronic` + `status_server`.
+- `migrate [--create] [--db PATH]`: explicit schema upgrade via `python3 -m luxpower.db migrate`.
+- `preflight [args]`: runs `bin/trial_preflight.py`.
+- `catchup [args]`: runs `bin/verify_daily_catchup.py`.
+- `run [--prune] <job_id>`: one-shot execution via `bin/job_runner.py`.
+
 ```sh
 # 1. Pin new tag in deploy/.env (e.g. IMAGE_TAG=sha-abc1234 or v1.2.0)
 # 2. Pull and recreate container
-docker compose pull luxpower-optimizer
-docker compose up -d luxpower-optimizer
+docker compose -f deploy/docker-compose.yml pull luxpower-optimizer
+docker compose -f deploy/docker-compose.yml up -d luxpower-optimizer
 
 # 3. Verify health & running commit
-docker compose ps
-docker compose exec luxpower-optimizer python -c \
+docker compose -f deploy/docker-compose.yml ps
+docker compose -f deploy/docker-compose.yml exec luxpower-optimizer python3 -c \
   "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8080/status').read().decode())"
 ```
 Keep at least the previous known-good image tag locally on the host so rollback
@@ -394,21 +408,21 @@ The container refuses to start if `luxpower.db` is behind `SCHEMA_VERSION`, so
 schema changes follow an explicit, zero-race sequence:
 ```sh
 # 1. Stop container so no 2-minute ha_sync tick races the backup/migration
-docker compose stop luxpower-optimizer
+docker compose -f deploy/docker-compose.yml stop luxpower-optimizer
 
 # 2. Online SQLite backup
 sqlite3 /opt/data/luxpower/luxpower.db \
   ".backup '/opt/data/luxpower/backups/luxpower.db.pre-vN-YYYYMMDD'"
 
-# 3. Update IMAGE_TAG in .env and pull new image
-docker compose pull luxpower-optimizer
+# 3. Update IMAGE_TAG in deploy/.env and pull new image
+docker compose -f deploy/docker-compose.yml pull luxpower-optimizer
 
 # 4. Run explicit idempotent migration
-docker compose run --rm luxpower-optimizer migrate
+docker compose -f deploy/docker-compose.yml run --rm luxpower-optimizer migrate
 
 # 5. Start updated container and verify preflight + health
-docker compose up -d luxpower-optimizer
-docker compose run --rm luxpower-optimizer preflight
+docker compose -f deploy/docker-compose.yml up -d luxpower-optimizer
+docker compose -f deploy/docker-compose.yml run --rm luxpower-optimizer preflight
 ```
 
 ### 4.4 Config Changes, Outage Parking & Secret Rotation (No Image Rebuild)
@@ -421,18 +435,18 @@ docker compose run --rm luxpower-optimizer preflight
 
 ### 4.5 Fast Rollback
 - **Code-only rollback:** Change `IMAGE_TAG` in `deploy/.env` back to the previous
-  known-good tag and run `docker compose up -d luxpower-optimizer`.
-- **Schema rollback:** `docker compose stop luxpower-optimizer` → restore the
+  known-good tag and run `docker compose -f deploy/docker-compose.yml up -d luxpower-optimizer`.
+- **Schema rollback:** `docker compose -f deploy/docker-compose.yml stop luxpower-optimizer` → restore the
   pre-migration `.backup` file with `sqlite3 /opt/data/luxpower/luxpower.db ".restore '...'"`
-  → revert `IMAGE_TAG` → `docker compose up -d luxpower-optimizer`.
+  → revert `IMAGE_TAG` → `docker compose -f deploy/docker-compose.yml up -d luxpower-optimizer`.
 
 ### 4.6 Ongoing Operational Hygiene
 - **Database backups:** Automated host backup job (`/opt/data/ops/`) takes daily
   online `.backup` snapshots synced off-box (`dockerpi` rsync).
 - **`job_runs` & log retention:** `job_runner.py` prunes aged `job_runs` rows
-  (e.g. keeping 30 days of 2-minute sync rows and 180+ days of daily jobs);
-  `luxpower.log` and `alerts.jsonl` self-rotate; Docker uses `json-file` with
-  `max-size: "10m"` and `max-file: "3"`.
+  (keeping 30 days of 2-minute sync rows and 180+ days of daily jobs via `--prune`
+  on `verify_daily_catchup`); `luxpower.log` and `alerts.jsonl` self-rotate;
+  Docker uses `json-file` with `max-size: "10m"` and `max-file: "5"`.
 - **Image pruning:** Periodic `docker image prune` keeping the current and
   previous pinned tags.
 
@@ -440,18 +454,18 @@ docker compose run --rm luxpower-optimizer preflight
 
 ## 5. Implementation Roadmap
 
-All containerization work is broken into scoped, test-driven issues in
+All containerization work is implemented in scoped, test-driven issues in
 `GeraldPinkney/luxpower-optimizer-sandbox` without altering planner math or
 `tests/fixtures/planner_golden.json`:
 
-| Issue | Phase | Summary |
-|---|---|---|
-| **#4** | Docs | This deployment architecture, cutover runbook, and ongoing release workflow. |
-| **#5** | Phase 1 | Centralize env-driven paths (`src/luxpower/config.py`), `LUXPOWER_GIT_SHA` fallback, retire non-solar shims & unused Chromium constants. |
-| **#6** | Phase 2 | Add `config/schedule.json`, `jobs_override.json`, `job_runner.py` (`flock` + `job_runs` schema v6), and decouple monitors/tests from `/opt/data/cron/`. |
-| **#7** | Phase 3a | Add standalone alert delivery (`alerts.jsonl` + HA notify/webhook) and strictly read-only HTTP status server (`/health`, `/status`, `/alerts`, `/preflight`, `/trial`, `/logs`). |
-| **#8** | Phase 3b | Add `Dockerfile`, entrypoint (`serve`/`migrate`/`preflight`/`catchup`/`run`), `deploy/docker-compose.yml`, and GHCR build/smoke-test/publish CI. |
+| Issue | Phase | Status | Summary |
+|---|---|---|---|
+| **#4** | Docs | Done | This deployment architecture, cutover runbook, and ongoing release workflow. |
+| **#5** | Phase 1 | Done | Centralize env-driven paths (`src/luxpower/config.py`), `LUXPOWER_GIT_SHA` fallback, retire non-solar shims & unused Chromium constants. |
+| **#6** | Phase 2 | Done | Add `config/schedule.json`, `jobs_override.json`, `job_runner.py` (`flock` + `job_runs` schema v6), and decouple monitors/tests from `/opt/data/cron/`. |
+| **#7** | Phase 3a | Done | Add standalone alert delivery (`alerts.jsonl` + HA notify/webhook) and strictly read-only HTTP status server (`/health`, `/status`, `/alerts`, `/preflight`, `/trial`, `/logs`). |
+| **#8** | Phase 3b | Done | Add `Dockerfile`, entrypoint supervisor (`serve`/`migrate`/`preflight`/`catchup`/`run`), `deploy/docker-compose.yml`, and multi-arch GHCR build/smoke-test/publish CI. |
 
-Related baseline hygiene issues already open:
+Related baseline hygiene issues (completed):
 - **#2** — Native Windows local test execution and `windows-latest` CI.
 - **#3** — Static analysis (`ruff` F821/B023, `mypy`) and metadata/doc drift cleanup.
