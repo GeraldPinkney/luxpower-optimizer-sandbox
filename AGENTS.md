@@ -62,6 +62,7 @@ The production kanban board is **GitHub Project #4 `OptimusPrime`** (issues in `
 
 - `.agents/rules/golden-fixture.md` (`glob: **/tests/fixtures/**`) — byte-identical contract for fixtures.
 - `.agents/rules/python-and-tests.md` (`glob: **/src/**/*.py, **/bin/**/*.py, **/tests/**/*.py`) — code, data/store, time, units, logging, and cron invariants.
+- `.agents/rules/docker-and-ci.md` (`glob: **/Dockerfile, **/.dockerignore, **/deploy/**, **/.github/workflows/**`) — container build, Compose hardening, secret hygiene, and workflow YAML invariants.
 - `.agents/hooks.json` + `.agents/hooks/guard_pretool.py` — deterministic `PreToolUse` safety guards (blocks fixture/`.env` edits and upstream pushes; forces confirmation on remote sandbox mutations).
 - `.agents/skills/issue-tdd-workflow/SKILL.md` — interactive sandbox delivery loop (Plan + pre-mortem → Branch → TDD → Verify → Local Commit).
 - `.agents/skills/github-tracking/SKILL.md` — OS-neutral `gh` CLI workflow for `luxpower-optimizer-sandbox`.

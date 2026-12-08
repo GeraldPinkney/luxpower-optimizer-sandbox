@@ -432,3 +432,46 @@ def test_status_port_accepts_valid_ports(clean_env, monkeypatch):
     monkeypatch.setenv("LUXPOWER_STATUS_PORT", "65535")
     assert cfg.status_port() == 65535
 
+
+def _find_raw_sqlite_ro_uris(source: str, filename: str) -> list[str]:
+    tree = ast.parse(source, filename=filename)
+    docstring_nodes: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body:
+            first = node.body[0]
+            if (
+                isinstance(first, ast.Expr)
+                and isinstance(first.value, ast.Constant)
+                and isinstance(first.value.value, str)
+            ):
+                docstring_nodes.add(id(first.value))
+
+    violations: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.JoinedStr):
+            literal = "".join(
+                part.value for part in node.values if isinstance(part, ast.Constant) and isinstance(part.value, str)
+            ).lower()
+            if "file:" in literal and "mode=ro" in literal:
+                violations.append(f"{filename}:{node.lineno}: raw f-string SQLite RO URI (use Path.as_uri())")
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstring_nodes:
+            lower = node.value.lower()
+            if "file:" in lower and "mode=ro" in lower:
+                violations.append(f"{filename}:{node.lineno}: raw string SQLite RO URI (use Path.as_uri())")
+    return violations
+
+
+def test_sqlite_readonly_uris_use_rfc8089_as_uri():
+    """All ?mode=ro SQLite URIs must use RFC 8089 Path.as_uri() so Windows paths and spaces work."""
+    # Self-check: verify the detector catches a raw f-string URI construction
+    bad_sample = 'uri = f"file:' + '{path}?mode=ro"\n'
+    assert _find_raw_sqlite_ro_uris(bad_sample, "<synthetic>")
+
+    violations: list[str] = []
+    for root_name in ("src", "bin", "tests"):
+        for py_file in sorted((REPO_ROOT / root_name).rglob("*.py")):
+            rel = py_file.relative_to(REPO_ROOT).as_posix()
+            violations.extend(_find_raw_sqlite_ro_uris(py_file.read_text(encoding="utf-8"), rel))
+    assert violations == [], "Raw SQLite RO URI violations:\n" + "\n".join(violations)
+
+

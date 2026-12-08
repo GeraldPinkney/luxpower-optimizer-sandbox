@@ -69,6 +69,7 @@ EOF
    uv run python tests/test_repo_boundary.py
    uv run ruff check src tests bin .agents/hooks
    uv run mypy src/luxpower
+   uv run mypy --platform win32 src/luxpower
    uv run pytest -m "not live and not liveseed"
    ```
 2. Push the branch to `origin` (sandbox) and open a PR following `.github/PULL_REQUEST_TEMPLATE.md` (`Closes #<ISSUE_NUMBER>`):
@@ -81,9 +82,10 @@ EOF
    EOF
    ```
    *(On PowerShell, pipe a single-quoted here-string `@' ... '@ | gh pr create ... --body-file -`.)*
-3. Wait for GitHub Actions CI (`check`) to pass:
+3. Wait for GitHub Actions runs (`CI` and `Docker Release`) to pass using the REST runs API (avoid `gh pr checks`, which can fail with GraphQL `403 checks:read` on scoped sandbox tokens):
    ```bash
-   gh pr checks <PR_NUMBER> -R GeraldPinkney/luxpower-optimizer-sandbox --watch --fail-fast
+   gh run list -R GeraldPinkney/luxpower-optimizer-sandbox --branch <BRANCH_NAME> --limit 5
+   gh run watch <RUN_ID> -R GeraldPinkney/luxpower-optimizer-sandbox --exit-status
    ```
 4. Rebase-merge the PR, delete the branch, and post a concise summary comment:
    ```bash
