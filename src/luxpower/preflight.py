@@ -154,14 +154,30 @@ def _backup_age_hours(resolved_db: str) -> float | None:
     if not resolved_db:
         return None
     db_file = pathlib.Path(os.path.abspath(resolved_db))
-    search_dirs = [db_file.parent]
-    if db_file.parent.name != "logs" and (db_file.parent / "logs").is_dir():
-        search_dirs.append(db_file.parent / "logs")
+    candidates: list[pathlib.Path] = [db_file.parent]
+    if db_file.parent.name != "logs":
+        candidates.append(db_file.parent / "logs")
+    candidates.append(db_file.parent / "backups")
+    if db_file.parent.name == "logs":
+        candidates.append(db_file.parent.parent / "backups")
+    explicit_backup_dir = (os.environ.get("LUXPOWER_BACKUP_DIR") or "").strip()
+    if explicit_backup_dir:
+        candidates.append(pathlib.Path(os.path.abspath(explicit_backup_dir)))
+    explicit_data_dir = (os.environ.get("LUXPOWER_DATA_DIR") or "").strip()
+    if explicit_data_dir:
+        candidates.append(pathlib.Path(os.path.abspath(explicit_data_dir)) / "backups")
+
+    search_dirs: list[pathlib.Path] = []
+    seen_dirs: set[str] = set()
+    for directory in candidates:
+        key = os.path.normcase(os.path.normpath(str(directory)))
+        if key not in seen_dirs and directory.is_dir():
+            seen_dirs.add(key)
+            search_dirs.append(directory)
+
     prefixes = tuple({f"{db_file.name}.bak.", "luxpower.db.bak."})
     newest_mtime: float | None = None
     for directory in search_dirs:
-        if not directory.is_dir():
-            continue
         try:
             entries = list(directory.iterdir())
         except OSError:
@@ -170,12 +186,15 @@ def _backup_age_hours(resolved_db: str) -> float | None:
             name = entry.name
             if not name.startswith(prefixes):
                 continue
-            if name.endswith(("-shm", "-wal", "-journal")):
+            if name.endswith(("-shm", "-wal", "-journal", ".tmp")) or ".tmp." in name:
                 continue
             try:
                 if not entry.is_file():
                     continue
-                mtime = entry.stat().st_mtime
+                st = entry.stat()
+                if st.st_size <= 0:
+                    continue
+                mtime = st.st_mtime
             except OSError:
                 continue
             if newest_mtime is None or mtime > newest_mtime:
@@ -835,7 +854,7 @@ def _check_jobs(state: dict) -> Check:
     if migration_pending:
         window = f"migration pending (v{pending_from} -> v{ldb.SCHEMA_VERSION})"
         if age_val is None:
-            problems.append(f"{window}: no logs/luxpower.db.bak.* sibling, take a snapshot first")
+            problems.append(f"{window}: no luxpower.db.bak.* snapshot found, take a snapshot first")
         elif age_val > BACKUP_MAX_AGE_H:
             problems.append(
                 f"{window}: newest backup is {age_val:.1f}h old "

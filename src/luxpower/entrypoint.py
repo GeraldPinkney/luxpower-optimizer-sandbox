@@ -6,6 +6,8 @@ Subcommands:
     auto-creates or auto-migrates `luxpower.db`), then supervises `supercronic`
     and the strictly read-only `status_server` with clean `SIGTERM`/`SIGINT`
     propagation and immediate sibling teardown if either child exits.
+  * `backup`: creates a verified online SQLite backup (`sqlite3.Connection.backup`)
+    under `<backups>/luxpower.db.bak.<ts>[-<label>]` without modifying the source DB.
   * `migrate`: runs explicit `python -m luxpower.db migrate` (passes `--create`
     / `--db` through when supplied).
   * `preflight`: runs `bin/trial_preflight.py`.
@@ -15,6 +17,7 @@ Subcommands:
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import os
 import pathlib
@@ -269,10 +272,42 @@ def _cmd_run(extra: list[str]) -> int:
     return _run_child_once(cmd)
 
 
+def _cmd_backup(extra: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="entrypoint.py backup",
+        description="Take an atomic, verified online SQLite backup of luxpower.db.",
+    )
+    target_group = parser.add_mutually_exclusive_group()
+    target_group.add_argument("--label", default=None, help="optional suffix tag (e.g. pre-v6)")
+    target_group.add_argument("--output", default=None, help="explicit destination file path (mutually exclusive with --label)")
+    parser.add_argument("--db", default=None, help="source SQLite DB path (default: LUXPOWER_DB)")
+    try:
+        args = parser.parse_args(extra)
+    except SystemExit as exc:
+        return int(exc.code) if isinstance(exc.code, int) else 2
+
+    try:
+        info = ldb.backup_db(args.db, output_path=args.output, label=args.label)
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        print(f"entrypoint: backup failed — {exc}", file=sys.stderr)
+        lpc.log_event("ERROR", "entrypoint_db_backup_failed", error=str(exc))
+        return 2
+
+    lpc.log_event(
+        "INFO",
+        "entrypoint_db_backup",
+        path=info["path"],
+        bytes=info["bytes"],
+        user_version=info["user_version"],
+    )
+    print(f"backup: {info['path']} ({info['bytes']} bytes, schema v{info['user_version']})")
+    return 0
+
+
 def _usage() -> str:
     return (
-        "usage: entrypoint.py [serve | migrate [--create] [--db PATH] | "
-        "preflight [ARGS...] | catchup [ARGS...] | run [--prune] <job_id>]"
+        "usage: entrypoint.py [serve | backup [--label SLUG] [--output PATH] [--db PATH] | "
+        "migrate [--create] [--db PATH] | preflight [ARGS...] | catchup [ARGS...] | run [--prune] <job_id>]"
     )
 
 
@@ -291,6 +326,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if cmd == "serve":
         return _cmd_serve(extra)
+    if cmd == "backup":
+        return _cmd_backup(extra)
     if cmd == "migrate":
         return _run_child_once([sys.executable, "-m", "luxpower.db", "migrate", *extra])
     if cmd == "preflight":

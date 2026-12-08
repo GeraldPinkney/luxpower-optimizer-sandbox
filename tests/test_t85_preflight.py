@@ -287,3 +287,53 @@ def test_cli_exit_code_and_output(tmp_path, capsys):
     assert code == 1, "an empty store is not ready"
     parsed = json.loads(out)
     assert parsed["ok"] is False and len(parsed["checks"]) == 9
+
+
+def test_backup_age_hours_scans_backups_and_ignores_temp_sidecars_and_empty(tmp_path, monkeypatch):
+    monkeypatch.delenv("LUXPOWER_BACKUP_DIR", raising=False)
+    monkeypatch.delenv("LUXPOWER_DATA_DIR", raising=False)
+
+    # 1. Container layout: /data/luxpower.db with snapshots in /data/backups/
+    data_dir = tmp_path / "data"
+    backups_dir = data_dir / "backups"
+    backups_dir.mkdir(parents=True)
+    db_file = data_dir / "luxpower.db"
+    db_file.write_bytes(b"placeholder")
+
+    # Ignored artefacts: .tmp.*, -wal, -shm, -journal, and 0-byte files
+    (backups_dir / "luxpower.db.bak.20261208T120000Z.tmp.1234").write_bytes(b"partial")
+    (backups_dir / "luxpower.db.bak.20261208T120000Z-wal").write_bytes(b"wal")
+    (backups_dir / "luxpower.db.bak.20261208T120000Z-shm").write_bytes(b"shm")
+    (backups_dir / "luxpower.db.bak.20261208T120000Z-journal").write_bytes(b"jrn")
+    (backups_dir / "luxpower.db.bak.20261208T120000Z").write_bytes(b"")
+    assert pf._backup_age_hours(str(db_file)) is None
+
+    # Valid non-empty snapshot in <data>/backups/
+    snap = backups_dir / "luxpower.db.bak.20261208T120000Z-pre-v6"
+    snap.write_bytes(b"SQLite format 3\x00" + b"x" * 64)
+    age = pf._backup_age_hours(str(db_file))
+    assert age is not None and 0.0 <= age < 1.0
+
+    # 2. Legacy layout: <root>/logs/luxpower.db with snapshots in <root>/backups/
+    legacy_root = tmp_path / "legacy"
+    (legacy_root / "logs").mkdir(parents=True)
+    (legacy_root / "backups").mkdir(parents=True)
+    legacy_db = legacy_root / "logs" / "luxpower.db"
+    legacy_db.write_bytes(b"placeholder")
+    assert pf._backup_age_hours(str(legacy_db)) is None
+    (legacy_root / "backups" / "luxpower.db.bak.20261208T120000Z").write_bytes(b"SQLite format 3\x00")
+    legacy_age = pf._backup_age_hours(str(legacy_db))
+    assert legacy_age is not None and 0.0 <= legacy_age < 1.0
+
+    # 3. Explicit LUXPOWER_BACKUP_DIR override
+    custom_dir = tmp_path / "custom_backups"
+    custom_dir.mkdir()
+    isolated_db = tmp_path / "isolated" / "luxpower.db"
+    isolated_db.parent.mkdir()
+    isolated_db.write_bytes(b"placeholder")
+    monkeypatch.setenv("LUXPOWER_BACKUP_DIR", str(custom_dir))
+    assert pf._backup_age_hours(str(isolated_db)) is None
+    (custom_dir / "luxpower.db.bak.20261208T120000Z").write_bytes(b"SQLite format 3\x00")
+    custom_age = pf._backup_age_hours(str(isolated_db))
+    assert custom_age is not None and 0.0 <= custom_age < 1.0
+

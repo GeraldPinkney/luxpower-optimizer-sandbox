@@ -308,9 +308,14 @@ apply these three changes to Hermes at cutover:
 2. **Take a clean online backup of the live SQLite store:**
    ```sh
    mkdir -p /opt/data/luxpower/backups
-   sqlite3 /opt/data/scripts/logs/luxpower.db \
-     ".backup '/opt/data/luxpower/backups/luxpower.db.pre-docker-YYYYMMDD'"
+   # Uses Python's stdlib sqlite3 backup API (no host sqlite3 CLI needed).
+   # backup_db opens the DB strictly read-only (?mode=ro); the directory mount
+   # is writable only so SQLite can create a transient -shm file for WAL mode:
+   docker compose -f deploy/docker-compose.yml run --rm \
+     -v /opt/data/scripts/logs:/tmp/legacy-logs \
+     luxpower-optimizer backup --db /tmp/legacy-logs/luxpower.db --label pre-docker
    ```
+   *(Writes `/opt/data/luxpower/backups/luxpower.db.bak.<YYYYMMDDTHHMMSSZ>-pre-docker`, verified with `PRAGMA quick_check`.)*
 3. **Seed `/opt/data/luxpower/luxpower.db`** from that backup and confirm
    per-table row counts match `/opt/data/scripts/logs/luxpower.db`.
 4. **Copy runtime config** (`forecast_plane_groups.json`, initial
@@ -351,9 +356,9 @@ apply these three changes to Hermes at cutover:
    on GitHub as read-only historical reference.
 
 #### Step D: Cutover Rollback (If Anything Fails During Burn-In)
-1. Stop the container: `docker compose down`.
-2. If any new trial rows must be discarded, restore
-   `/opt/data/luxpower/backups/luxpower.db.pre-docker-YYYYMMDD` back to
+1. Stop the container: `docker compose -f deploy/docker-compose.yml down`.
+2. If any new trial rows must be discarded, restore the
+   `/opt/data/luxpower/backups/luxpower.db.bak.<ts>-pre-docker` snapshot back to
    `/opt/data/scripts/logs/luxpower.db` (or keep the untouched pre-cutover file).
 3. Re-enable the 14 solar jobs in Hermes `/opt/data/cron/jobs.json` in Tier 2 → 3 → 4
    dependency order (`docs/return-to-service.md`).
@@ -381,10 +386,11 @@ apply these three changes to Hermes at cutover:
 
 ### 4.2 Container Subcommands & Routine Release (No Schema Migration)
 
-The image entrypoint (`bin/entrypoint.py`) supports five operational subcommands
-(all strictly read-only; `--execute` is rejected):
+The image entrypoint (`bin/entrypoint.py`) supports six operational subcommands
+(all strictly read-only against the inverter; `--execute` is rejected):
 
 - `serve` *(default)*: fail-loud DB schema gate (`?mode=ro`), then supervises `supercronic` + `status_server`.
+- `backup [--label SLUG] [--output PATH] [--db PATH]`: atomic, `PRAGMA quick_check`-verified online SQLite backup to `/data/backups/luxpower.db.bak.<ts>[-<label>]` (no host `sqlite3` CLI required).
 - `migrate [--create] [--db PATH]`: explicit schema upgrade via `python3 -m luxpower.db migrate`.
 - `preflight [args]`: runs `bin/trial_preflight.py`.
 - `catchup [args]`: runs `bin/verify_daily_catchup.py`.
@@ -411,9 +417,8 @@ schema changes follow an explicit, zero-race sequence:
 # 1. Stop container so no 2-minute ha_sync tick races the backup/migration
 docker compose -f deploy/docker-compose.yml stop luxpower-optimizer
 
-# 2. Online SQLite backup
-sqlite3 /opt/data/luxpower/luxpower.db \
-  ".backup '/opt/data/luxpower/backups/luxpower.db.pre-vN-YYYYMMDD'"
+# 2. Verified online SQLite backup (writes /data/backups/luxpower.db.bak.<ts>-pre-vN)
+docker compose -f deploy/docker-compose.yml run --rm luxpower-optimizer backup --label pre-vN
 
 # 3. Update IMAGE_TAG in deploy/.env and pull new image
 docker compose -f deploy/docker-compose.yml pull luxpower-optimizer
@@ -438,7 +443,8 @@ docker compose -f deploy/docker-compose.yml run --rm luxpower-optimizer prefligh
 - **Code-only rollback:** Change `IMAGE_TAG` in `deploy/.env` back to the previous
   known-good tag and run `docker compose -f deploy/docker-compose.yml up -d luxpower-optimizer`.
 - **Schema rollback:** `docker compose -f deploy/docker-compose.yml stop luxpower-optimizer` → restore the
-  pre-migration `.backup` file with `sqlite3 /opt/data/luxpower/luxpower.db ".restore '...'"`
+  pre-migration `/opt/data/luxpower/backups/luxpower.db.bak.<ts>-pre-vN` file back to
+  `/opt/data/luxpower/luxpower.db` (removing any stale `-wal`/`-shm` sidecars)
   → revert `IMAGE_TAG` → `docker compose -f deploy/docker-compose.yml up -d luxpower-optimizer`.
 
 ### 4.6 Ongoing Operational Hygiene

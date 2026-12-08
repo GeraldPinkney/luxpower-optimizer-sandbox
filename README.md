@@ -252,6 +252,7 @@ docker compose -f deploy/docker-compose.yml up -d
 | Command | Purpose |
 |---|---|
 | `serve` *(default)* | Fail-loud read-only DB schema gate (`?mode=ro`), then supervises `supercronic` (`config/crontab`) and `bin/status_server.py` with clean `SIGTERM` shutdown. |
+| `backup [--label SLUG]` | Atomic, `PRAGMA quick_check`-verified online SQLite backup to `<data>/backups/luxpower.db.bak.<ts>[-<label>]` (no host `sqlite3` CLI required). |
 | `migrate [--create]` | Runs explicit `python3 -m luxpower.db migrate` (add `--create` only for a brand-new DB). |
 | `preflight [args]` | Runs `bin/trial_preflight.py` (e.g. `docker compose -f deploy/docker-compose.yml run --rm luxpower-optimizer preflight --json`). |
 | `catchup [args]` | Runs `bin/verify_daily_catchup.py`. |

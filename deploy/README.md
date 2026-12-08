@@ -125,7 +125,11 @@ docker compose -f deploy/docker-compose.yml run --rm luxpower-optimizer catchup
 docker compose -f deploy/docker-compose.yml run --rm luxpower-optimizer run ha_sync
 docker compose -f deploy/docker-compose.yml run --rm luxpower-optimizer run --prune verify_daily_catchup
 
-# Explicit DB schema upgrade (take an online SQLite .backup first)
+# Take a verified online SQLite backup (no host sqlite3 CLI required)
+# Writes /data/backups/luxpower.db.bak.<YYYYMMDDTHHMMSSZ>[-<label>]
+docker compose -f deploy/docker-compose.yml run --rm luxpower-optimizer backup --label pre-v6
+
+# Explicit DB schema upgrade (run `backup` first)
 docker compose -f deploy/docker-compose.yml run --rm luxpower-optimizer migrate
 ```
 
@@ -162,7 +166,7 @@ docker build --build-arg "GIT_SHA=${SHA}" -t "luxpower-optimizer:sha-${SHA}" .
 
 | Symptom | Likely Cause | Check / Fix |
 |---|---|---|
-| Container exits immediately with code `2` (`refusing to start — database missing` or `schema v5`) | `/data/luxpower.db` is missing or behind `SCHEMA_VERSION` (`v6`). Container never auto-creates or auto-migrates. | Take an online `.backup`, then run `docker compose -f deploy/docker-compose.yml run --rm luxpower-optimizer migrate` (or `migrate --create` for a fresh DB). |
+| Container exits immediately with code `2` (`refusing to start — database missing` or `schema v5`) | `/data/luxpower.db` is missing or behind `SCHEMA_VERSION` (`v6`). Container never auto-creates or auto-migrates. | Run `docker compose -f deploy/docker-compose.yml run --rm luxpower-optimizer backup --label pre-v6`, then `migrate` (or `migrate --create` for a fresh DB). |
 | Container shows `unhealthy` (`GET /health` returns `503`) | `ha_sync` `last_good_at` is missing or older than 45 min, or DB schema mismatch. | Inspect `reasons` from `GET /health` and check `docker compose -f deploy/docker-compose.yml logs --tail=100` or `/opt/data/luxpower/alerts.jsonl`. |
 | `kitchen_solar_publish` / `post_analysis` SSH fails | Missing `/opt/data/luxpower-secrets/known_hosts`, wrong key permissions, or runtime UID not in `/etc/passwd`. | Run `ssh-keyscan -H <pi-ip> > /opt/data/luxpower-secrets/known_hosts`, verify `id_ed25519` is mode `600` owned by `LUXPOWER_UID`, and rebuild with `APP_UID`/`APP_GID` if host UID != `1000`. |
 | `job_runner` fails with exit `2` (`configuration error`) | Malformed JSON in `/opt/data/luxpower-cfg/jobs_override.json` (fails loud so paused jobs never run silently). | Validate with `python3 -m json.tool /opt/data/luxpower-cfg/jobs_override.json` and check `schedule_error` in `/data/status.json`. |

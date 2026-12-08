@@ -411,3 +411,169 @@ def test_docker_gitignore_and_workflow_yaml_hygiene():
         violations.extend(_find_workflow_block_indentation_errors(wf.read_text(encoding="utf-8"), rel))
     assert violations == [], "Workflow YAML block-scalar indentation errors:\n" + "\n".join(violations)
 
+
+# --------------------------------------------------------------------------- Issue #35: SQLite online backup
+
+
+def test_backup_db_creates_verified_snapshot_and_leaves_v5_source_untouched(tmp_path, monkeypatch):
+    import datetime as dt
+
+    import pytest
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    src_db = data_dir / "luxpower.db"
+    _make_v5_db(src_db)
+
+    # Keep an active WAL writer open with uncheckpointed committed frames across backup_db()
+    writer = sqlite3.connect(src_db)
+    try:
+        writer.execute("PRAGMA journal_mode = WAL")
+        writer.execute("PRAGMA wal_autocheckpoint = 0")
+        writer.execute("INSERT INTO bank_epoch (epoch, starts_on, notes) VALUES ('old_bank', '2026-01-01', 'seed')")
+        writer.commit()
+
+        fixed_now = dt.datetime(2026, 12, 8, 12, 30, 45, tzinfo=dt.UTC)
+        monkeypatch.setenv("LUXPOWER_DATA_DIR", str(data_dir))
+        monkeypatch.delenv("LUXPOWER_BACKUP_DIR", raising=False)
+
+        # 1. Default destination under <data>/backups/luxpower.db.bak.<ts>
+        info = ldb.backup_db(str(src_db), now=fixed_now)
+        dest = pathlib.Path(info["path"])
+        assert dest == data_dir / "backups" / "luxpower.db.bak.20261208T123045Z"
+        assert dest.is_file()
+        assert info["bytes"] == dest.stat().st_size > 0
+        assert info["user_version"] == 5
+
+        # Verify uncheckpointed WAL row and PRAGMA quick_check landed in the snapshot
+        bcon = sqlite3.connect(f"{dest.as_uri()}?mode=ro", uri=True)
+        try:
+            assert bcon.execute("PRAGMA quick_check").fetchone()[0] == "ok"
+            assert bcon.execute("PRAGMA user_version").fetchone()[0] == 5
+            rows = bcon.execute("SELECT epoch FROM bank_epoch").fetchall()
+            assert {r[0] for r in rows} == {"old_bank", "unassigned"}
+        finally:
+            bcon.close()
+
+        # Source DB must still be v5 (never auto-migrated)
+        scon = sqlite3.connect(f"{src_db.as_uri()}?mode=ro", uri=True)
+        try:
+            assert scon.execute("PRAGMA user_version").fetchone()[0] == 5
+        finally:
+            scon.close()
+
+        # 2. Labelled snapshot keeps canonical luxpower.db.bak. prefix
+        info_lbl = ldb.backup_db(str(src_db), label="pre-v6", now=fixed_now)
+        dest_lbl = pathlib.Path(info_lbl["path"])
+        assert dest_lbl == data_dir / "backups" / "luxpower.db.bak.20261208T123045Z-pre-v6"
+        assert dest_lbl.is_file()
+
+        # 3. Explicit output_path works and rejects combining with label
+        custom_out = tmp_path / "custom" / "snap.db"
+        info_out = ldb.backup_db(str(src_db), output_path=str(custom_out), now=fixed_now)
+        assert pathlib.Path(info_out["path"]) == custom_out and custom_out.is_file()
+        with pytest.raises(ValueError):
+            ldb.backup_db(str(src_db), output_path=str(tmp_path / "x.db"), label="pre-v6", now=fixed_now)
+
+        # 4. Same-second collision refuses to silently overwrite an existing snapshot
+        with pytest.raises(FileExistsError):
+            ldb.backup_db(str(src_db), label="pre-v6", now=fixed_now)
+
+        # 5. Invalid labels rejected (path traversal, spaces, trailing newline, ignored sidecar/tmp suffixes)
+        for bad_label in ("../escape", "bad label", "a/b", "", "pre-v6\n", "foo.tmp", "a.tmp.b", "snap-wal"):
+            with pytest.raises(ValueError):
+                ldb.backup_db(str(src_db), label=bad_label, now=fixed_now)
+
+        # 6. Temp file cleanup exercised when os.replace fails after backup completes
+        replace_fail_dir = tmp_path / "replace_fail"
+
+        def _boom_replace(_src: str, _dst: str) -> None:
+            raise PermissionError("simulated rename failure")
+
+        monkeypatch.setattr(ldb.os, "replace", _boom_replace)
+        with pytest.raises(PermissionError):
+            ldb.backup_db(str(src_db), dest_dir=str(replace_fail_dir), now=fixed_now)
+        assert replace_fail_dir.is_dir() and list(replace_fail_dir.iterdir()) == []
+        monkeypatch.undo()
+    finally:
+        writer.close()
+
+    # 7. Missing source fails loud without creating the DB
+    absent = tmp_path / "missing.db"
+    with pytest.raises(FileNotFoundError):
+        ldb.backup_db(str(absent), now=dt.datetime(2026, 12, 8, 12, 30, 45, tzinfo=dt.UTC))
+    assert not absent.exists()
+
+    # 8. 0-byte source fails loud (never produces a 4096-byte empty v0 backup)
+    zero_db = tmp_path / "empty.db"
+    zero_db.write_bytes(b"")
+    with pytest.raises(sqlite3.DatabaseError, match="empty"):
+        ldb.backup_db(str(zero_db), dest_dir=str(tmp_path / "zero_out"))
+    assert not (tmp_path / "zero_out").exists()
+
+    # 9. Corrupt source fails loud and leaves zero .tmp.* leftovers
+    corrupt = tmp_path / "corrupt.db"
+    corrupt.write_bytes(b"not a sqlite database")
+    out_dir = tmp_path / "corrupt_out"
+    with pytest.raises(sqlite3.Error):
+        ldb.backup_db(str(corrupt), dest_dir=str(out_dir))
+    if out_dir.exists():
+        assert list(out_dir.iterdir()) == []
+
+
+def test_entrypoint_backup_subcommand_cli_and_pending_v5_preflight_end_to_end(tmp_path, monkeypatch, capsys):
+    from luxpower import entrypoint as ep
+    from luxpower import preflight as pf
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    src_db = data_dir / "luxpower.db"
+    _make_v5_db(src_db)
+
+    monkeypatch.setenv("LUXPOWER_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("LUXPOWER_DB", str(src_db))
+    monkeypatch.delenv("LUXPOWER_BACKUP_DIR", raising=False)
+
+    # Help, --execute rejection, and mutually exclusive --label + --output rejection
+    assert ep.main(["backup", "--help"]) == 0
+    assert "backup" in capsys.readouterr().out.lower()
+    assert ep.main(["backup", "--execute"]) == 2
+    assert ep.main(["backup", "--label", "pre-v6", "--output", str(tmp_path / "x.db")]) == 2
+    capsys.readouterr()
+
+    # Before snapshot: preflight sees pending v5->v6 with no backup -> FAIL
+    state_before = pf.collect(
+        db_path=str(src_db),
+        log_path=str(tmp_path / "absent.log"),
+        cron_path=str(REPO_ROOT / "config" / "schedule.json"),
+        env={},
+    )
+    assert state_before["backup_age_h"] is None
+    jobs_before = next(c for c in pf.evaluate(state_before, "2026-12-08T12:00:00+00:00").checks if c.key == "jobs")
+    assert jobs_before.status == "FAIL"
+    assert "snapshot" in jobs_before.detail
+
+    # Run `entrypoint.py backup --label pre-v6`
+    rc = ep.main(["backup", "--label", "pre-v6"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "luxpower.db.bak." in out and "pre-v6" in out
+
+    # Immediately after snapshot: preflight finds snapshot in <data>/backups and passes jobs check
+    state_after = pf.collect(
+        db_path=str(src_db),
+        log_path=str(tmp_path / "absent.log"),
+        cron_path=str(REPO_ROOT / "config" / "schedule.json"),
+        env={},
+    )
+    assert state_after["backup_age_h"] is not None
+    assert state_after["backup_age_h"] < 1.0
+    jobs_after = next(c for c in pf.evaluate(state_after, "2026-12-08T12:00:00+00:00").checks if c.key == "jobs")
+    assert jobs_after.status == "OK", jobs_after.detail
+
+    # Missing DB via CLI fails loud with exit code 2
+    monkeypatch.setenv("LUXPOWER_DB", str(tmp_path / "does_not_exist.db"))
+    assert ep.main(["backup"]) == 2
+    assert not (tmp_path / "does_not_exist.db").exists()
+
+
