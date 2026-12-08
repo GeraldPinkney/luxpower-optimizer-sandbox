@@ -324,3 +324,90 @@ def test_dockerfile_dockerignore_compose_and_release_ci_safety_contracts():
     assert "ghcr.io" in release_wf
     assert "--read-only" in release_wf
     assert "--execute" not in release_wf
+
+
+def _find_workflow_block_indentation_errors(text: str, filename: str) -> list[str]:
+    """Catch unindented heredoc/script lines inside GitHub Actions `run: |` / `run: >` blocks."""
+    errors: list[str] = []
+    in_run_block = False
+    run_indent = 0
+    heredoc_tag: str | None = None
+    run_start_re = re.compile(r"^(\s*)run:\s*[|>][-+]?\s*$")
+    heredoc_re = re.compile(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?\s*$")
+
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        stripped = line.strip()
+        if not in_run_block:
+            m = run_start_re.match(line)
+            if m:
+                in_run_block = True
+                run_indent = len(m.group(1))
+                heredoc_tag = None
+            continue
+
+        if not stripped:
+            continue
+
+        indent = len(line) - len(line.lstrip(" "))
+        if heredoc_tag is not None:
+            if indent <= run_indent:
+                errors.append(
+                    f"{filename}:{lineno}: under-indented line inside `{heredoc_tag}` heredoc "
+                    f"(indent {indent} <= run: indent {run_indent})"
+                )
+            if stripped == heredoc_tag:
+                heredoc_tag = None
+            continue
+
+        if indent <= run_indent:
+            # Exiting the YAML block scalar; a column-0 non-comment line that isn't a YAML key is invalid
+            if indent == 0 and not stripped.startswith("#") and not re.match(r"^[A-Za-z0-9_-]+\s*:", stripped):
+                errors.append(f"{filename}:{lineno}: invalid column-0 line after run: block: {stripped!r}")
+            in_run_block = False
+            m = run_start_re.match(line)
+            if m:
+                in_run_block = True
+                run_indent = len(m.group(1))
+            continue
+
+        hm = heredoc_re.search(line)
+        if hm:
+            heredoc_tag = hm.group(1)
+
+    if heredoc_tag is not None:
+        errors.append(f"{filename}: unclosed heredoc `{heredoc_tag}` inside run: block")
+    return errors
+
+
+def test_docker_gitignore_and_workflow_yaml_hygiene():
+    # 1. Dockerfile must never declare global ARG TARGETARCH/TARGETOS before the first FROM
+    dockerfile_lines = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8").splitlines()
+    for lineno, line in enumerate(dockerfile_lines, start=1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if re.match(r"(?i)^FROM\s+", stripped):
+            break
+        assert not re.match(r"(?i)^ARG\s+(TARGETARCH|TARGETOS|TARGETPLATFORM|BUILDPLATFORM)\b", stripped), (
+            f"Dockerfile:{lineno} must not shadow predefined BuildKit arg before first FROM: {stripped!r}"
+        )
+
+    # 2. .gitignore must ignore deploy/.env while keeping deploy/.env.example tracked
+    gitignore_lines = {
+        ln.strip() for ln in (REPO_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    }
+    assert "deploy/.env" in gitignore_lines
+    assert "!deploy/.env.example" in gitignore_lines
+
+    # 3. GitHub Actions workflows must keep `run: |` heredocs indented deeper than `run:`
+    broken_wf = "      - name: bad\n        run: |\n          python3 - <<'PY'\nimport os\nPY\n"
+    assert _find_workflow_block_indentation_errors(broken_wf, "<synthetic>")
+
+    workflow_files = sorted((REPO_ROOT / ".github" / "workflows").glob("*.y*ml"))
+    assert workflow_files, "expected GitHub Actions workflow files"
+    violations: list[str] = []
+    for wf in workflow_files:
+        rel = wf.relative_to(REPO_ROOT).as_posix()
+        violations.extend(_find_workflow_block_indentation_errors(wf.read_text(encoding="utf-8"), rel))
+    assert violations == [], "Workflow YAML block-scalar indentation errors:\n" + "\n".join(violations)
+

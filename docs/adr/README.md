@@ -14,3 +14,4 @@ changing it.
 | ID | Title | Status | Date |
 | :--- | :--- | :--- | :--- |
 | `0000` | [ADR Template](0000-template.md) | Template | — |
+| `0001` | [Standalone Single-Container Architecture](0001-standalone-container-architecture.md) | Accepted | 2026-12-08 |
