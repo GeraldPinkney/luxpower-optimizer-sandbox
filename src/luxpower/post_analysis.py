@@ -13,6 +13,7 @@ import datetime
 import html as _html
 import os
 import sys
+from typing import Any
 
 from luxpower import common as lpc
 from luxpower import config as _cfg
@@ -133,7 +134,10 @@ def evaluate_day(env, day, db_path=None, events=None):
     offpeak_start, offpeak_end = lpc.window_bounds(day, lpc.OFFPEAK_WINDOW[0], lpc.OFFPEAK_WINDOW[1], tz=local_tz)
 
     history = ldb.history_rows(db_path) if db_path else lpc.db_history_rows()
-    by_pass = {"PASS_1_MORNING": [], "PASS_2_EVENING": []}
+    by_pass: dict[str, list[tuple[datetime.datetime, dict[str, Any]]]] = {
+        "PASS_1_MORNING": [],
+        "PASS_2_EVENING": [],
+    }
     for r in history or []:
         ts_utc = tl._parse_row_timestamp_utc(r)
         if ts_utc is None or lpc.operating_day_for(ts_utc) != day:

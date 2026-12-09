@@ -18,6 +18,7 @@ import statistics
 import urllib.parse
 import urllib.request
 from collections import Counter
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from luxpower import common as lpc
@@ -80,17 +81,17 @@ def _get_json(url, timeout=30):
 
 def forecast_coordinates(env):
     """Use configured coordinates or HA core location, never a guessed default."""
-    lat = os.environ.get('HOME_LAT')
-    lon = os.environ.get('HOME_LON')
-    if (lat is None) != (lon is None):
+    raw_lat: Any = os.environ.get('HOME_LAT')
+    raw_lon: Any = os.environ.get('HOME_LON')
+    if (raw_lat is None) != (raw_lon is None):
         raise ValueError('HOME_LAT and HOME_LON must both be configured')
-    if lat is None:
+    if raw_lat is None:
         config = lpc.ha_get(env, '/api/config')
-        lat, lon = config.get('latitude'), config.get('longitude')
-    if lat is None or lon is None:
+        raw_lat, raw_lon = config.get('latitude'), config.get('longitude')
+    if raw_lat is None or raw_lon is None:
         raise ValueError('forecast location is unavailable')
     try:
-        lat, lon = float(lat), float(lon)
+        lat, lon = float(raw_lat), float(raw_lon)
     except (TypeError, ValueError) as exc:
         raise ValueError('forecast location is unavailable') from exc
     if not math.isfinite(lat) or not math.isfinite(lon) or not -90 <= lat <= 90 or not -180 <= lon <= 180:
@@ -336,10 +337,10 @@ def fetch_solar_history_events(env, entity, start, end):
                     continue
             except (ValueError, TypeError):
                 continue
+            value: float | None
             try:
-                value = float(entry.get('state'))
-                if not math.isfinite(value) or value < 0:
-                    value = None
+                parsed = float(entry.get('state'))
+                value = parsed if (math.isfinite(parsed) and parsed >= 0) else None
             except (TypeError, ValueError):
                 value = None
             events.append((timestamp.astimezone(dt.UTC), value))
@@ -354,10 +355,10 @@ def integrate_actual_hourly(samples, day):
     for ts, value in samples:
         if ts.tzinfo is None:
             continue
+        numeric: float | None
         try:
-            numeric = float(value)
-            if not math.isfinite(numeric) or numeric < 0:
-                numeric = None
+            parsed = float(value)
+            numeric = parsed if (math.isfinite(parsed) and parsed >= 0) else None
         except (TypeError, ValueError):
             numeric = None
         timestamp = ts.astimezone(dt.UTC)

@@ -23,6 +23,7 @@ import datetime
 import json
 import os
 import urllib.request
+from typing import Any
 
 from luxpower import common as lpc  # noqa: E402
 from luxpower import config as _cfg  # noqa: E402
@@ -98,7 +99,7 @@ def curve_for_day(resp, day):
     """{hour: Wh} for `day`, from one entry's response (wh_period preferred)."""
     wh = resp.get("wh_period", {}) or {}
     watts = resp.get("watts", {}) or {}
-    out = {}
+    out: dict[int, float] = {}
     for ts in sorted(set(list(wh) + list(watts))):
         if lpc.local_date(ts) != day:
             continue
@@ -255,7 +256,7 @@ def score_day(day, env=None, history_fn=None, groups=None, tz=None, dry_run=Fals
         if row:
             rows.append(row)
     for name, spec in groups.items():
-        base = {}
+        base: dict[int, float] = {}
         for member in spec["entries"]:
             for h, kwh in per_entry.get(member, {}).items():
                 base[h] = base.get(h, 0.0) + kwh
@@ -292,7 +293,7 @@ def hourly_kwh(samples, start, end, tz=None):
     so samples must be converted to local time before bucketing or every hour is
     attributed one hour early during BST.
     """
-    total = {}
+    total: dict[int, float] = {}
     tz = tz or datetime.datetime.now().astimezone().tzinfo
     start, end = start.astimezone(tz), end.astimezone(tz)
     # Never integrate past the present: a partial day would otherwise hold the
@@ -326,7 +327,7 @@ def report():
     rows = _read(SCORE_CSV)
     if not rows:
         return "no scored days yet"
-    by_label = {}
+    by_label: dict[str, list[dict[str, Any]]] = {}
     for r in rows:
         by_label.setdefault(r["label"], []).append(r)
     lines = []

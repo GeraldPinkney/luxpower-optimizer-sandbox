@@ -19,6 +19,7 @@ Exit codes: 0 = day logged (or already logged), 1 = failure (used by cron alerti
 
 import datetime
 import sys
+from typing import Any
 
 from luxpower import common as lpc  # noqa: E402
 from luxpower import config as _cfg  # noqa: E402
@@ -177,7 +178,10 @@ def read_expectations(day):
     rows = _history_rows()
     if rows is None:
         return None, None
-    by_pass = {"PASS_1_MORNING": [], "PASS_2_EVENING": []}
+    by_pass: dict[str, list[tuple[datetime.datetime, dict[str, Any]]]] = {
+        "PASS_1_MORNING": [],
+        "PASS_2_EVENING": [],
+    }
     for row in rows:
         ts_utc = _parse_row_timestamp_utc(row)
         if ts_utc is None or lpc.operating_day_for(ts_utc) != day:

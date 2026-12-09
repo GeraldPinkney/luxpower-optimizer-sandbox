@@ -61,7 +61,7 @@ def fetch_data(ha_env_file=None):
     # 2. Actual Solar History
     url_solar = f"{base_url}/api/history/period/{iso_start}?filter_entity_id=sensor.luxpower_solar_power"
     req_solar = urllib.request.Request(url_solar, headers={"Authorization": "Bearer " + token})
-    actual_solar_hourly = {h: [] for h in range(24)}
+    actual_solar_hourly: dict[int, list[float]] = {h: [] for h in range(24)}
     try:
         with urllib.request.urlopen(req_solar, timeout=15) as res:
             data = json.loads(res.read().decode())
@@ -83,7 +83,7 @@ def fetch_data(ha_env_file=None):
     # 3. Actual Usage History
     url_usage = f"{base_url}/api/history/period/{iso_start}?filter_entity_id=sensor.luxpower_home_consumption"
     req_usage = urllib.request.Request(url_usage, headers={"Authorization": "Bearer " + token})
-    actual_usage_hourly = {h: [] for h in range(24)}
+    actual_usage_hourly: dict[int, list[float]] = {h: [] for h in range(24)}
     try:
         with urllib.request.urlopen(req_usage, timeout=15) as res:
             data = json.loads(res.read().decode())
@@ -105,7 +105,7 @@ def fetch_data(ha_env_file=None):
     # 4. Actual Battery SoC History
     url_soc = f"{base_url}/api/history/period/{iso_start}?filter_entity_id=sensor.luxpower_battery_soc"
     req_soc = urllib.request.Request(url_soc, headers={"Authorization": "Bearer " + token})
-    actual_soc_hourly = {h: [] for h in range(24)}
+    actual_soc_hourly: dict[int, list[float]] = {h: [] for h in range(24)}
     try:
         with urllib.request.urlopen(req_soc, timeout=15) as res:
             data = json.loads(res.read().decode())
