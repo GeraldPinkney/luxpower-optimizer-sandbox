@@ -25,6 +25,7 @@ Read-only: never acknowledges or modifies anything on the portal.
 
 import json
 import os
+from typing import Any
 
 from luxpower import common as lpc  # noqa: E402  (TASK-32: run log)
 from luxpower.clients import portal as _portal
@@ -74,7 +75,8 @@ def post(opener, url, data):
 
 
 def fetch_events(opener):
-    events, page = [], 1
+    events: list[dict[str, Any]] = []
+    page = 1
     while True:
         with post(opener, EVENT_API, {"page": page, "rows": 50}) as resp:
             payload = json.loads(resp.read().decode())

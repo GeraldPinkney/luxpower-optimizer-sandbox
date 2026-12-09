@@ -281,7 +281,7 @@ def get_historical_load_profile(ha_env, days=28, recent_days=7, recent_weight=0.
         return dict(DEFAULT_HOURLY_LOAD_KWH)
 
     today = now.astimezone(local_tz).date()
-    per_hour = {h: [] for h in range(24)}
+    per_hour: dict[int, list[tuple[int, float]]] = {h: [] for h in range(24)}
     for day_offset in range(1, days + 1):
         d = today - datetime.timedelta(days=day_offset)
         for h in range(24):

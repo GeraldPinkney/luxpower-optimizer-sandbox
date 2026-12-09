@@ -184,7 +184,7 @@ def missing_passes(day, now, passes):
 
 
 def _rows_from_state(raw):
-    out = {}
+    out: dict[datetime.date, list[str]] = {}
     if not isinstance(raw, dict):
         return out
     for key, names in raw.items():

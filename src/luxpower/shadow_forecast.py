@@ -217,7 +217,7 @@ def score_pending(env, history_fn=None, dry_run=False, now=None, version=None):
     base_history_fn = history_fn or lpc.fetch_history
     for cap in pending_captures(now):
         day = datetime.date.fromisoformat(cap["operating_day"])
-        captured_samples = []
+        captured_samples: list[tuple[datetime.datetime, float]] = []
 
         def _fetch(e, ent, s, t, _samples=captured_samples):
             res = base_history_fn(e, ent, s, t)
