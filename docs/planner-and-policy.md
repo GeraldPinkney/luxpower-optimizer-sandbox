@@ -1,0 +1,147 @@
+# Planner Engine, Policy & Measurement Model
+
+This document describes the evergreen planning physics, safety floors, tariff and
+arbitrage rules, forecast parsing, load profiling, and shadow scoring implemented
+by [`src/luxpower/planner.py`](../src/luxpower/planner.py) (pure deterministic math)
+and orchestrated by [`src/luxpower/optimizer.py`](../src/luxpower/optimizer.py).
+
+All constants named below live in `src/luxpower/planner.py` and are re-exported from
+`src/luxpower/optimizer.py` for backward compatibility.
+
+## 1. Two-Pass Operating Model
+
+An operating day runs `02:00` → `02:00` `Europe/London` (`DAY_START_HOUR = 2`).
+Both passes are read-only with respect to inverter settings: they produce a plan
+artifact (`luxpower_optimizer_plan.json`), write an execution row and virtual twin
+state to the SQLite store (`logs/luxpower.db`), and publish Home Assistant status
+sensors.
+
+- **Pass 1 (`PASS_1_MORNING`, 02:00 local):** Anchors on the observed physical SoC
+  (`sensor.luxpower_battery_soc`), scans off-peak grid-charge targets in
+  `CHARGE_SEARCH_STEP_KWH` (`0.1 kWh`) steps over `02:00`–`22:00` to find the smallest
+  charge that keeps battery energy above `MIN_BUFFER_PERCENT` (`20.0%`), and simulates
+  the virtual battery trajectory from `05:00` to the `15:30` checkpoint
+  (`expected_soc_1530`). If no charge target preserves the reserve floor, Pass 1 marks
+  the plan infeasible (`INFEASIBLE_FORECAST` / `INFEASIBLE_FORECAST_DRY_RUN`) and
+  requests a full `100.0%` charge rather than planning zero charge.
+- **Pass 2 (`PASS_2_EVENING`, 15:30 local):** Compares `virtual_soc_1530` from the
+  morning twin against the live physical SoC (`sensor.luxpower_battery_soc`), computes
+  the evening reserve floor and exportable surplus for the peak window (`16:00`–`19:00`),
+  sizes `export_target_watts` (capped at `INVERTER_MAX_POWER_W = 3000 W`), and records
+  projected end-of-day twin state (`virtual_soc_end_of_day`).
+
+## 2. Policy Constants & Hardware Assumptions
+
+| Constant | Value | Meaning |
+|---|---|---|
+| `BATTERY_CAPACITY_KWH` | `10.0 kWh` | Usable battery capacity model constant (software assumption, not a measured bank capacity test). |
+| `MIN_BUFFER_PERCENT` | `20.0%` | Minimum safety reserve floor (`2.0 kWh` in the 10.0 kWh model). |
+| `FORCED_DISCHARGE_MIN_SOC_PERCENT` | `25.0%` | Commanded forced-discharge floor (`20%` safety floor + `5%` forecast-error margin). A future Stage 2 executor must refuse to command any discharge limit below this regardless of arithmetic. |
+| `ETA_CHARGE` / `ETA_DISCHARGE` | `0.94` / `0.92` | One-way battery charge and discharge efficiencies (`ETA_RTL = 0.8648`). |
+| `INVERTER_MAX_POWER_W` | `3000.0 W` | Maximum inverter charge/discharge power cap. |
+| `DRIFT_THRESHOLD_PCT` | `5.0%` | Absolute 15:30 SoC drift threshold that triggers Pass 2 recalibration and aligns with the Stage 1 exit gate. |
+| `MIN_EXPORTABLE_KWH` | `0.5 kWh` | Minimum surplus below which peak export is not attempted. |
+
+Policy floors are software constraints, not proof of a hardware BMS cut-off or
+replacement-bank usable capacity.
+
+## 3. Priority Hierarchy: Spend Before Payout
+
+The planning engine prioritizes **minimizing peak grid import spend** above
+**maximizing peak export payout**:
+
+1. **Primary Constraint — Peak Import Avoidance & Self-Consumption:**
+   Reserve enough battery energy ($E_{\text{reserve}}$) to cover projected net
+   household load ($L_h$) across the evening peak and post-peak window (`16:00` → `02:00`)
+   accounting for discharge efficiency, plus the safety floor ($E_{\text{min\_buffer}}$):
+
+   $$E_{\text{reserve}} = \frac{\sum_{h \in [16..23, 0, 1]} \max(0, L_h - S_h \cdot k_{\text{cal}})}{\eta_{\text{discharge}}} + E_{\text{min\_buffer}}$$
+
+   Forced-discharge export must never drive battery SoC below the evening reserve floor
+   (`forced_discharge_reserve_soc()`, clamped to `[FORCED_DISCHARGE_MIN_SOC_PERCENT, 100.0]`).
+
+2. **Secondary Constraint — Net-Profitable Export Arbitrage:**
+   Export surplus only when available energy exceeds `MIN_EXPORTABLE_KWH` **and** peak
+   export net of round-trip losses beats off-peak import:
+
+   $$(T_{\text{export\_peak}} \cdot \eta_{\text{RTL}}) > T_{\text{import\_offpeak}}$$
+
+   Both Pass 1 and Pass 2 price arbitrage via `arbitrage_savings_gbp()` using
+   `ETA_RTL`; negative spreads are reported as real losses, never clamped to zero.
+
+## 4. Pass 2 SoC Drift Calibration
+
+In `PASS_2_EVENING` (`planner.plan_pass2()` / `optimizer._run_pass2()`):
+
+- The planner compares the morning twin's `virtual_soc_1530` against the observed live
+  `sensor.luxpower_battery_soc` reading (`drift_percent = round(abs(physical_soc - virtual_soc_1530), 1)`).
+- When `drift_percent > DRIFT_THRESHOLD_PCT` (`5.0%`), `calibration_event` is set to
+  `True`, Pass 2 emits a `CALIBRATION LOOP TRIGGERED` warning to `stderr`, and
+  evening export/reserve sizing evaluates from `physical_soc` rather than the drifted
+  virtual SoC.
+- When drift is within `5.0%`, dry-run mode evaluates from `virtual_soc_1530` while
+  live mode evaluates from `physical_soc`.
+
+## 5. Tariffs & Environment Overrides
+
+Active Octopus Flux rates are resolved deterministically by
+`optimizer.get_live_tariffs()` → `planner.resolve_tariffs()` using:
+
+1. **Date-tiered schedule (`OCTOPUS_FLUX_SCHEDULE`):** Selects the active tier in
+   `src/luxpower/planner.py` (mirrored in `src/luxpower/common.py` for trial scoring
+   and post-analysis) based on the operating date.
+2. **Optional runtime environment overrides:** `IMPORT_TARIFF_OFFPEAK_P`,
+   `EXPORT_TARIFF_PEAK_P`, and `IMPORT_TARIFF_PEAK_P` override the corresponding
+   schedule fields (in `p/kWh`) when set in the process environment.
+
+## 6. Solar Forecast Parsing, Fallback & Calibration
+
+- **Parser versioning (`FORECAST_PARSER_VERSION = 3`):** Defined once in
+  `src/luxpower/common.py` and re-exported by `src/luxpower/optimizer.py` so the
+  planner, solar calibration, and Stage 1 exit gate always agree on which rows are
+  comparable.
+- **Per-plane EW filtering (`parse_forecast_entries()`):** Forecast.Solar returns
+  multiple dates and Home Assistant config entries. Parser v3 filters stamps to the
+  requested local day, prefers integrated `wh_period` over average `watts`, sums only
+  the configured east/west (`EW`) plane-group entries (excluding overlapping legacy
+  single-plane entries), multiplies by the group's `forecast_scale`, caps each hour
+  at `cap_w / 1000`, and rounds to 3 dp.
+- **Runtime config vs. fail-closed code fallback:** Tuned per-plane entries and fit
+  parameters live in gitignored `logs/forecast_plane_groups.json` (or
+  `/config/forecast_plane_groups.json` in Docker). If that file is missing, unreadable,
+  or lacks the `EW` group, `load_forecast_group()` warns on `stderr` and narrows to
+  the conservative in-code `FORECAST_FALLBACK_GROUP` (`EW` entries at scale `1.0` and
+  physical AC ceiling) rather than summing every entry. If even the in-code fallback
+  is empty, it raises `ForecastGroupConfigError`. See
+  [ADR-0002](adr/0002-fail-closed-ew-forecast-fallback.md).
+- **Rolling solar calibration (`solar_calibration_factor()`):** Computes the median
+  `actual_solar_kwh / expected_solar_kwh` ratio over up to the latest
+  `SOLAR_FACTOR_MAX_DAYS` (`14`) qualifying `trial_log` rows stamped with the current
+  parser version, excluding `NO_PASS1_ROW`, `FAULTED` rows, and near-zero forecasts or
+  actuals (`expected <= 0.5` or `actual <= 0.05`). Defaults to `1.0` below
+  `SOLAR_FACTOR_MIN_DAYS` (`3`) usable days and clamps to `[0.6, 1.8]`.
+
+## 7. Historical Load Profiling
+
+`optimizer.get_historical_load_profile()` integrates measured consumption power
+(`sensor.luxpower_home_consumption`) per hour across the last `days` (default `28`)
+using zero-order-hold time-weighted integration (`common.integrate_kwh()`), so a short
+high-power appliance spike contributes its true kWh rather than its peak watts.
+
+- Each hour blends the `recent_days` (default `7`) median (`0.60` weight) with the
+  full-window baseline median (`0.40` weight), falling back per-hour to
+  `DEFAULT_HOURLY_LOAD_KWH` when history is unavailable.
+- Readings above `MAX_PLAUSIBLE_LOAD_W` (`15,000 W`) are dropped as sensor glitches;
+  no other filtering is applied so genuine high-load hours do not bias the profile low.
+
+## 8. Shadow & Per-Plane Forecast Evidence
+
+- **Live shadow scoring (`shadow_forecast.py` / `forecast_live_shadow.py`):** Captures
+  solar forecasts and scores them against measured PV yield in
+  `forecast_live_shadow_capture` and `forecast_live_shadow_score` inside
+  `logs/luxpower.db`. Its `SHADOW` rows never count toward the Stage 1 trial gate and
+  leave battery-dependent columns blank.
+- **Per-plane probes (`forecast_plane_probe.py`):** Capture and score individual roof
+  planes and candidate group scalings in `forecast_planes_capture` and
+  `forecast_planes_scores` inside `logs/luxpower.db`. Neither job performs control
+  writes.

@@ -15,3 +15,6 @@ changing it.
 | :--- | :--- | :--- | :--- |
 | `0000` | [ADR Template](0000-template.md) | Template | — |
 | `0001` | [Standalone Single-Container Architecture](0001-standalone-container-architecture.md) | Accepted | 2026-12-08 |
+| `0002` | [Fail-Closed East/West Forecast Group Fallback](0002-fail-closed-ew-forecast-fallback.md) | Accepted | 2026-11-18 |
+| `0003` | [Cross-Process Locked JSONL Run Log as Diagnostic Mirror](0003-flock-rotated-jsonl-run-log.md) | Accepted | 2026-11-11 |
+| `0004` | [External Env Credentials & Rotation Over Git History Rewriting](0004-external-env-credentials-and-rotation.md) | Accepted | 2026-11-12 |
