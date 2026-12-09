@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """LuxPower Inverter & Home Assistant Battery Optimization Engine (v2.1).
 
-Automates morning off-peak battery grid charging and evening peak grid export based on:
-1. Hourly solar yield forecasts from Forecast.Solar.
+I/O orchestration wrapper around the pure deterministic planning engine in
+``luxpower.planner``:
+1. Hourly solar yield forecasts from Forecast.Solar (HA WebSocket).
 2. Self-learning historical household load profiling from Home Assistant history.
 3. Inverter round-trip losses (eta_RTL) and economic arbitrage profit gates.
 4. Real-time physical battery SoC drift calibration loop (DRIFT_THRESHOLD_PCT).
 5. Automated timestamped backup generation and safety rollback guards.
-6. CSV execution history persistence and live Home Assistant sensor updates.
+6. Store execution history persistence and live Home Assistant sensor updates.
+
+All public constants and deterministic functions remain re-exported here from
+``luxpower.planner`` for backward compatibility.
 """
 
 import asyncio
@@ -16,7 +20,6 @@ import json
 import os
 import sqlite3
 import sys
-import urllib.parse
 import urllib.request
 from typing import Any
 
@@ -24,6 +27,40 @@ import websockets
 
 from luxpower import common as lpc
 from luxpower import config as _cfg
+from luxpower import planner as _planner
+from luxpower.planner import (
+    ANCHOR_SOURCE_PHYSICAL,
+    BATTERY_CAPACITY_KWH,
+    CHARGE_SEARCH_STEP_KWH,
+    DEFAULT_HOUR_FALLBACK_LOAD_KWH,
+    DEFAULT_HOURLY_LOAD_KWH,
+    DEVICE_FORCED_DISCHARGE_SOC_LIMIT,
+    DRIFT_THRESHOLD_PCT,
+    ETA_CHARGE,
+    ETA_DISCHARGE,
+    ETA_RTL,
+    EXPORT_SPREAD_HOURS,
+    EXPORT_TARIFF_PEAK_P,
+    FORCED_DISCHARGE_MIN_SOC_PERCENT,
+    IMPORT_TARIFF_OFFPEAK_P,
+    INVERTER_MAX_POWER_W,
+    MAX_PLAUSIBLE_LOAD_W,
+    MIN_BUFFER_PERCENT,
+    MIN_EXPORTABLE_KWH,
+    OCTOPUS_FLUX_SCHEDULE,
+    SIM_DAY_END_HOUR,
+    SIM_DAY_START_HOUR,
+    SIM_MORNING_END_HOUR,
+    SOLAR_FACTOR_CLAMP,
+    SOLAR_FACTOR_MAX_DAYS,
+    SOLAR_FACTOR_MIN_DAYS,
+    ForecastGroupConfigError,
+    arbitrage_savings_gbp,
+    effective_export_kwh,
+    forced_discharge_reserve_soc,
+    is_arbitrage_profitable,
+    required_grid_charge_for,
+)
 
 HA_ENV_FILE = _cfg.DEFAULT_HA_ENV_FILE
 PLAN_FILE = _cfg.DEFAULT_PLAN_FILE
@@ -42,35 +79,11 @@ PLAN_FILE = _cfg.DEFAULT_PLAN_FILE
 FORECAST_PARSER_VERSION = lpc.FORECAST_PARSER_VERSION
 
 # Only this group's entries contribute to the planner's solar forecast.
-FORECAST_GROUP_NAME = "EW"
+FORECAST_GROUP_NAME = _planner.FORECAST_GROUP_NAME
 # Tuned, gitignored per-plane config.
 FORECAST_GROUPS_JSON = _cfg.DEFAULT_FORECAST_GROUPS_FILE
-
-# P-65: the forecast group must never fail open. If the config is missing,
-# corrupt or lacks the EW group, the planner narrows to this EW entry list held
-# in code - at scale 1.0, deliberately *not* the fitted 1.25, because a fallback
-# should under-forecast rather than carry a second copy of a fitted parameter
-# that can silently diverge from the config. cap_w is the physical AC ceiling,
-# not a fitted value, so it is mirrored. If this list is ever emptied,
-# load_forecast_group() raises: no forecast beats the P-46 all-entries doubling.
-FORECAST_FALLBACK_GROUP: tuple[str, dict[str, Any]] = ("EW", {
-    "entries": ["01M5F9K2EB0JZNVT7YCVQAZV0M", "01M5F9K4DDRXFCVGXQK06D3G5B"],
-    "forecast_scale": 1.0,
-    "cap_w": 3600.0,
-})
-
-
-class ForecastGroupConfigError(RuntimeError):
-    """The forecast group is unusable and no in-code EW fallback is defined."""
-
-SOLAR_FACTOR_CLAMP = (0.6, 1.8)
-SOLAR_FACTOR_MIN_DAYS = 3
-SOLAR_FACTOR_MAX_DAYS = 14
-MAX_PLAUSIBLE_LOAD_W = 15000.0    # higher = sensor glitch, dropped not clamped
-
-# Hardware & System Constants
-BATTERY_CAPACITY_KWH = 10.0      # Usable battery capacity (kWh)
-MIN_BUFFER_PERCENT = 20.0         # Minimum safety reserve floor (%) - agreed for 17-23 Oct trial
+# Module-level alias so tests can monkeypatch opt.FORECAST_FALLBACK_GROUP.
+FORECAST_FALLBACK_GROUP: tuple[str, dict[str, Any]] = _planner.FORECAST_FALLBACK_GROUP
 
 # The only settings a Stage 2 executor may ever write, in the order they were
 # approved. Nothing else may be added without explicit approval, and the write
@@ -97,107 +110,70 @@ WRITE_ALLOWLIST = ["ac_charge_enable", "ac_charge_window", "ac_charge_soc_limit"
                    "forced_discharge_enable", "forced_discharge_soc_limit",
                    "forced_discharge_window"]
 
-# Commanded forced-discharge floor: the trial's 20% safety floor plus a 5-point
-# forecast-error margin, agreed 17 Oct. REVIEW when the evening SoC error rate
-# falls under the Stage 1 gate threshold - until then the executor must refuse
-# to command any limit below this, whatever the arithmetic says.
-FORCED_DISCHARGE_MIN_SOC_PERCENT = 25.0
-DEVICE_FORCED_DISCHARGE_SOC_LIMIT = 70.0   # HOLD_FORCED_DISCHG_SOC_LIMIT value pre-Stage-2
-ETA_CHARGE = 0.94                # Battery charge efficiency
-ETA_DISCHARGE = 0.92             # Battery discharge efficiency
-ETA_RTL = ETA_CHARGE * ETA_DISCHARGE # Round-trip efficiency (~86.5%)
+VIRTUAL_STATE_FILE = _cfg.DEFAULT_VIRTUAL_STATE_FILE
+BACKUP_DIR = _cfg.DEFAULT_BACKUP_DIR
 
+# Backward-compatible private alias kept for callers/tests referencing it directly.
+_simulate_morning_to_1530 = _planner.simulate_morning_to_1530
 
-def arbitrage_savings_gbp(energy_kwh, export_peak_p, import_offpeak_p):
-    """Cash value of moving `energy_kwh` from off-peak import to peak export.
-
-    Only ETA_RTL of a charged kWh reaches the grid, so the export leg is worth
-    export_peak_p * ETA_RTL; the import leg was paid at the full meter price. May be
-    negative - a real loss, reported not clamped.
-    """
-    return round((energy_kwh * (export_peak_p * ETA_RTL - import_offpeak_p)) / 100.0, 2)
-
-
-def effective_export_kwh(exportable_kwh, eval_soc, floor_percent,
-                         capacity_kwh=BATTERY_CAPACITY_KWH,
-                         eta_discharge=ETA_DISCHARGE):
-    """Export achievable from `eval_soc` while respecting `floor_percent`.
-
-    None if any input is None (unknown is not zero), else
-    max(0, min(exportable_kwh, capacity_kwh * (eval_soc - floor_percent) / 100 * eta_discharge)),
-    rounded to 3 dp. Discharge efficiency, not round trip.
-    """
-    if (exportable_kwh is None or eval_soc is None or floor_percent is None
-            or capacity_kwh is None or eta_discharge is None):
-        return None
-    floor_cap = max(0.0, capacity_kwh * (eval_soc - floor_percent) / 100.0 * eta_discharge)
-    return round(max(0.0, min(float(exportable_kwh), floor_cap)), 3)
-
-
-def forced_discharge_reserve_soc(load_profile, solar_forecast, solar_factor,
-                                 floor_percent=None, start_hour=19, end_hour=2):
-    """Lowest SoC the inverter may be driven to while selling the evening peak.
-
-    The forced-discharge window (16:00-19:00) sells the battery down to this
-    limit; after 19:00 the house runs on the battery until 02:00. So the limit
-    must leave enough energy to serve 19:00->02:00 demand - at discharge
-    efficiency, since each kWh delivered draws 1/ETA_DISCHARGE from the battery -
-    plus the safety reserve floor. Returns a percentage clamped to
-    [floor_percent, 100].
-
-    This is the value the executor writes to HOLD_FORCED_DISCHG_SOC_LIMIT, and
-    the reason a fixed 70% limit both under-sells the peak and over-states what
-    is safe on a heavy evening: the true reserve moves with the forecast.
-    """
-    if floor_percent is None:
-        floor_percent = FORCED_DISCHARGE_MIN_SOC_PERCENT
-    hours = list(range(start_hour, 24)) + list(range(0, end_hour))
-    demand_kwh = 0.0
-    for h in hours:
-        net = (load_profile.get(h, DEFAULT_HOUR_FALLBACK_LOAD_KWH)
-               - solar_forecast.get(h, 0.0) * solar_factor)
-        if net > 0:
-            demand_kwh += net / ETA_DISCHARGE
-    reserve_kwh = demand_kwh + (BATTERY_CAPACITY_KWH * floor_percent / 100.0)
-    return min(100.0, max(floor_percent,
-                          round(reserve_kwh / BATTERY_CAPACITY_KWH * 100.0, 1)))
-
-INVERTER_MAX_POWER_W = 3000.0    # Max inverter charge/discharge power (W)
-
-# Policy thresholds and simulation windows. These were inline literals; naming
-# them keeps the trial's safety margins reviewable in one place. DRIFT_THRESHOLD_PCT
-# is the same threshold the Stage 1 exit gate uses - one number, one name.
-DRIFT_THRESHOLD_PCT = 5.0        # SoC drift (%) that triggers the calibration loop
-CHARGE_SEARCH_STEP_KWH = 0.1     # grid-charge search granularity
-DEFAULT_HOUR_FALLBACK_LOAD_KWH = 0.5  # scalar fallback when a partial load profile omits hour h
-SIM_DAY_START_HOUR = 2           # trajectory simulation window start (02:00)
-SIM_DAY_END_HOUR = 22            # exclusive
-SIM_MORNING_END_HOUR = 16        # exclusive: morning plan -> 15:30 checkpoint
-EXPORT_SPREAD_HOURS = 3.0        # hours an exportable surplus is assumed to spread over
-MIN_EXPORTABLE_KWH = 0.5         # below this, exporting is not worth attempting
-
-# Where the morning plan starts from. Recorded in the plan artifact because Stage 2
-# and the trial scoring read it to know whether an expectation was anchored on the
-# observed physical SoC or on the simulated twin state.
-ANCHOR_SOURCE_PHYSICAL = "physical"
-
-# Octopus Flux Price Schedule (p/kWh from price-change-summary.pdf)
-OCTOPUS_FLUX_SCHEDULE = {
-    "PRE_OCT_19_2026": {
-        "import_offpeak_p": 14.608,
-        "export_peak_p": 29.005,
-        "import_peak_p": 34.076,
-    },
-    "POST_OCT_19_2026": {
-        "import_offpeak_p": 16.088,
-        "export_peak_p": 30.164,
-        "import_peak_p": 37.203,
-    }
-}
-
-# Default Fallback Tariffs (p/kWh)
-IMPORT_TARIFF_OFFPEAK_P = 16.09  # Off-peak import rate (p/kWh)
-EXPORT_TARIFF_PEAK_P = 30.16     # Peak export rate (p/kWh)
+__all__ = [
+    "ANCHOR_SOURCE_PHYSICAL",
+    "BACKUP_DIR",
+    "BATTERY_CAPACITY_KWH",
+    "CHARGE_SEARCH_STEP_KWH",
+    "DEFAULT_HOURLY_LOAD_KWH",
+    "DEFAULT_HOUR_FALLBACK_LOAD_KWH",
+    "DEVICE_FORCED_DISCHARGE_SOC_LIMIT",
+    "DRIFT_THRESHOLD_PCT",
+    "ETA_CHARGE",
+    "ETA_DISCHARGE",
+    "ETA_RTL",
+    "EXPORT_SPREAD_HOURS",
+    "EXPORT_TARIFF_PEAK_P",
+    "FORCED_DISCHARGE_MIN_SOC_PERCENT",
+    "FORECAST_FALLBACK_GROUP",
+    "FORECAST_GROUPS_JSON",
+    "FORECAST_GROUP_NAME",
+    "FORECAST_PARSER_VERSION",
+    "ForecastGroupConfigError",
+    "HA_ENV_FILE",
+    "IMPORT_TARIFF_OFFPEAK_P",
+    "INVERTER_MAX_POWER_W",
+    "MAX_PLAUSIBLE_LOAD_W",
+    "MIN_BUFFER_PERCENT",
+    "MIN_EXPORTABLE_KWH",
+    "OCTOPUS_FLUX_SCHEDULE",
+    "PLAN_FILE",
+    "SIM_DAY_END_HOUR",
+    "SIM_DAY_START_HOUR",
+    "SIM_MORNING_END_HOUR",
+    "SOLAR_FACTOR_CLAMP",
+    "SOLAR_FACTOR_MAX_DAYS",
+    "SOLAR_FACTOR_MIN_DAYS",
+    "VIRTUAL_STATE_FILE",
+    "WRITE_ALLOWLIST",
+    "arbitrage_savings_gbp",
+    "create_timestamped_backup",
+    "effective_export_kwh",
+    "fetch_forecast_entries",
+    "fetch_physical_soc",
+    "forced_discharge_reserve_soc",
+    "get_historical_load_profile",
+    "get_hourly_solar_forecast",
+    "get_live_tariffs",
+    "is_arbitrage_profitable",
+    "load_forecast_group",
+    "load_ha_env",
+    "load_virtual_state",
+    "log_execution_csv",
+    "publish_mqtt_sensor",
+    "required_grid_charge_for",
+    "run_optimization",
+    "save_virtual_state",
+    "solar_calibration_factor",
+    "update_ha_sensor",
+    "write_plan_artifact",
+]
 
 
 def get_live_tariffs(today=None):
@@ -208,35 +184,14 @@ def get_live_tariffs(today=None):
 
     if today is None:
         today = datetime.date.today()
-    transition_date = datetime.date(2026, 10, 19)
 
-    if today >= transition_date:
-        schedule = OCTOPUS_FLUX_SCHEDULE["POST_OCT_19_2026"]
-    else:
-        schedule = OCTOPUS_FLUX_SCHEDULE["PRE_OCT_19_2026"]
+    return _planner.resolve_tariffs(
+        today,
+        import_offpeak_override=float(env_import) if env_import is not None else None,
+        export_peak_override=float(env_export) if env_export is not None else None,
+        import_peak_override=float(env_peak_import) if env_peak_import is not None else None,
+    )
 
-    import_offpeak = float(env_import) if env_import is not None else schedule["import_offpeak_p"]
-    export_peak = float(env_export) if env_export is not None else schedule["export_peak_p"]
-    import_peak = (float(env_peak_import) if env_peak_import is not None
-                   else schedule["import_peak_p"])
-
-    return {
-        "import_offpeak_p": import_offpeak,
-        "export_peak_p": export_peak,
-        "import_peak_p": import_peak,
-        "schedule_tier": "POST_OCT_19_2026" if today >= transition_date else "PRE_OCT_19_2026"
-    }
-
-# Fallback Baseload (kWh per hour)
-DEFAULT_HOURLY_LOAD_KWH = {
-    0: 0.35, 1: 0.35, 2: 0.35, 3: 0.35, 4: 0.35, 5: 0.40,
-    6: 0.60, 7: 0.80, 8: 0.70, 9: 0.50, 10: 0.45, 11: 0.45,
-    12: 0.50, 13: 0.50, 14: 0.50, 15: 0.60, 16: 0.80, 17: 1.20,
-    18: 1.50, 19: 1.20, 20: 0.90, 21: 0.70, 22: 0.50, 23: 0.40
-}
-
-VIRTUAL_STATE_FILE = _cfg.DEFAULT_VIRTUAL_STATE_FILE
-BACKUP_DIR = _cfg.DEFAULT_BACKUP_DIR
 
 def create_timestamped_backup(dest_dir=None, source=None):
     """Verified timestamped backup copy of this module (src/luxpower/optimizer.py) in BACKUP_DIR."""
@@ -272,6 +227,7 @@ def load_virtual_state():
     """
     return lpc.db_virtual_state()
 
+
 def save_virtual_state(state):
     """Persist the digital twin's state for the next pass to read.
 
@@ -285,8 +241,10 @@ def save_virtual_state(state):
         print(f"Warning: Failed to save virtual state: {e}", file=sys.stderr)
         raise
 
+
 def load_ha_env(ha_env_file=None):
     return lpc.load_ha_env(_cfg.ha_env_file(ha_env_file, module_value=HA_ENV_FILE))
+
 
 # One implementation, in luxpower_common: these were near-verbatim copies in
 # three modules. Call shape is unchanged.
@@ -351,6 +309,7 @@ def get_historical_load_profile(ha_env, days=28, recent_days=7, recent_weight=0.
             profile[h] = DEFAULT_HOURLY_LOAD_KWH[h]
     return profile
 
+
 async def _forecast_entries(ha_env):
     """Raw per-entry forecast responses from Home Assistant (read-only)."""
     ws_url = (ha_env["HA_URL"].replace("http://", "ws://").replace("https://", "wss://")
@@ -395,28 +354,12 @@ def fetch_forecast_entries(ha_env):
 
 
 def _forecast_fallback_group(reason):
-    """The EW group held in code, used when the config cannot be trusted.
-
-    P-65: returns (name, spec) with ``fallback: True`` so callers can tell a
-    narrowed-in-code forecast from a configured one. Raises rather than let the
-    caller fall back to summing every Forecast.Solar entry (the P-46 defect
-    that over-forecast by 40-80% by adding the south baseline to both EW planes).
-    """
-    group = FORECAST_FALLBACK_GROUP
-    spec = dict(group[1]) if group and len(group) > 1 and group[1] else {}
-    entries = [e for e in (spec.get("entries") or []) if e]
-    if not entries:
-        raise ForecastGroupConfigError(
-            f"forecast group config unusable ({reason}) and no EW entries are "
-            "held in code; refusing to forecast instead of summing every "
-            "Forecast.Solar entry (P-46)")
-    cap_w = spec.get("cap_w")
-    return (group[0] or FORECAST_GROUP_NAME,
-            {"entries": entries,
-             "forecast_scale": float(spec.get("forecast_scale") or 1.0),
-             "cap_w": float(cap_w) if cap_w else None,
-             "fallback": True,
-             "fallback_reason": reason})
+    """Delegate to pure fallback resolver while honoring module monkeypatches."""
+    return _planner.resolve_forecast_fallback_group(
+        reason,
+        fallback_group=FORECAST_FALLBACK_GROUP,
+        default_group_name=FORECAST_GROUP_NAME,
+    )
 
 
 def load_forecast_group(path=None, name=None):
@@ -434,7 +377,7 @@ def load_forecast_group(path=None, name=None):
     path = _cfg.forecast_groups_path(path, module_value=FORECAST_GROUPS_JSON)
     name = name or FORECAST_GROUP_NAME
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             raw = json.load(f)
         spec = raw.get(name)
         if not spec or not spec.get("entries"):
@@ -455,84 +398,23 @@ def load_forecast_group(path=None, name=None):
 def get_hourly_solar_forecast(ha_env, day=None, return_detail=False):
     """Hourly solar energy forecast (kWh) for `day` (default today, local).
 
-    The Forecast.Solar service returns today *and* tomorrow, and a stalled
-    config entry can return days from the past. The previous implementation
-    accumulated every stamp into a by-hour dict and then *overwrote* each hour
-    while collapsing, so the last entry processed silently discarded the live
-    one - in practice the planner ran for days on a four-day-old 8.66 kWh curve
-    that was never today's forecast at all. This version:
-
-    1. filters stamps to `day` before anything else,
-    2. accumulates (never overwrites) per hour across entries,
-    3. prefers wh_period (integrated Wh) over watts (average power),
-    4. reports which entries contributed and which were filtered out.
-    5. P-46 (parser v3): only the EW plane-group entries from
-       logs/forecast_plane_groups.json contribute, summed then multiplied by
-       the group's `forecast_scale` (the x1.25 capacity fit) and capped per
-       hour at the group's `cap_w` AC ceiling - the same accounting the plane
-       probe validates. The legacy south single-plane entry models the same
-       roof; summing it with the EW planes over-forecast by 40-80%.
-    6. P-65: the group always resolves. A missing/corrupt config narrows to the
-       EW entries held in code at scale 1.0 and the detail dict carries
-       `group_source: code_fallback`; summing every entry is no longer a path.
+    Fetches raw per-entry forecasts from Home Assistant WebSocket and delegates
+    deterministic P-46/P-65 filtering, scaling, and AC capping to
+    ``luxpower.planner.parse_forecast_entries``.
     """
     day = day or datetime.datetime.now().astimezone().date()
-    hourly = {}
     group_name, group_spec = load_forecast_group()
-    detail = {"day": str(day), "group": group_name, "entries": {}}
-    # P-65: only reachable when the config was unusable and the group came from
-    # the code fallback - the forecast is then narrowed to the EW planes but is
-    # not the configured one, and the stamp says so.
+    base_detail = {"day": str(day), "group": group_name, "entries": {}}
     if group_spec.get("fallback"):
-        detail["group_source"] = "code_fallback"
-        detail["fallback_reason"] = group_spec.get("fallback_reason", "")
+        base_detail["group_source"] = "code_fallback"
+        base_detail["fallback_reason"] = group_spec.get("fallback_reason", "")
     try:
-        for entry_id, resp in fetch_forecast_entries(ha_env):
-            if entry_id not in group_spec["entries"]:
-                detail["entries"][entry_id[:12]] = {
-                    "used": False, "reason": f"not in '{group_name}' group"}
-                continue
-            wh = resp.get("wh_period", {}) or {}
-            watts = resp.get("watts", {}) or {}
-            stamps = sorted(set(list(wh.keys()) + list(watts.keys())))
-            dates = sorted({lpc.local_date(ts).isoformat() for ts in stamps})
-            used = 0
-            total_kwh = 0.0
-            for ts in stamps:
-                if lpc.local_date(ts) != day:
-                    continue
-                # wh_period is integrated Wh for the hour; watts is average power (W),
-                # which over a one-hour bucket is numerically the same energy figure.
-                raw_wh = float(wh[ts]) if ts in wh else float(watts.get(ts, 0.0))
-                kwh = raw_wh / 1000.0
-                h = lpc.local_hour(ts)
-                hourly[h] = hourly.get(h, 0.0) + kwh
-                used += 1
-                total_kwh += kwh
-            detail["entries"][entry_id[:12]] = {
-                "used": True,
-                "stamps": len(stamps), "dates_seen": dates, "stamps_used_for_day": used,
-                "total_kwh_this_day": round(total_kwh, 3),
-                "stale": bool(dates) and day.isoformat() not in dates,
-            }
+        raw_entries = fetch_forecast_entries(ha_env)
+        hourly, detail = _planner.parse_forecast_entries(raw_entries, day, group_name, group_spec)
     except Exception as e:
         print(f"Warning: Forecast.Solar WebSocket query failed ({e}).", file=sys.stderr)
-        return ({}, detail) if return_detail else {}
-
-    # Same order as the plane probe: sum, then scale, then AC cap. P-65: applied
-    # unconditionally - the group is always a real one (config or code fallback).
-    scale = group_spec["forecast_scale"]
-    cap_kwh = group_spec["cap_w"] / 1000.0 if group_spec["cap_w"] else None
-    hourly = {h: kwh * scale for h, kwh in hourly.items()}
-    if cap_kwh:
-        hourly = {h: min(kwh, cap_kwh) for h, kwh in hourly.items()}
-    detail["scale"] = scale
-    detail["cap_w"] = group_spec["cap_w"]
-
-    hourly = {h: round(v, 3) for h, v in hourly.items()}
+        return ({}, base_detail) if return_detail else {}
     return (hourly, detail) if return_detail else hourly
-
-
 
 
 def solar_calibration_factor(min_days=SOLAR_FACTOR_MIN_DAYS, max_days=SOLAR_FACTOR_MAX_DAYS,
@@ -545,43 +427,21 @@ def solar_calibration_factor(min_days=SOLAR_FACTOR_MIN_DAYS, max_days=SOLAR_FACT
     usable days exist, and clamps to `clamp` so one anomalous day cannot drive
     the planner to something unsafe.
     """
-    ratios = []
     try:
         rows = lpc.db_trial_rows()
-        if not rows:
-            return 1.0, 0, "no_trial_log"
-        for row in rows:
-            # Strict: only rows explicitly stamped with the current parser
-            # version count. Legacy rows have no column at all (None), and
-            # treating them as usable re-admits the stale-forecast data this
-            # filter exists to exclude.
-            version = (row.get("forecast_parser_version") or "").strip()
-            if not lpc.is_current_forecast_parser(version):
-                continue
-            if "NO_PASS1_ROW" in (row.get("notes") or ""):
-                continue
-            if (row.get("data_quality") or "MEASURED").strip().upper() == "FAULTED":
-                continue
-            try:
-                expected = float(row["expected_solar_kwh"])
-                actual = float(row["actual_solar_kwh"])
-            except (KeyError, TypeError, ValueError):
-                continue
-            if expected <= 0.5 or actual <= 0.05:      # near-zero forecasts/actuals make the ratio meaningless
-                continue
-            ratios.append(actual / expected)
     except (OSError, RuntimeError, sqlite3.Error) as err:
         if not getattr(solar_calibration_factor, "_warned", False):
             print(f"WARNING: store read failed for calibration: {err}", file=sys.stderr)
-            solar_calibration_factor._warned = True
+            solar_calibration_factor._warned = True  # type: ignore[attr-defined]
         return 1.0, 0, "store_error"
 
-    ratios = ratios[-max_days:]
-    if len(ratios) < min_days:
-        return 1.0, len(ratios), "insufficient_days"
-    factor = lpc.median(ratios)
-    factor = max(clamp[0], min(clamp[1], factor))
-    return round(factor, 3), len(ratios), "trial_log"
+    return _planner.compute_solar_calibration_factor(
+        rows,
+        current_parser_version=lpc.FORECAST_PARSER_VERSION,
+        min_days=min_days,
+        max_days=max_days,
+        clamp=clamp,
+    )
 
 
 def write_plan_artifact(plan, path=None):
@@ -618,38 +478,6 @@ def fetch_physical_soc(ha_env):
     return float(payload["state"])
 
 
-def required_grid_charge_for(start_soc, solar_forecast, load_profile, solar_factor, min_buffer_kwh):
-    """Smallest off-peak grid charge (kWh) that keeps the reserve intact all day.
-
-    Scans charge targets in CHARGE_SEARCH_STEP_KWH steps over the 02:00-22:00
-    window and returns the first that never lets the battery fall below
-    min_buffer_kwh. Returns None when no target survives - the battery cannot be
-    carried through the day from this start SoC with this forecast, which the
-    caller must treat as a fail-safe rather than as "charge nothing".
-
-    The scan is linear on purpose: the trajectory is monotonic in the charge
-    target, so the first feasible value is the answer and a bisection would be
-    faster but less obviously correct.
-    """
-    for target_charge in [x * CHARGE_SEARCH_STEP_KWH
-                          for x in range(0, int(BATTERY_CAPACITY_KWH / CHARGE_SEARCH_STEP_KWH) + 1)]:
-        e_bat = (start_soc / 100.0) * BATTERY_CAPACITY_KWH + (target_charge * ETA_CHARGE)
-        e_bat = min(BATTERY_CAPACITY_KWH, e_bat)
-
-        valid = True
-        for h in range(SIM_DAY_START_HOUR, SIM_DAY_END_HOUR):
-            solar_kwh = solar_forecast.get(h, 0.0) * solar_factor
-            load_kwh = load_profile.get(h, DEFAULT_HOUR_FALLBACK_LOAD_KWH)
-            net = solar_kwh - load_kwh
-            e_bat = min(BATTERY_CAPACITY_KWH, e_bat + (net * ETA_CHARGE)) if net >= 0 else e_bat + (net / ETA_DISCHARGE)
-            if e_bat < min_buffer_kwh:
-                valid = False
-                break
-        if valid:
-            return target_charge
-    return None
-
-
 def _record_soc_fallback(ha_env, mode, timestamp, exc):
     """Persist and publish the emergency fallback record when physical SoC cannot be read."""
     print(f"API TIMEOUT / FALLBACK TRIGGERED: Failed to fetch physical SoC ({exc})", file=sys.stderr)
@@ -668,223 +496,49 @@ def _record_soc_fallback(ha_env, mode, timestamp, exc):
     return fallback_record
 
 
-def _simulate_morning_to_1530(target_cutoff_soc, solar_forecast, load_profile,
-                              solar_factor, min_buffer_kwh):
-    """Simulate the virtual battery trajectory from 05:00 to the 15:30 checkpoint."""
-    v_bat = (target_cutoff_soc / 100.0) * BATTERY_CAPACITY_KWH
-    for h in range(5, SIM_MORNING_END_HOUR):
-        solar_kwh = solar_forecast.get(h, 0.0) * solar_factor
-        load_kwh = load_profile.get(h, DEFAULT_HOUR_FALLBACK_LOAD_KWH)
-        net = solar_kwh - load_kwh
-        if net >= 0:
-            v_bat = min(BATTERY_CAPACITY_KWH, v_bat + (net * ETA_CHARGE))
-        else:
-            v_bat = max(min_buffer_kwh, v_bat + (net / ETA_DISCHARGE))
-    return round((v_bat / BATTERY_CAPACITY_KWH) * 100.0, 1)
-
-
 def _build_plan_artifact(ctx, *, anchor_soc, target_cutoff_soc, charge_window,
                          expected_soc_1530, exportable_surplus_kwh, export_window,
                          feasible, status, extra=None):
     """Construct the machine-readable plan artifact shared across Pass 1 and Pass 2."""
-    op_day = ctx["operating_day"]
-    plan = {
-        "operating_day": op_day.isoformat() if isinstance(op_day, datetime.date) else str(op_day),
-        "generated_at": ctx["timestamp"],
-        "mode": ctx["mode"],
-        "dry_run": ctx["dry_run"],
-        "anchor_soc": anchor_soc,
-        "anchor_source": ANCHOR_SOURCE_PHYSICAL,
-        "solar_forecast_kwh_raw": ctx["raw_forecast_kwh"],
-        "solar_calibration_factor": ctx["solar_factor"],
-        "solar_calibration_days": ctx["calibration_days"],
-        "solar_calibration_source": ctx["calibration_source"],
-        "solar_forecast_kwh_calibrated": ctx["total_solar_today"],
-        "forecast_entries": ctx["forecast_detail"]["entries"],
-        "target_cutoff_soc": target_cutoff_soc,
-        "charge_window": charge_window,
-        "expected_soc_1530": expected_soc_1530,
-        "exportable_surplus_kwh": exportable_surplus_kwh,
-        "export_window": export_window,
-        "safety_floor_percent": MIN_BUFFER_PERCENT,
-        "feasible": feasible,
-        "forced_discharge_reserve_soc": ctx["forced_discharge_reserve"],
-        "allowlist": WRITE_ALLOWLIST,
-        "status": status,
-        "code_version": ctx["code_version"],
-    }
-    if extra:
-        plan.update(extra)
-    return plan
+    return _planner.build_plan_artifact(
+        ctx,
+        anchor_soc=anchor_soc,
+        target_cutoff_soc=target_cutoff_soc,
+        charge_window=charge_window,
+        expected_soc_1530=expected_soc_1530,
+        exportable_surplus_kwh=exportable_surplus_kwh,
+        export_window=export_window,
+        feasible=feasible,
+        status=status,
+        allowlist=WRITE_ALLOWLIST,
+        extra=extra,
+    )
 
 
 def _run_pass1(ctx):
-    """Run PASS_1_MORNING charge planning, 15:30 simulation, and state persistence."""
-    physical_soc = ctx["physical_soc"]
-    solar_forecast = ctx["solar_forecast"]
-    load_profile = ctx["load_profile"]
-    solar_factor = ctx["solar_factor"]
-    min_buffer_kwh = ctx["min_buffer_kwh"]
-    dry_run = ctx["dry_run"]
-    mode = ctx["mode"]
-    timestamp = ctx["timestamp"]
-
-    # Anchor on the observed physical SoC in both modes. Dry-run previously
-    # re-anchored each morning to the previous evening's *simulation*, so the
-    # drift metric measured compounded state error instead of forecast skill.
-    start_soc = physical_soc
-    required_grid_charge = required_grid_charge_for(
-        start_soc, solar_forecast, load_profile, solar_factor, min_buffer_kwh)
-    feasible = required_grid_charge is not None
-
-    if feasible:
-        target_cutoff_soc = min(100.0, round(
-            start_soc + (required_grid_charge * ETA_CHARGE / BATTERY_CAPACITY_KWH) * 100.0, 1))
-        ac_action = "ENABLED" if target_cutoff_soc > start_soc else "DISABLED"
-        pass_status = "DRY_RUN_SUCCESS" if dry_run else "EXECUTED_SUCCESS"
-    else:
-        # No charge level kept the reserve intact through the day, so the forecast
-        # cannot support any plan. Required_grid_charge must not stay 0.0 here:
-        # that silently planned to do nothing, which in live mode means no
-        # off-peak charge and peak-rate evening import.
-        required_grid_charge = max(
-            0.0, (BATTERY_CAPACITY_KWH - (start_soc / 100.0) * BATTERY_CAPACITY_KWH) / ETA_CHARGE)
-        target_cutoff_soc = 100.0
-        ac_action = "ENABLED"
-        pass_status = "INFEASIBLE_FORECAST_DRY_RUN" if dry_run else "INFEASIBLE_FORECAST"
-        print(f"INFEASIBLE FORECAST: no charge target kept {min_buffer_kwh} kWh reserve. "
-              f"Requesting full charge to {target_cutoff_soc}%.", file=sys.stderr)
-
-    virtual_soc_1530 = _simulate_morning_to_1530(
-        target_cutoff_soc, solar_forecast, load_profile, solar_factor, min_buffer_kwh)
-
-    next_virtual_state = {
-        "last_update": timestamp,
-        "pass": mode,
-        "target_cutoff_soc": target_cutoff_soc,
-        "virtual_soc_1530": virtual_soc_1530,
-    }
-
-    est_savings = arbitrage_savings_gbp(
-        required_grid_charge, ctx["export_peak_p"], ctx["import_offpeak_p"])
-
-    record = {
-        "timestamp": timestamp, "execution_pass": mode, "physical_soc": physical_soc,
-        "virtual_soc": target_cutoff_soc if dry_run else physical_soc,
-        "solar_forecast_today_kwh": ctx["total_solar_today"],
-        "target_cutoff_soc": target_cutoff_soc, "ac_charge_action": ac_action,
-        "exportable_surplus_kwh": 0.0, "export_target_watts": 0,
-        "arbitrage_viable": True, "estimated_savings_gbp": est_savings,
-        "status": pass_status,
-        "forecast_parser_version": FORECAST_PARSER_VERSION,
-        "anchor_soc": start_soc, "anchor_source": ANCHOR_SOURCE_PHYSICAL,
-        "solar_calibration_factor": solar_factor, "calibration_days": ctx["calibration_days"],
-        "feasible": feasible,
-        "expected_soc_1530": virtual_soc_1530,
-        "forced_discharge_reserve_soc": ctx["forced_discharge_reserve"],
-        "code_version": ctx["code_version"],
-    }
-    plan = _build_plan_artifact(
+    """Run PASS_1_MORNING charge planning, 15:30 simulation, and warning emission."""
+    outcome = _planner.plan_pass1(
         ctx,
-        anchor_soc=start_soc,
-        target_cutoff_soc=target_cutoff_soc,
-        charge_window={"start": f"{lpc.OFFPEAK_WINDOW[0]:02d}:00",
-                       "end": f"{lpc.OFFPEAK_WINDOW[1]:02d}:00"},
-        expected_soc_1530=virtual_soc_1530,
-        exportable_surplus_kwh=None,
-        export_window=None,
-        feasible=feasible,
-        status=pass_status,
-        extra={"previous_virtual_end_of_day": ctx["previous_virtual_end_of_day"]},
+        forecast_parser_version=FORECAST_PARSER_VERSION,
+        allowlist=WRITE_ALLOWLIST,
+        offpeak_window=lpc.OFFPEAK_WINDOW,
     )
-    return plan, record, next_virtual_state
+    for warning in outcome.warnings:
+        print(warning, file=sys.stderr)
+    return outcome.plan, outcome.record, outcome.next_virtual_state
 
 
 def _run_pass2(ctx):
-    """Run PASS_2_EVENING drift calibration, export sizing, and state persistence."""
-    physical_soc = ctx["physical_soc"]
-    solar_forecast = ctx["solar_forecast"]
-    load_profile = ctx["load_profile"]
-    solar_factor = ctx["solar_factor"]
-    min_buffer_kwh = ctx["min_buffer_kwh"]
-    dry_run = ctx["dry_run"]
-    mode = ctx["mode"]
-    timestamp = ctx["timestamp"]
-
-    virtual_soc_1530 = ctx["virtual_state"].get("virtual_soc_1530", physical_soc)
-    drift_percent = round(abs(physical_soc - virtual_soc_1530), 1)
-    calibration_event = False
-
-    if drift_percent > DRIFT_THRESHOLD_PCT:
-        calibration_event = True
-        print(f"CALIBRATION LOOP TRIGGERED: Virtual SoC ({virtual_soc_1530}%) vs Physical SoC "
-              f"({physical_soc}%) drift is {drift_percent}% (> {DRIFT_THRESHOLD_PCT}%). "
-              f"Recalibrating to Physical SoC.", file=sys.stderr)
-        eval_soc = physical_soc
-    else:
-        eval_soc = virtual_soc_1530 if dry_run else physical_soc
-
-    is_profitable = (ctx["export_peak_p"] * ETA_RTL) > ctx["import_offpeak_p"]
-
-    net_demand_16_to_02 = sum(
-        max(0.0, load_profile.get(h, DEFAULT_HOUR_FALLBACK_LOAD_KWH)
-            - (solar_forecast.get(h, 0.0) * solar_factor))
-        for h in list(range(16, 24)) + [0, 1])
-    virtual_bat_kwh = (eval_soc / 100.0) * BATTERY_CAPACITY_KWH
-
-    exportable_kwh = max(0.0, virtual_bat_kwh
-                         - (net_demand_16_to_02 / ETA_DISCHARGE) - min_buffer_kwh)
-    worth_exporting = exportable_kwh > MIN_EXPORTABLE_KWH and is_profitable
-    export_watts = (min(int(INVERTER_MAX_POWER_W),
-                        int((exportable_kwh / EXPORT_SPREAD_HOURS) * 1000.0))
-                    if worth_exporting else 0)
-
-    remaining_kwh = max(min_buffer_kwh, virtual_bat_kwh - exportable_kwh
-                        - (net_demand_16_to_02 / ETA_DISCHARGE))
-    next_virtual_state = {
-        "last_update": timestamp,
-        "pass": mode,
-        "virtual_soc_end_of_day": round((remaining_kwh / BATTERY_CAPACITY_KWH) * 100.0, 1),
-        "last_calibration_drift_percent": drift_percent,
-        "last_calibration_event": calibration_event,
-    }
-
-    status = ("CALIBRATED_DRY_RUN_SUCCESS" if (dry_run and calibration_event)
-              else ("DRY_RUN_SUCCESS" if dry_run else "EXECUTED_SUCCESS"))
-
-    record = {
-        "timestamp": timestamp, "execution_pass": mode, "physical_soc": physical_soc,
-        "virtual_soc": round(eval_soc, 1),
-        "solar_forecast_today_kwh": round(ctx["total_solar_today"], 2),
-        "target_cutoff_soc": eval_soc, "ac_charge_action": "DISABLED",
-        "exportable_surplus_kwh": round(exportable_kwh, 2),
-        "export_target_watts": export_watts, "arbitrage_viable": is_profitable,
-        "estimated_savings_gbp": arbitrage_savings_gbp(
-            exportable_kwh, ctx["export_peak_p"], ctx["import_offpeak_p"]),
-        "status": status,
-        "soc_drift_percent": drift_percent,
-        "calibration_event": calibration_event,
-        "forecast_parser_version": FORECAST_PARSER_VERSION,
-        "anchor_soc": physical_soc, "anchor_source": ANCHOR_SOURCE_PHYSICAL,
-        "solar_calibration_factor": solar_factor, "calibration_days": ctx["calibration_days"],
-        "feasible": True,
-        "forced_discharge_reserve_soc": ctx["forced_discharge_reserve"],
-        "code_version": ctx["code_version"],
-    }
-    plan = _build_plan_artifact(
+    """Run PASS_2_EVENING drift calibration, export sizing, and warning emission."""
+    outcome = _planner.plan_pass2(
         ctx,
-        anchor_soc=physical_soc,
-        target_cutoff_soc=eval_soc,
-        charge_window=None,
-        expected_soc_1530=virtual_soc_1530,
-        exportable_surplus_kwh=round(exportable_kwh, 2),
-        export_window={"start": f"{lpc.PEAK_WINDOW[0]:02d}:00",
-                       "end": f"{lpc.PEAK_WINDOW[1]:02d}:00"},
-        feasible=True,
-        status=record["status"],
-        extra={"observed_soc_1530": physical_soc},
+        forecast_parser_version=FORECAST_PARSER_VERSION,
+        allowlist=WRITE_ALLOWLIST,
+        peak_window=lpc.PEAK_WINDOW,
     )
-    return plan, record, next_virtual_state
+    for warning in outcome.warnings:
+        print(warning, file=sys.stderr)
+    return outcome.plan, outcome.record, outcome.next_virtual_state
 
 
 def _persist_and_publish(ha_env, mode, dry_run, plan, record, virtual_state=None):
@@ -929,17 +583,11 @@ def _run_post_pass_charts_hook():
 
 def _resolve_run_now(now):
     """Normalise an injected or default clock reading into a UTC-aware datetime."""
-    if now is None:
-        return datetime.datetime.now(datetime.UTC)
-    if isinstance(now, str):
-        parsed = datetime.datetime.fromisoformat(now.strip().replace("Z", "+00:00"))
-    elif isinstance(now, datetime.datetime):
-        parsed = now
-    else:
-        raise TypeError(f"now must be datetime, ISO str, or None, got {type(now).__name__}")
-    if parsed.tzinfo is None or parsed.utcoffset() is None:
-        parsed = parsed.replace(tzinfo=lpc.LONDON_TZ)
-    return parsed.astimezone(datetime.UTC)
+    return _planner.resolve_run_now(
+        now,
+        default_now=datetime.datetime.now(datetime.UTC),
+        local_tz=lpc.LONDON_TZ,
+    )
 
 
 def run_optimization(mode="PASS_1_MORNING", dry_run=True, now=None):
@@ -1005,4 +653,3 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True, now=None):
     )
     _persist_and_publish(ha_env, mode, dry_run, plan, record, virtual_state=next_virtual_state)
     return record
-

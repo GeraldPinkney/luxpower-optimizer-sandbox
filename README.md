@@ -185,7 +185,7 @@ Times are scheduler-local (`Europe/London`), so they shift between GMT and BST.
 | Path | What lives there |
 |---|---|
 | `bin/` | thin entry points, cron and manual (`entrypoint.py`, `job_runner.py`, `status_server.py`, `watch.py`, `ha_sync.py`, `optimizer.py`, `trial_log.py`, `trial_heartbeat.py`, `shadow_forecast.py`, `charts.py`, `solar_page.py`, `post_analysis.py`, `verify_daily_catchup.py`, `forecast_plane_probe.py`, `forecast_daily_review.py`, `trial_preflight.py`) |
-| `src/luxpower/` | importable library package (`config.py`, `logging.py`, `clients/` (`portal.py`, `kiosk_ssh.py`), `store/` (`connection.py`, `migrations.py`, `writers.py`, `queries.py`, `legacy_import.py`), `db.py` (facade + CLI), `ha.py`, `entrypoint.py`, `job_runner.py`, `alerts.py`, `status_server.py`, `optimizer.py`, `common.py`, `trial_log.py`, `ha_sync.py`, `watch.py`, `trial_heartbeat.py`, `shadow_forecast.py`, `forecast_live_shadow.py`, `forecast_plane_probe.py`, `forecast_daily_review.py`, `charts.py`, `solar_page.py`, `post_analysis.py`, `verify_daily_catchup.py`, `preflight.py`) |
+| `src/luxpower/` | importable library package (`config.py`, `logging.py`, `clients/` (`portal.py`, `kiosk_ssh.py`), `store/` (`connection.py`, `migrations.py`, `writers.py`, `queries.py`, `legacy_import.py`), `db.py` (facade + CLI), `ha.py`, `entrypoint.py`, `job_runner.py`, `alerts.py`, `status_server.py`, `planner.py`, `optimizer.py`, `common.py`, `trial_log.py`, `ha_sync.py`, `watch.py`, `trial_heartbeat.py`, `shadow_forecast.py`, `forecast_live_shadow.py`, `forecast_plane_probe.py`, `forecast_daily_review.py`, `charts.py`, `solar_page.py`, `post_analysis.py`, `verify_daily_catchup.py`, `preflight.py`) |
 | `config/` | standalone solar schedule manifest (`schedule.json`) and generated `supercronic` crontab (`crontab`) |
 | `deploy/` | standalone Docker Compose deployment template (`docker-compose.yml`), `.env.example`, and operator guide (`deploy/README.md`) |
 | `tools/` | human-run write-path probes (`probe_write_path.py`, `test_write_propagation.py`, `test_forced_discharge_write.py`) |
@@ -268,7 +268,8 @@ docker compose -f deploy/docker-compose.yml up -d
 
 ## Repository and operations
 
-- `src/luxpower/optimizer.py` — planner, forecast parser and policy constants.
+- `src/luxpower/planner.py` — pure, zero-I/O deterministic planner math, forecast curve parser, and policy constants.
+- `src/luxpower/optimizer.py` — planner I/O orchestration (HA/Forecast.Solar fetches, store writes, HA sensor updates) and backward-compatible facade.
 - `src/luxpower/common.py` — shared history, tariff and schema helpers.
 - `src/luxpower/config.py` — centralized stdlib-only env-driven path resolver (`LUXPOWER_DATA_DIR`, `LUXPOWER_CONFIG_DIR`, `LUXPOWER_SECRETS_DIR`).
 - `src/luxpower/job_runner.py`, `src/luxpower/entrypoint.py` — standalone scheduler runner, overlap locking, and container supervisor.

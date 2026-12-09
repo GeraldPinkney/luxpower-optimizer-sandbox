@@ -196,7 +196,12 @@
   "src/luxpower/optimizer.py": {
     "role": "library",
     "owner": "optimizer",
-    "reason": "the planner; run by bin/optimizer.py and imported by optimizer tools"
+    "reason": "planner I/O orchestration and backward-compatible facade; run by bin/optimizer.py and imported by optimizer tools"
+  },
+  "src/luxpower/planner.py": {
+    "role": "library",
+    "owner": "optimizer",
+    "reason": "pure, zero-I/O deterministic battery/tariff/forecast planning math (#13)"
   },
   "src/luxpower/post_analysis.py": {
     "role": "library",
@@ -482,6 +487,11 @@
     "role": "test",
     "owner": "optimizer",
     "reason": "golden output fixture"
+  },
+  "tests/test_planner_pure.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "pure deterministic planner AST purity, zero-I/O import, and unit contracts (#13)"
   },
   "tests/test_planner_state.py": {
     "role": "test",

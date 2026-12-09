@@ -57,10 +57,14 @@ def test_helper_is_the_only_margin_definition():
     assert lpo.arbitrage_savings_gbp(5.63, G_EXPORT_PEAK, G_IMPORT_OFFPEAK) == 0.59, \
         "the figure PASS_2 already reported for 13 Oct"
 
+    from luxpower import planner
+
+    with open(planner.__file__, encoding="utf-8") as fh:
+        planner_source = fh.read()
     with open(lpo.__file__, encoding="utf-8") as fh:
-        source = fh.read()
-    assert source.count("arbitrage_savings_gbp(") >= 3, "helper definition plus two call sites"
-    assert 'ctx["export_peak_p"] - ctx["import_offpeak_p"]' not in source, \
+        optimizer_source = fh.read()
+    assert planner_source.count("arbitrage_savings_gbp(") >= 3, "helper definition plus two call sites"
+    assert 'ctx["export_peak_p"] - ctx["import_offpeak_p"]' not in planner_source + optimizer_source, \
         "the uncorrected spread must not survive anywhere in the planner"
 
 
