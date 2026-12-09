@@ -717,3 +717,359 @@ def test_job_runner_active_locks_and_sigterm_records_failed_143(tmp_path, monkey
     assert status_data["jobs"]["slow_pass"]["status"] == "failed"
     assert status_data["jobs"]["slow_pass"]["exit_code"] == 143
 
+
+
+# --- Issue #17: Comprehensive job_runner coverage hardening ----------------------
+
+def test_schedule_and_override_validation_errors(tmp_path):
+    from luxpower import job_runner as jr
+
+    # _validate_cron, _validate_args, _require_bool, _utc_now
+    with pytest.raises(ValueError, match="invalid 5-field cron"):
+        jr._validate_cron("bad cron", "j1")
+    assert jr._validate_args(None, "j1") == []
+    with pytest.raises(ValueError, match="list of strings"):
+        jr._validate_args("not-a-list", "j1")
+    with pytest.raises(ValueError, match="must be a boolean"):
+        jr._require_bool({"enabled": "yes"}, "enabled", True, "j1")
+    naive = dt.datetime(2026, 12, 9, 10, 0, 0)
+    assert jr._utc_now(naive) == naive.replace(tzinfo=dt.UTC)
+    assert jr._utc_now(dt.datetime(2026, 12, 9, 10, 0, 0, tzinfo=TZ)).tzinfo == dt.UTC
+
+    # load_schedule malformed payloads
+    def _write_sched(obj) -> str:
+        p = tmp_path / "sched.json"
+        p.write_text(json.dumps(obj), encoding="utf-8")
+        return str(p)
+
+    with pytest.raises(ValueError, match="must be a JSON object"):
+        jr.load_schedule(_write_sched(["not-dict"]))
+    with pytest.raises(ValueError, match="must declare timezone"):
+        jr.load_schedule(_write_sched({"jobs": []}))
+    with pytest.raises(ValueError, match="unknown timezone"):
+        jr.load_schedule(_write_sched({"timezone": "Mars/Olympus", "jobs": []}))
+    with pytest.raises(ValueError, match="non-empty jobs list"):
+        jr.load_schedule(_write_sched({"timezone": "Europe/London", "jobs": []}))
+    with pytest.raises(ValueError, match="non-object job entry"):
+        jr.load_schedule(_write_sched({"timezone": "Europe/London", "jobs": ["bad"]}))
+    with pytest.raises(ValueError, match="invalid job id"):
+        jr.load_schedule(_write_sched({"timezone": "Europe/London", "jobs": [{"id": "BAD-ID"}]}))
+    with pytest.raises(ValueError, match="duplicate job id"):
+        jr.load_schedule(_write_sched({
+            "timezone": "Europe/London",
+            "jobs": [
+                {"id": "j1", "cron": "0 * * * *", "script": "bin/watch.py"},
+                {"id": "j1", "cron": "0 * * * *", "script": "bin/watch.py"},
+            ],
+        }))
+    with pytest.raises(ValueError, match="missing script"):
+        jr.load_schedule(_write_sched({
+            "timezone": "Europe/London",
+            "jobs": [{"id": "j1", "cron": "0 * * * *", "script": ""}],
+        }))
+    with pytest.raises(ValueError, match="timeout_s must be positive"):
+        jr.load_schedule(_write_sched({
+            "timezone": "Europe/London",
+            "jobs": [{"id": "j1", "cron": "0 * * * *", "script": "bin/watch.py", "timeout_s": 0}],
+        }))
+    with pytest.raises(ValueError, match="retention_days must be positive"):
+        jr.load_schedule(_write_sched({
+            "timezone": "Europe/London",
+            "jobs": [{"id": "j1", "cron": "0 * * * *", "script": "bin/watch.py", "retention_days": 0}],
+        }))
+
+    # load_jobs_override malformed payloads + forced enabled override
+    ov = tmp_path / "ov.json"
+    ov.write_text(json.dumps(["bad"]), encoding="utf-8")
+    with pytest.raises(ValueError, match="must be a JSON object"):
+        jr.load_jobs_override(str(ov))
+    ov.write_text(json.dumps({"disabled": "j1"}), encoding="utf-8")
+    with pytest.raises(ValueError, match="'disabled' must be a list"):
+        jr.load_jobs_override(str(ov))
+    ov.write_text(json.dumps({"enabled": [123]}), encoding="utf-8")
+    with pytest.raises(ValueError, match="'enabled' must be a list"):
+        jr.load_jobs_override(str(ov))
+
+    # effective_jobs forced-enabled path
+    sched_ok = _write_sched({
+        "timezone": "Europe/London",
+        "jobs": [{"id": "j1", "cron": "0 * * * *", "script": "bin/watch.py", "enabled": False}],
+    })
+    ov.write_text(json.dumps({"enabled": ["j1"]}), encoding="utf-8")
+    eff = jr.effective_jobs(sched_ok, str(ov))
+    assert eff[0]["enabled"] is True and eff[0]["state"] == "scheduled"
+
+
+def test_resolve_script_locks_classify_and_store_error_paths(tmp_path, monkeypatch, capsys):
+    from luxpower import job_runner as jr
+
+    # _resolve_script security & existence checks
+    with pytest.raises(ValueError, match="must be repo-relative"):
+        jr._resolve_script(str(tmp_path / "ext.py"), allow_external=False)
+    with pytest.raises(ValueError, match="escapes repo root"):
+        jr._resolve_script("../outside.py", allow_external=False)
+    with pytest.raises(FileNotFoundError, match="not found"):
+        jr._resolve_script("bin/does_not_exist_12345.py", allow_external=False)
+
+    # _classify_stdout_severity warning fallback
+    assert jr._classify_stdout_severity("some unexpected generic output") == "WARNING"
+    assert jr._classify_stdout_severity("known fault cleared") == "INFO"
+
+    # active_job_locks non-file entry & OSError resilience
+    locks = tmp_path / "locks"
+    locks.mkdir()
+    (locks / "subdir.lock").mkdir()
+    assert jr.active_job_locks(str(locks)) == []
+
+    # _persist_and_log tolerates DB write errors
+    monkeypatch.setattr(ldb, "record_job_run", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("db locked")))
+    jr._persist_and_log(
+        db_path=str(tmp_path / "x.db"),
+        job_id="j1",
+        started_at="2026-12-09T00:00:00+00:00",
+        finished_at="2026-12-09T00:00:01+00:00",
+        duration_ms=100,
+        status="ok",
+        exit_code=0,
+        stdout_tail="",
+        stderr_tail="",
+        code_ver="abc",
+        level="INFO",
+    )
+    assert "failed to record job_runs row" in capsys.readouterr().err
+
+
+def test_run_job_config_error_unknown_script_error_prune_and_lock_error(tmp_path, monkeypatch, capsys):
+    from luxpower import alerts as _alerts
+    from luxpower import job_runner as jr
+
+    monkeypatch.setenv("LUXPOWER_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("LUXPOWER_ALERTS_FILE", str(tmp_path / "alerts.jsonl"))
+    monkeypatch.setenv("LUXPOWER_STATUS_FILE", str(tmp_path / "status.json"))
+
+    # 1. Config error + status snapshot write error (does not mask return 2)
+    bad_sched = tmp_path / "bad_sched.json"
+    bad_sched.write_text("{not-json", encoding="utf-8")
+    monkeypatch.setattr(_alerts, "write_status_snapshot", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("snap")))
+    assert jr.run_job("j1", schedule_path=str(bad_sched), db_path=str(tmp_path / "db.sqlite")) == 2
+    assert "configuration error" in capsys.readouterr().err
+    monkeypatch.undo()
+
+    monkeypatch.setenv("LUXPOWER_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("LUXPOWER_ALERTS_FILE", str(tmp_path / "alerts.jsonl"))
+    monkeypatch.setenv("LUXPOWER_STATUS_FILE", str(tmp_path / "status.json"))
+
+    db_file = tmp_path / "luxpower.db"
+    con = ldb.connect(str(db_file))
+    try:
+        ldb.ensure_schema(con)
+    finally:
+        con.close()
+
+    # 2. Unknown job ID
+    good_script = tmp_path / "ok_job.py"
+    good_script.write_text("import sys; sys.stdout.write('hello_no_newline')\n", encoding="utf-8")
+    sched = tmp_path / "sched.json"
+    sched.write_text(json.dumps({
+        "timezone": "Europe/London",
+        "jobs": [
+            {"id": "missing_script", "cron": "0 * * * *", "script": "bin/missing_xyz.py"},
+            {"id": "ok_job", "cron": "0 * * * *", "script": str(good_script), "silent_on_success": False, "prune": True},
+        ],
+    }), encoding="utf-8")
+    assert jr.run_job("nope", schedule_path=str(sched), db_path=str(db_file)) == 2
+    assert "unknown job id" in capsys.readouterr().err
+
+    # 3. Missing script error recorded as failed + exit 2
+    assert jr.run_job("missing_script", schedule_path=str(sched), db_path=str(db_file), locks_dir=str(tmp_path / "locks")) == 2
+    assert "script error" in capsys.readouterr().err
+
+    # 4. Run job with stdout without trailing newline + prune path + prune error resilience
+    assert jr.run_job(
+        "ok_job",
+        schedule_path=str(sched),
+        db_path=str(db_file),
+        locks_dir=str(tmp_path / "locks"),
+        allow_external_scripts=True,
+    ) == 0
+    assert capsys.readouterr().out == "hello_no_newline\n"
+
+    monkeypatch.setattr(ldb, "prune_job_runs", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("prune boom")))
+    assert jr.run_job(
+        "ok_job",
+        schedule_path=str(sched),
+        db_path=str(db_file),
+        locks_dir=str(tmp_path / "locks"),
+        allow_external_scripts=True,
+        prune=True,
+    ) == 0
+    assert "prune error" in capsys.readouterr().err
+
+    # 5. Lock acquisition OSError -> exit 2
+    @contextlib.contextmanager
+    def _broken_lock(_path):
+        raise OSError("permission denied")
+        yield False
+
+    monkeypatch.setattr(jr, "try_job_lock", _broken_lock)
+    assert jr.run_job("ok_job", schedule_path=str(sched), db_path=str(db_file)) == 2
+    assert "lock error" in capsys.readouterr().err
+
+
+def test_job_runner_main_cli_modes(tmp_path, capsys):
+    from luxpower import job_runner as jr
+
+    sched = tmp_path / "sched.json"
+    sched.write_text(json.dumps({
+        "timezone": "Europe/London",
+        "jobs": [{"id": "j1", "cron": "0 * * * *", "script": "bin/watch.py"}],
+    }), encoding="utf-8")
+
+    # --check-crontab out-of-sync and missing
+    bad_tab = tmp_path / "bad.cron"
+    bad_tab.write_text("# stale\n", encoding="utf-8")
+    assert jr.main(["--schedule", str(sched), "--check-crontab", str(bad_tab)]) == 1
+    assert "out of sync" in capsys.readouterr().err
+
+    # --prune without job_id: missing DB, v5 DB, and valid v6 DB
+    missing_db = tmp_path / "absent.db"
+    assert jr.main(["--schedule", str(sched), "--db", str(missing_db), "--prune"]) == 2
+    assert "no store" in capsys.readouterr().err
+
+    v5_db = tmp_path / "v5.db"
+    _make_v5_db(v5_db)
+    assert jr.main(["--schedule", str(sched), "--db", str(v5_db), "--prune"]) == 2
+    assert "below schema v6" in capsys.readouterr().err
+
+    v6_db = tmp_path / "v6.db"
+    con = ldb.connect(str(v6_db))
+    try:
+        ldb.ensure_schema(con)
+    finally:
+        con.close()
+    assert jr.main(["--schedule", str(sched), "--db", str(v6_db), "--prune"]) == 0
+    assert "pruned" in capsys.readouterr().out
+
+    # No args -> argparse SystemExit(2)
+    with pytest.raises(SystemExit) as excinfo:
+        jr.main([])
+    assert excinfo.value.code == 2
+
+
+def test_job_runner_inprocess_sigterm_drain_and_msvcrt_lock_fallback(tmp_path, monkeypatch):
+    import errno
+    import signal
+
+    from luxpower import job_runner as jr
+
+    monkeypatch.setenv("LUXPOWER_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("LUXPOWER_ALERTS_FILE", str(tmp_path / "alerts.jsonl"))
+    monkeypatch.setenv("LUXPOWER_STATUS_FILE", str(tmp_path / "status.json"))
+
+    # 1. Exercise Windows msvcrt fallback branch deterministically via fake msvcrt
+    class _FakeMsvcrt:
+        LK_NBLCK = 1
+        LK_UNLCK = 2
+
+        def __init__(self, busy: bool = False) -> None:
+            self.busy = busy
+            self.calls: list[int] = []
+
+        def locking(self, _fd: int, mode: int, _nbytes: int) -> None:
+            self.calls.append(mode)
+            if self.busy and mode == self.LK_NBLCK:
+                raise OSError(errno.EACCES, "locked")
+
+    locks_dir = tmp_path / "winlocks"
+    lock_file = locks_dir / "ha_sync.lock"
+    fake_free = _FakeMsvcrt(busy=False)
+    monkeypatch.setattr(jr, "fcntl", None)
+    monkeypatch.setattr(jr, "msvcrt", fake_free)
+    with jr.try_job_lock(str(lock_file)) as got:
+        assert got is True
+    assert fake_free.calls == [1, 2]
+    assert jr.active_job_locks(str(locks_dir)) == []
+
+    fake_busy = _FakeMsvcrt(busy=True)
+    monkeypatch.setattr(jr, "msvcrt", fake_busy)
+    with jr.try_job_lock(str(lock_file)) as got:
+        assert got is False
+    assert jr.active_job_locks(str(locks_dir)) == ["ha_sync"]
+
+    # Fallback when both fcntl and msvcrt are None
+    monkeypatch.setattr(jr, "msvcrt", None)
+    with jr.try_job_lock(str(lock_file)) as got:
+        assert got is True
+    monkeypatch.undo()
+
+    # 2. Exercise in-process SIGTERM handler + _drain_stopped_child (grace -> kill -> TimeoutExpired)
+    monkeypatch.setenv("LUXPOWER_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("LUXPOWER_ALERTS_FILE", str(tmp_path / "alerts.jsonl"))
+    monkeypatch.setenv("LUXPOWER_STATUS_FILE", str(tmp_path / "status.json"))
+    monkeypatch.setenv("LUXPOWER_GIT_SHA", "testsha")
+
+    db_file = tmp_path / "luxpower.db"
+    con = ldb.connect(str(db_file))
+    try:
+        ldb.ensure_schema(con)
+    finally:
+        con.close()
+
+    script = tmp_path / "stub.py"
+    script.write_text("pass\n", encoding="utf-8")
+    sched = tmp_path / "sched.json"
+    sched.write_text(json.dumps({
+        "timezone": "Europe/London",
+        "jobs": [{"id": "j_sig", "cron": "0 * * * *", "script": str(script), "timeout_s": 5}],
+    }), encoding="utf-8")
+
+    captured_handler: dict[str, object] = {}
+    orig_signal = jr.signal.signal
+
+    def _spy_signal(sig, handler):
+        if sig == signal.SIGTERM and callable(handler):
+            captured_handler["fn"] = handler
+        return orig_signal(sig, handler)
+
+    class _FakeChild:
+        stdout = None
+        stderr = None
+        returncode = -15
+
+        def __init__(self) -> None:
+            self._calls = 0
+            self.alive = True
+
+        def poll(self):
+            return None if self.alive else self.returncode
+
+        def terminate(self):
+            pass
+
+        def kill(self):
+            self.alive = False
+
+        def wait(self, timeout=None):
+            self.alive = False
+            return self.returncode
+
+        def communicate(self, timeout=None):
+            self._calls += 1
+            if self._calls == 1:
+                fn = captured_handler["fn"]
+                assert callable(fn)
+                fn(signal.SIGTERM, None)
+            if self._calls == 2:
+                raise subprocess.TimeoutExpired(cmd="stub", timeout=3.0)
+            raise subprocess.TimeoutExpired(cmd="stub", timeout=5.0, output=b"partial-out", stderr=b"partial-err")
+
+    monkeypatch.setattr(jr.signal, "signal", _spy_signal)
+    monkeypatch.setattr(jr.subprocess, "Popen", lambda *a, **k: _FakeChild())
+    rc = jr.run_job(
+        "j_sig",
+        schedule_path=str(sched),
+        db_path=str(db_file),
+        locks_dir=str(tmp_path / "locks2"),
+        allow_external_scripts=True,
+    )
+    assert rc == 128 + int(signal.SIGTERM)

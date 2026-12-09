@@ -337,3 +337,182 @@ def test_backup_age_hours_scans_backups_and_ignores_temp_sidecars_and_empty(tmp_
     custom_age = pf._backup_age_hours(str(isolated_db))
     assert custom_age is not None and 0.0 <= custom_age < 1.0
 
+
+# --- Issue #17: Comprehensive preflight.py coverage hardening -------------------
+
+def test_preflight_resolvers_and_report_render_variants(tmp_path, monkeypatch):
+    # Path resolvers env precedence
+    monkeypatch.delenv("LUXPOWER_DB", raising=False)
+    monkeypatch.delenv("LUXPOWER_LOG", raising=False)
+    monkeypatch.delenv("LUXPOWER_DATA_DIR", raising=False)
+    monkeypatch.delenv("LUXPOWER_SCHEDULE_FILE", raising=False)
+    monkeypatch.delenv("LUXPOWER_CRON_JOBS", raising=False)
+
+    monkeypatch.setenv("LUXPOWER_DB", "/custom/a.db")
+    assert pf._resolve_db_path(None) == "/custom/a.db"
+    monkeypatch.delenv("LUXPOWER_DB")
+    monkeypatch.setenv("LUXPOWER_DATA_DIR", str(tmp_path))
+    assert pf._resolve_db_path(None) == os.path.join(str(tmp_path), "luxpower.db")
+    assert pf._resolve_log_path(None) == os.path.join(str(tmp_path), pf.lpc.LOG_FILENAME)
+    monkeypatch.setenv("LUXPOWER_LOG", "/custom/a.log")
+    assert pf._resolve_log_path(None) == "/custom/a.log"
+    monkeypatch.setenv("LUXPOWER_CRON_JOBS", "/custom/cron.json")
+    assert pf._resolve_schedule_path(None) == "/custom/cron.json"
+    monkeypatch.setenv("LUXPOWER_SCHEDULE_FILE", "/custom/sched.json")
+    assert pf._resolve_schedule_path(None) == "/custom/sched.json"
+
+    # Report.render() WARN-only and FAIL+WARN formatting
+    warn_report = pf.evaluate(good_state(backup_age_h=60.0), NOW)
+    warn_text = warn_report.render()
+    assert "WARN jobs:" in warn_text and "PREFLIGHT OK 8/9 (1 warn)" in warn_text
+
+    fail_report = pf.evaluate(good_state(env_epoch="unassigned", backup_age_h=60.0), NOW)
+    fail_text = fail_report.render()
+    assert "FAIL epoch:" in fail_text and "PREFLIGHT FAIL" in fail_text
+
+
+def test_preflight_read_db_soc_series_and_jobs_parsers(tmp_path):
+    import sqlite3
+
+    # 1. Corrupt DB file handled gracefully without raising
+    bad_db = tmp_path / "corrupt.db"
+    bad_db.write_bytes(b"not sqlite")
+    st_bad = pf._read_db_state(str(bad_db))
+    assert st_bad["db_present"] is True and st_bad["user_version"] == 0
+
+    # 2. DB without v_trial_grading falls back to trial_log
+    v3_db = tmp_path / "no_view.db"
+    con = sqlite3.connect(str(v3_db))
+    try:
+        con.execute("CREATE TABLE trial_log (operating_day TEXT, data_quality TEXT)")
+        con.execute("INSERT INTO trial_log VALUES ('2026-11-28', 'MEASURED')")
+        con.commit()
+    finally:
+        con.close()
+    st_v3 = pf._read_db_state(str(v3_db))
+    assert len(st_v3["trial_rows"]) == 1 and st_v3["trial_rows"][0]["operating_day"] == "2026-11-28"
+
+    # 3. Real v6 DB with populated rows
+    v6_db = tmp_path / "full.db"
+    con = ldb.connect(str(v6_db))
+    try:
+        ldb.ensure_schema(con)
+        con.execute("INSERT OR IGNORE INTO bank_epoch (epoch, starts_on) VALUES (?, ?)", (NEW_EPOCH, "2026-11-28"))
+        ldb.upsert_trial(con, {
+            "operating_day": "2026-11-28",
+            "bank_epoch": NEW_EPOCH,
+            "data_quality": "MEASURED",
+            "forecast_parser_version": "3",
+            "soc_err_pts": 1.2,
+            "expected_export_effective_kwh": 2.0,
+            "export_err_effective_pct": 3.0,
+        })
+        con.commit()
+    finally:
+        con.close()
+    st_v6 = pf._read_db_state(str(v6_db))
+    assert len(st_v6["trial_rows"]) == 1 and st_v6["trial_rows"][0]["bank_epoch"] == NEW_EPOCH
+
+    # 4. _read_soc_series parses valid sync_run lines and filters bad lines + >48h old points
+    log_file = tmp_path / "luxpower.log"
+    log_file.write_text(
+        "\n"
+        "not-json\n"
+        '{"event":"other","ts":"2026-11-29T01:00:00Z","soc":50}\n'
+        '{"event":"sync_run","ts":"bad-ts","soc":50}\n'
+        '{"event":"sync_run","ts":"2026-11-29T01:00:00Z","soc":true}\n'
+        '{"event":"sync_run","ts":"2026-11-29T01:00:00Z","soc":"nanx"}\n'
+        '{"event":"sync_run","ts":"2026-11-25T01:00:00Z","soc":30,"power_w":100}\n'
+        '{"event":"sync_run","ts":"2026-11-29T02:00:00Z","soc":45,"ppv":"bad","power":250}\n'
+        '{"event":"sync_run","ts":"2026-11-29T08:00:00Z","soc":55,"power_w":-150}\n',
+        encoding="utf-8",
+    )
+    series = pf._read_soc_series(str(log_file))
+    assert len(series) == 2
+    assert series[0]["soc"] == 45.0 and series[0]["power_w"] == 250.0
+    assert series[1]["soc"] == 55.0 and series[1]["power_w"] == -150.0
+
+    # 5. _read_jobs: unreadable JSON, standalone schedule.json + bad override, legacy jobs dict/list
+    bad_sched = tmp_path / "bad.json"
+    bad_sched.write_text("{broken", encoding="utf-8")
+    jobs, err = pf._read_jobs(str(bad_sched))
+    assert jobs == [] and err is not None and "schedule unreadable" in err
+
+    standalone = tmp_path / "schedule.json"
+    standalone.write_text(json.dumps({
+        "timezone": "Europe/London",
+        "jobs": [{"id": "ha_sync", "cron": "*/5 * * * *", "script": "bin/ha_sync.py", "enabled": True}],
+    }), encoding="utf-8")
+    jobs_s, err_s = pf._read_jobs(str(standalone), override_path=str(tmp_path / "none.json"))
+    assert err_s is None and len(jobs_s) == 1 and jobs_s[0]["state"] == "scheduled"
+
+    bad_ov = tmp_path / "bad_ov.json"
+    bad_ov.write_text('["bad"]', encoding="utf-8")
+    jobs_e, err_e = pf._read_jobs(str(standalone), override_path=str(bad_ov))
+    assert jobs_e == [] and err_e is not None and "schedule/override unreadable" in err_e
+
+    legacy = tmp_path / "legacy.json"
+    legacy.write_text(json.dumps([
+        "skip-me",
+        {"job_id": "j1", "script": "bin/ha_sync.py", "enabled": True},
+        {"id": "j2", "script": "bin/watch.py", "enabled": False},
+    ]), encoding="utf-8")
+    jobs_l, err_l = pf._read_jobs(str(legacy))
+    assert err_l is None and len(jobs_l) == 2
+    assert jobs_l[0]["state"] == "scheduled" and jobs_l[1]["state"] == "paused"
+
+    not_list = tmp_path / "not_list.json"
+    not_list.write_text(json.dumps({"jobs": "nope"}), encoding="utf-8")
+    assert pf._read_jobs(str(not_list)) == ([], None)
+
+
+def test_preflight_check_edge_cases_and_text_cli(tmp_path, capsys):
+    # _check_store missing job_runs table
+    c_store = by_key(pf.evaluate(good_state(tables={"trial_log"}), NOW))["store"]
+    assert c_store.status == "FAIL" and "job_runs" in c_store.detail
+
+    # _check_epoch_rows with invalid starts_on
+    c_er = by_key(pf.evaluate(
+        good_state(trial_rows=[], history_rows=[], epochs=[{"epoch": NEW_EPOCH, "starts_on": "not-a-date"}]),
+        NOW,
+    ))["epoch_rows"]
+    assert c_er.status == "FAIL"
+
+    # _check_sync: missing last_good_at, invalid now_dt, stale + rejections
+    assert by_key(pf.evaluate(good_state(sync={}), NOW))["sync"].status == "FAIL"
+    assert by_key(pf.evaluate(good_state(), "not-a-ts"))["sync"].status == "FAIL"
+    c_stale_rej = by_key(pf.evaluate(
+        good_state(sync={"last_good_at": "2026-11-29T06:00:00+00:00", "consecutive_rejections": 2, "last_reason": "http500"}),
+        NOW,
+    ))["sync"]
+    assert c_stale_rej.status == "FAIL" and "http500" in c_stale_rej.detail
+
+    # _check_liveness: empty -> WARN; short active span (<6h) -> OK; malformed entries ignored
+    assert by_key(pf.evaluate(good_state(soc_series=[]), NOW))["liveness"].status == "WARN"
+    short_flat = [
+        "bad-item",
+        {"ts": "2026-11-29T07:00:00+00:00", "soc": "bad"},
+        {"ts": "2026-11-29T07:00:00+00:00", "soc": 50, "power_w": "bad"},
+        {"ts": "2026-11-29T08:00:00+00:00", "soc": 50, "power_w": 500},
+    ]
+    assert by_key(pf.evaluate(good_state(soc_series=short_flat), NOW))["liveness"].status == "OK"
+
+    # _check_fault with no trial rows -> OK; _check_estimator with only FAULTED rows -> WARN
+    assert by_key(pf.evaluate(good_state(trial_rows=[]), NOW))["fault"].status == "OK"
+    faulted_only = [good_state()["trial_rows"][0] | {"data_quality": "FAULTED"}]
+    assert by_key(pf.evaluate(good_state(trial_rows=faulted_only), NOW))["estimator"].status == "WARN"
+
+    # _check_jobs: jobs_error, unreadable backup_age_h, script+args matching
+    assert by_key(pf.evaluate(good_state(jobs_error="broken schedule"), NOW))["jobs"].status == "FAIL"
+    c_bad_age = by_key(pf.evaluate(good_state(backup_age_h="not-a-number"), NOW))["jobs"]
+    assert c_bad_age.status == "FAIL" and "backup age unreadable" in c_bad_age.detail
+
+    # _job_matches with req_arg mismatch vs match
+    assert pf._job_matches({"id": "x", "script": "bin/optimizer.py", "args": ["--pass2"]}, "other", ("bin/optimizer.py",), "--pass1") is False
+    assert pf._job_matches({"id": "x", "script": "bin/optimizer.py", "args": ["--pass1"]}, "other", ("bin/optimizer.py",), "--pass1") is True
+
+    # main() without --json prints rendered text
+    code = pf.main(["--db", str(tmp_path / "nope.db"), "--log", str(tmp_path / "x.log"), "--cron", str(tmp_path / "x.json")])
+    assert code == 1
+    assert "PREFLIGHT FAIL" in capsys.readouterr().out
+

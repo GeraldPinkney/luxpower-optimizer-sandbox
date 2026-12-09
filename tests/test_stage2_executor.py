@@ -432,3 +432,152 @@ def test_module_contains_no_write_endpoints_or_network_clients():
         "websockets",
     ):
         assert forbidden not in source, f"unexpected token {forbidden!r} in {MODULE_PATH}"
+
+
+# --- Hardened coercion, validation & branch coverage (#17) -----------------------
+
+def test_unwrap_snapshot_and_validate_allowlist_errors():
+    with pytest.raises(s2.Stage2ExecutorError, match="snapshot must be a mapping"):
+        s2._unwrap_snapshot("bad")  # type: ignore[arg-type]
+
+    assert s2._validate_allowlist({}) == set(lpo.WRITE_ALLOWLIST)
+
+    with pytest.raises(s2.AllowlistViolationError, match="must be a sequence"):
+        s2._validate_allowlist({"allowlist": "ac_charge_enable"})
+
+
+@pytest.mark.parametrize("bad_time", [123, "0200", "02:00:00", "ab:cd", "24:00", "12:60", "-1:00"])
+def test_parse_hhmm_and_parse_window_reject_invalid_inputs(bad_time):
+    with pytest.raises(s2.Stage2ExecutorError):
+        s2._parse_hhmm(bad_time, field_name="charge_window.start")
+
+
+def test_parse_window_rejects_non_mapping():
+    with pytest.raises(s2.Stage2ExecutorError, match="must be a mapping"):
+        s2._parse_window(["02:00", "05:00"], field_name="charge_window")
+
+
+def test_coerce_soc_percent_validation_and_floor_guards():
+    for bad in (True, False, None, "abc"):
+        with pytest.raises(s2.Stage2ExecutorError, match="must be numeric"):
+            s2._coerce_soc_percent(bad, field_name="soc", minimum=25.0)
+
+    with pytest.raises(s2.Stage2ExecutorError, match="exceeds maximum"):
+        s2._coerce_soc_percent(105.0, field_name="soc", minimum=25.0, maximum=100.0)
+
+    # Triggers rounded < minimum branch when minimum is fractional (e.g. 25.4 -> round(25.4)=25 < 25.4)
+    with pytest.raises(s2.SafetyPolicyError, match="refusing rounded"):
+        s2._coerce_soc_percent(25.4, field_name="soc", minimum=25.4)
+
+
+@pytest.mark.parametrize(
+    ("param", "current", "target", "expected"),
+    [
+        ("FUNC_AC_CHARGE", 1, True, True),
+        ("FUNC_AC_CHARGE", 0, False, True),
+        ("FUNC_AC_CHARGE", 1.0, True, True),
+        ("FUNC_AC_CHARGE", 2, True, False),
+        ("FUNC_AC_CHARGE", "true", True, True),
+        ("FUNC_AC_CHARGE", "1", True, True),
+        ("FUNC_AC_CHARGE", "false", False, True),
+        ("FUNC_AC_CHARGE", "0", False, True),
+        ("FUNC_AC_CHARGE", "maybe", True, False),
+        ("FUNC_AC_CHARGE", None, False, False),
+        ("HOLD_AC_CHARGE_START_HOUR", "bad", "02", False),
+        ("HOLD_AC_CHARGE_START_HOUR", "02", "02", True),
+        ("HOLD_AC_CHARGE_START_MINUTE", "05", "05", True),
+        ("HOLD_AC_CHARGE_SOC_LIMIT", True, 1, False),
+        ("HOLD_AC_CHARGE_SOC_LIMIT", "not-a-num", 50, False),
+        ("HOLD_AC_CHARGE_SOC_LIMIT", "50.0", 50, True),
+        ("CUSTOM_STRING", "abc", "abc", True),
+        ("CUSTOM_STRING", "abc", "def", False),
+    ],
+)
+def test_values_equal_coercion_matrix(param, current, target, expected):
+    assert s2._values_equal(param, current, target) is expected
+
+
+def test_desired_targets_validation_and_subset_allowlist_branches():
+    snapshot = merged_snapshot()
+
+    with pytest.raises(s2.Stage2ExecutorError, match="plan must be a mapping"):
+        s2.build_change_set("not-a-dict", snapshot)  # type: ignore[arg-type]
+
+    # Pass 1 anchor/target validation
+    for bad_plan in (
+        {"mode": "PASS_1_MORNING", "anchor_soc": None, "target_cutoff_soc": 50.0},
+        {"mode": "PASS_1_MORNING", "anchor_soc": True, "target_cutoff_soc": 50.0},
+        {"mode": "PASS_1_MORNING", "anchor_soc": 40.0, "target_cutoff_soc": None},
+        {"mode": "PASS_1_MORNING", "anchor_soc": 40.0, "target_cutoff_soc": False},
+        {"mode": "PASS_1_MORNING", "anchor_soc": "bad", "target_cutoff_soc": 50.0},
+    ):
+        with pytest.raises(s2.Stage2ExecutorError):
+            s2.build_change_set(bad_plan, snapshot)
+
+    # Pass 1 subset allowlist omitting enable & window
+    cs_p1 = s2.build_change_set(
+        {
+            "mode": "PASS_1_MORNING",
+            "anchor_soc": 30.0,
+            "target_cutoff_soc": 65.0,
+            "charge_window": {"start": "02:00", "end": "05:00"},
+            "allowlist": ["ac_charge_soc_limit"],
+        },
+        snapshot,
+    )
+    assert [c.param for c in cs_p1.changes + cs_p1.unchanged] == ["HOLD_AC_CHARGE_SOC_LIMIT"]
+
+    # Pass 2 exportable_surplus_kwh None / bool / non-numeric and subset allowlists
+    cs_p2_none = s2.build_change_set(
+        {
+            "mode": "PASS_2_EVENING",
+            "exportable_surplus_kwh": None,
+            "export_window": {"start": "16:00", "end": "19:00"},
+            "forced_discharge_reserve_soc": 40.0,
+            "allowlist": ["forced_discharge_enable"],
+        },
+        snapshot,
+    )
+    assert any(c.param == "FUNC_FORCED_DISCHG_EN" and c.target_value is False for c in cs_p2_none.changes + cs_p2_none.unchanged)
+
+    for bad_surplus in (True, "invalid"):
+        with pytest.raises(s2.Stage2ExecutorError, match="exportable_surplus_kwh must be numeric"):
+            s2.build_change_set(
+                {"mode": "PASS_2_EVENING", "exportable_surplus_kwh": bad_surplus},
+                snapshot,
+            )
+
+    cs_p2_window_only = s2.build_change_set(
+        {
+            "mode": "PASS_2_EVENING",
+            "exportable_surplus_kwh": 3.0,
+            "export_window": {"start": "16:00", "end": "19:00"},
+            "forced_discharge_reserve_soc": 40.0,
+            "allowlist": ["forced_discharge_window"],
+        },
+        snapshot,
+    )
+    assert {c.category for c in cs_p2_window_only.changes + cs_p2_window_only.unchanged} == {"forced_discharge_window"}
+
+    cs_p2_soc_only = s2.build_change_set(
+        {
+            "mode": "PASS_2_EVENING",
+            "exportable_surplus_kwh": 3.0,
+            "export_window": {"start": "16:00", "end": "19:00"},
+            "forced_discharge_reserve_soc": 40.0,
+            "allowlist": ["forced_discharge_soc_limit"],
+        },
+        snapshot,
+    )
+    assert [c.param for c in cs_p2_soc_only.changes + cs_p2_soc_only.unchanged] == ["HOLD_FORCED_DISCHG_SOC_LIMIT"]
+
+
+def test_build_change_set_refuses_injected_unallowlisted_target(monkeypatch):
+    snapshot = merged_snapshot()
+    monkeypatch.setattr(
+        s2,
+        "_desired_targets_pass1",
+        lambda plan, allowed: [("bad_cat", "BAD_PARAM", 1)],
+    )
+    with pytest.raises(s2.AllowlistViolationError, match="refusing unallowlisted target"):
+        s2.build_change_set({"mode": "PASS_1_MORNING"}, snapshot)

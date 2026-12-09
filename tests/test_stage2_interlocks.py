@@ -515,3 +515,185 @@ def test_module_contains_no_write_endpoints_or_network_clients():
         "websockets",
     ):
         assert forbidden not in source, f"unexpected token {forbidden!r} in {MODULE_PATH}"
+
+
+# --- Hardened branch & error-path coverage (#17) ---------------------------------
+
+def test_resolve_now_and_parse_iso_timestamp_edge_cases():
+    now_default = s2i._resolve_now(None)
+    assert now_default.tzinfo is not None
+
+    naive = datetime.datetime(2026, 11, 16, 12, 0, 0)
+    assert s2i._resolve_now(naive).hour == 12
+    assert s2i._resolve_now("2026-11-16T12:00:00Z").tzinfo is not None
+    assert s2i._resolve_now("2026-11-16T12:00:00").hour == 12
+
+    with pytest.raises(ValueError, match="now cannot be blank"):
+        s2i._resolve_now("   ")
+    with pytest.raises(ValueError, match="now must be datetime"):
+        s2i._resolve_now(12345)  # type: ignore[arg-type]
+
+    assert s2i._parse_iso_timestamp(naive) == naive.replace(tzinfo=datetime.UTC)
+    assert s2i._parse_iso_timestamp(123) is None
+    assert s2i._parse_iso_timestamp("   ") is None
+    assert s2i._parse_iso_timestamp("not-a-ts") is None
+
+
+def test_is_truthy_and_extract_changeset_validation():
+    assert s2i._is_truthy(1) is True
+    assert s2i._is_truthy(0) is False
+    assert s2i._is_truthy("yes") is True
+    assert s2i._is_truthy("off") is False
+    assert s2i._is_truthy(None) is False
+
+    with pytest.raises(s2i.InterlockError, match="changeset must be"):
+        s2i._extract_changeset("bad")  # type: ignore[arg-type]
+
+    entries, op = s2i._extract_changeset({"changes": None, "unchanged": None, "operating_day": "2026-11-16"})
+    assert entries == [] and op == "2026-11-16"
+
+    with pytest.raises(s2i.InterlockError, match="must be a sequence"):
+        s2i._extract_changeset({"changes": "bad"})
+    with pytest.raises(s2i.InterlockError, match="items must be mappings"):
+        s2i._extract_changeset({"changes": [99]})
+    with pytest.raises(s2i.InterlockError, match="missing 'param'"):
+        s2i._extract_changeset({"changes": [{"target_value": 1}]})
+
+    pc = s2.ParameterChange(
+        param="FUNC_AC_CHARGE",
+        current_value=False,
+        target_value=True,
+        category="ac_charge_enable",
+        changed=True,
+    )
+    parsed, op2 = s2i._extract_changeset({"changes": [pc], "unchanged": [{"param": "FUNC_AC_CHARGE"}]})
+    assert len(parsed) == 2 and op2 is None
+
+
+def test_allowlist_and_freshness_edge_branches():
+    # Plan allowlist non-sequence + mismatched param category
+    entry_bad_cat = s2.ParameterChange(
+        param="FUNC_AC_CHARGE",
+        current_value=False,
+        target_value=True,
+        category="ac_charge_soc_limit",
+        changed=True,
+    )
+    reasons = s2i._check_allowlist({"allowlist": "bad"}, [entry_bad_cat])
+    assert any("must be a sequence" in r for r in reasons)
+    assert any("does not match approved category" in r for r in reasons)
+
+    # Freshness: future timestamp, missing operating_day, date object operating_day, invalid operating_day
+    future_plan = {
+        "generated_at": (SAFE_NOW + datetime.timedelta(minutes=15)).isoformat(),
+        "operating_day": datetime.date(2026, 11, 16),
+    }
+    r_future = s2i._check_plan_freshness(future_plan, None, SAFE_NOW, 30.0)
+    assert any("in the future" in r for r in r_future)
+
+    r_missing_day = s2i._check_plan_freshness({"generated_at": SAFE_NOW.isoformat()}, None, SAFE_NOW, 30.0)
+    assert any("missing operating_day" in r for r in r_missing_day)
+
+    r_bad_day = s2i._check_plan_freshness(
+        {"generated_at": SAFE_NOW.isoformat(), "operating_day": "not-a-date"},
+        None,
+        SAFE_NOW,
+        30.0,
+    )
+    assert any("invalid operating_day" in r for r in r_bad_day)
+
+    r_int_day = s2i._check_plan_freshness(
+        {"generated_at": SAFE_NOW.isoformat(), "operating_day": 20261116},
+        None,
+        SAFE_NOW,
+        30.0,
+    )
+    assert any("invalid operating_day" in r for r in r_int_day)
+
+
+def test_normalize_active_events_and_duplicate_labels():
+    assert s2i._normalize_active_events({"rows": "not-a-list"})[1]
+    assert s2i._normalize_active_events({"foo": "bar"})[1]
+    assert s2i._normalize_active_events("bad-string")[1]
+    assert s2i._normalize_active_events([123])[1]
+
+    # Single active event dict with 'code' (without 'rows') and CLOSED status filtering
+    active, errs = s2i._normalize_active_events({"code": "W000", "status": "OPEN", "message": "BMS fault"})
+    assert not errs and len(active) == 1
+
+    closed, errs2 = s2i._normalize_active_events([{"code": "W000", "status": "CLOSE"}])
+    assert not errs2 and closed == []
+
+    # Duplicate labels collapse cleanly in _check_active_faults
+    dup_reasons = s2i._check_active_faults([
+        {"code": "W000", "status": "OPEN", "message": "BMS fault"},
+        {"code": "W000", "status": "OPEN", "message": "BMS fault"},
+    ])
+    assert dup_reasons == ["active portal fault/event(s) present: BMS fault"]
+
+
+def test_forced_discharge_floor_and_window_parsing_helpers():
+    bad_entries = [
+        s2.ParameterChange(
+            param="HOLD_FORCED_DISCHG_SOC_LIMIT",
+            current_value=70,
+            target_value=None,
+            category="forced_discharge_soc_limit",
+            changed=True,
+        ),
+        s2.ParameterChange(
+            param="HOLD_FORCED_DISCHG_SOC_LIMIT",
+            current_value=70,
+            target_value="abc",
+            category="forced_discharge_soc_limit",
+            changed=True,
+        ),
+        s2.ParameterChange(
+            param="HOLD_FORCED_DISCHG_SOC_LIMIT",
+            current_value=70,
+            target_value=120.0,
+            category="forced_discharge_soc_limit",
+            changed=True,
+        ),
+    ]
+    reasons = s2i._check_forced_discharge_floor({"forced_discharge_reserve_soc": None}, bad_entries)
+    assert any("must be numeric, got None" in r for r in reasons)
+    assert any("must be numeric, got 'abc'" in r for r in reasons)
+    assert any("exceeds 100%" in r for r in reasons)
+
+    # Window parser edge cases
+    for bad in (123, "0200", "02:00:00", "xx:yy", "25:00", "12:99"):
+        assert s2i._parse_hhmm_minutes(bad) is None
+    assert s2i._parse_hour_minute_pair(True, 0) is None
+    assert s2i._parse_hour_minute_pair(None, 0) is None
+    assert s2i._parse_hour_minute_pair("xx", "00") is None
+    assert s2i._parse_hour_minute_pair(25, 0) is None
+    assert s2i._window_from_mapping("not-a-map") is None
+    assert s2i._window_from_mapping({"start": "bad", "end": "05:00"}) is None
+    assert s2i._window_from_param_map({}, ("A", "B", "C", "D")) is None
+    assert s2i._is_in_window(100, 100, 100) is False
+    # Midnight-wrapping window 22:00 -> 02:00
+    assert s2i._is_in_window(23 * 60, 22 * 60, 2 * 60) is True
+    assert s2i._is_in_window(1 * 60, 22 * 60, 2 * 60) is True
+    assert s2i._is_in_window(12 * 60, 22 * 60, 2 * 60) is False
+
+    # Invalid charge_window / export_window in plan
+    win_reasons = s2i._check_window_block(
+        {"charge_window": {"start": "bad", "end": "05:00"}, "export_window": "bad"},
+        [],
+        SAFE_NOW,
+        None,
+    )
+    assert any("invalid plan charge_window" in r for r in win_reasons)
+    assert any("invalid plan export_window" in r for r in win_reasons)
+
+
+def test_check_interlocks_argument_validation():
+    with pytest.raises(s2i.InterlockError, match="plan must be a mapping"):
+        s2i.check_interlocks("bad", {}, active_events=[], now=SAFE_NOW)  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError, match="max_plan_age_minutes must be numeric"):
+        s2i.check_interlocks({}, {}, active_events=[], now=SAFE_NOW, max_plan_age_minutes=True)
+
+    with pytest.raises(ValueError, match="max_plan_age_minutes must be >= 0"):
+        s2i.check_interlocks({}, {}, active_events=[], now=SAFE_NOW, max_plan_age_minutes=-1)

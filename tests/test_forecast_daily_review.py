@@ -73,3 +73,103 @@ def test_review_table_and_streak():
     assert "2026-10-26 | -20.0 | -14.3" in out, out
     assert "v3 LARGE_MISS streak: 1" in out, out
     assert "mean |err|" in out and "openmeteo" in out, out
+
+
+# --- Issue #17: Comprehensive forecast_daily_review coverage hardening ----------
+
+def test_om_historical_forecast_default_get_and_unknown_table(monkeypatch):
+    import json
+
+    class _Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return json.dumps({
+                "hourly": {
+                    "time": [f"{DAY}T10:00", f"{DAY}T11:00"],
+                    "shortwave_radiation": [500.0, None],
+                }
+            }).encode("utf-8")
+
+    monkeypatch.setattr(fdr.urllib.request, "urlopen", lambda url, timeout=30: _Resp())
+    ghi = fdr.om_historical_forecast(DAY)
+    assert ghi == {10: 0.5}
+
+    with pytest.raises(ValueError, match="no store table"):
+        fdr._read("/tmp/not_a_known_table.csv")
+
+
+def test_actual_kwh_missing_url_and_integration(tmp_path, monkeypatch):
+    missing_env = tmp_path / "missing.env"
+    monkeypatch.setattr(fdr, "HA_ENV_FILE", str(missing_env))
+    with pytest.raises(RuntimeError, match="no HA_URL"):
+        fdr.actual_kwh(DAY)
+
+    env_file = tmp_path / "ha.env"
+    env_file.write_text("HA_URL=http://ha.local:8123\nHA_TOKEN=tok\n", encoding="utf-8")
+    monkeypatch.setattr(fdr, "HA_ENV_FILE", str(env_file))
+
+    def fake_history(env, entity, start, end):
+        assert env["HA_URL"] == "http://ha.local:8123"
+        t0 = start + datetime.timedelta(hours=8)
+        t1 = t0 + datetime.timedelta(hours=1)
+        return [(t0, 1000.0), (t1, 0.0)]
+
+    kwh = fdr.actual_kwh(DAY, history_fn=fake_history)
+    assert kwh == pytest.approx(1.0, abs=0.05)
+
+
+def test_review_empty_and_main_first_run_plus_idempotent_rerun(monkeypatch, capsys):
+    from luxpower import db as ldb
+
+    assert fdr.review() == "no shadow scores yet"
+
+    yesterday = datetime.date.today() - datetime.timedelta(days=1)
+    prior_day = yesterday - datetime.timedelta(days=1)
+    # Seed one prior alt row so history_k is non-empty and yesterday can be scored
+    ldb.write("forecast_alt_scores", {
+        "scored_at": "t0",
+        "operating_day": prior_day.isoformat(),
+        "ghi_kwh_m2": 1.0,
+        "k_used": 4.0,
+        "days_in_fit": 1,
+        "forecast_kwh": 4.0,
+        "actual_kwh": 5.0,
+        "error_pct": -20.0,
+    })
+    ldb.write("luxpower_shadow_score", {
+        "computed_at": "t1",
+        "operating_day": yesterday.isoformat(),
+        "solar_error_pct": 12.5,
+        "notes": "",
+    })
+
+    calls = {"om": 0, "act": 0}
+
+    def fake_om(day):
+        calls["om"] += 1
+        assert day == yesterday
+        return {11: 0.5, 12: 0.5}
+
+    def fake_act(day):
+        calls["act"] += 1
+        assert day == yesterday
+        return 4.0
+
+    monkeypatch.setattr(fdr, "om_historical_forecast", fake_om)
+    monkeypatch.setattr(fdr, "actual_kwh", fake_act)
+
+    assert fdr.main([]) == 0
+    out1 = capsys.readouterr().out
+    assert yesterday.isoformat() in out1
+    assert calls == {"om": 1, "act": 1}
+
+    # Re-run on same day must be idempotent (no second fetch/append)
+    assert fdr.main([]) == 0
+    _ = capsys.readouterr().out
+    assert calls == {"om": 1, "act": 1}
+    assert len(fdr._read(fdr.ALT_SCORES_CSV)) == 2

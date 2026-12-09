@@ -670,3 +670,129 @@ def test_post_analysis_and_trial_log_agree_on_fault_verdict(monkeypatch):
         assert pa_row["data_quality"] == tl_row["data_quality"] == expected_verdict, (
             f"{label}: post_analysis={pa_row['data_quality']} vs trial_log={tl_row['data_quality']}"
         )
+
+
+# --- Issue #17: Comprehensive post_analysis coverage hardening ------------------
+
+def test_rolling_24h_formatting_and_publish_performance_page(monkeypatch):
+    from luxpower import post_analysis as pa
+    from luxpower.clients import kiosk_ssh as _kiosk
+
+    # Formatting helpers & empty rolling SVG
+    assert pa._fmt_pct(None) == "\u2014"
+    assert pa._fmt_gbp(None) == "\u2014"
+    assert pa._fmt_gbp(-1.25) == "-\u00a31.25"
+    assert pa._fmt_signed(None) == "\u2014"
+    assert "No rolling 24h usage data available" in pa._render_rolling_24h_svg([])
+
+    # compute_rolling_24h_usage with naive now, non-datetime now, and fetch_history failure
+    now_naive = datetime.datetime(2026, 11, 18, 12, 0)
+    monkeypatch.setattr(
+        pa.lpc,
+        "fetch_history",
+        lambda env, entity, start, end: [
+            (start + datetime.timedelta(minutes=10), 1000.0),
+            (start + datetime.timedelta(minutes=50), 1000.0),
+            (start + datetime.timedelta(minutes=55), 999999.0),  # glitch dropped
+        ],
+    )
+    buckets = pa.compute_rolling_24h_usage({"HA_URL": "http://ha", "HA_TOKEN": "t"}, load_profile={12: 0.4}, now=now_naive)
+    assert len(buckets) == 24
+    assert buckets[0]["actual_kwh"] > 0.0
+
+    monkeypatch.setattr(pa.lpc, "fetch_history", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("ha down")))
+    buckets_err = pa.compute_rolling_24h_usage({"HA_URL": "http://ha", "HA_TOKEN": "t"}, now="not-a-dt")
+    assert len(buckets_err) == 24 and all(b["actual_kwh"] == 0.0 for b in buckets_err)
+
+    # render_performance_page with naive now and non-datetime now
+    assert "Optimizer Performance" in pa.render_performance_page([], now=now_naive)
+    assert "Optimizer Performance" in pa.render_performance_page([], now="not-a-dt")
+
+    # publish_performance_page: invalid HTML, env=None, and explicit env override
+    assert pa.publish_performance_page("not html") is False
+
+    published: list[dict] = []
+    monkeypatch.setattr(
+        _kiosk,
+        "load_kiosk_env",
+        lambda **k: {
+            "KIOSK_SSH_HOST": "kiosk@default",
+            "KIOSK_SSH_KEY": "/tmp/id_default",
+            "KIOSK_PERF_REMOTE_PATH": "/srv/perf.html",
+            "KIOSK_KNOWN_HOSTS": "/tmp/kh_default",
+        },
+    )
+    monkeypatch.setattr(
+        _kiosk,
+        "publish_html",
+        lambda html, **kwargs: published.append(kwargs) or True,
+    )
+    assert pa.publish_performance_page("<!DOCTYPE html><html></html>", env=None) is True
+    assert published[-1]["host"] == "kiosk@default"
+    assert published[-1]["remote_path"] == "/srv/perf.html"
+
+    assert (
+        pa.publish_performance_page(
+            "<!DOCTYPE html><html></html>",
+            env={
+                "KIOSK_SSH_HOST": "kiosk@override",
+                "KIOSK_SSH_KEY": "/tmp/id_override",
+                "KIOSK_PERF_REMOTE_PATH": "/srv/custom.html",
+                "KIOSK_KNOWN_HOSTS": "/tmp/kh_override",
+            },
+        )
+        is True
+    )
+    assert published[-1]["host"] == "kiosk@override"
+    assert published[-1]["remote_path"] == "/srv/custom.html"
+
+
+def test_post_analysis_main_happy_fallback_and_error_paths(tmp_path, monkeypatch, capsys):
+    from luxpower import post_analysis as pa
+
+    db_file = _init_temp_db(tmp_path)
+    env_file = tmp_path / "ha.env"
+    env_file.write_text("HA_URL=http://ha.test\nHA_TOKEN=tok\n", encoding="utf-8")
+
+    day = datetime.date(2026, 11, 18)
+    _seed_post_analysis_expectations(db_file, day)
+
+    monkeypatch.setattr(pa.lpc, "update_ha_sensor", lambda *a, **k: True)
+    monkeypatch.setattr(
+        pa,
+        "evaluate_day",
+        lambda env, target_day, db_path=None: {
+            "day": target_day.isoformat(),
+            "expected_solar_kwh": 6.0,
+            "actual_solar_kwh": 5.5,
+            "delta_solar_kwh": -0.5,
+            "expected_load_kwh": 10.0,
+            "actual_load_kwh": 10.0,
+            "delta_load_kwh": 0.0,
+            "expected_soc_pct": 60.0,
+            "actual_soc_pct": 58.0,
+            "delta_soc_pct": -2.0,
+            "expected_gbp": 1.2,
+            "realized_gbp": 1.0,
+            "realization_ratio": 0.8333,
+            "data_quality": "MEASURED",
+            "notes": "",
+        },
+    )
+
+    # 1. Happy path with rolling 24h fallback + successful publish
+    monkeypatch.setattr(pa.opt, "get_historical_load_profile", lambda env: (_ for _ in ()).throw(RuntimeError("load fail")))
+    monkeypatch.setattr(pa, "publish_performance_page", lambda html: True)
+    assert pa.main(day="2026-11-18", ha_env_file=str(env_file), db_path=db_file) == 0
+    assert capsys.readouterr().out == ""
+
+    # 2. Page publish hook error is non-fatal (still exits 0)
+    monkeypatch.setattr(pa.opt, "get_historical_load_profile", lambda env: {h: 0.4 for h in range(24)})
+    monkeypatch.setattr(pa, "compute_rolling_24h_usage", lambda env, load_profile=None: [{"hour": "00", "expected_kwh": 0.4, "actual_kwh": 0.3}])
+    monkeypatch.setattr(pa, "publish_performance_page", lambda html: (_ for _ in ()).throw(RuntimeError("ssh down")))
+    assert pa.main(day="2026-11-18", ha_env_file=str(env_file), db_path=db_file) == 0
+
+    # 3. Unhandled evaluate_day error prints 1-line FAIL and exits 1
+    monkeypatch.setattr(pa, "evaluate_day", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+    assert pa.main(day="2026-11-18", ha_env_file=str(env_file), db_path=db_file) == 1
+    assert "FAIL: post_analysis error" in capsys.readouterr().out

@@ -747,3 +747,122 @@ def test_entrypoint_alert_delivery_warning_and_require_gate(tmp_path, monkeypatc
     assert "LUXPOWER_REQUIRE_ALERT_DELIVERY" in compose
     assert "autoheal=true" in compose
     assert "docker.sock" not in compose
+
+
+# --- Issue #17: Comprehensive entrypoint coverage hardening ----------------------
+
+def test_entrypoint_run_child_once_and_signal_escalation(monkeypatch, capsys):
+    from luxpower import entrypoint as ep
+
+    # _run_child_once happy path + OSError launch failure
+    assert ep._run_child_once([sys.executable, "-c", "raise SystemExit(0)"]) == 0
+    assert ep._run_child_once(["/nonexistent-binary-luxpower-12345"]) == 2
+    assert "failed to launch" in capsys.readouterr().err
+
+    # _signal_process_group fallback to kill() / terminate() when killpg raises OSError
+    class _StubProc:
+        pid = 999999
+
+        def __init__(self, alive: bool = True) -> None:
+            self.alive = alive
+            self.terminated = 0
+            self.killed = 0
+            self.waited = 0
+
+        def poll(self):
+            return None if self.alive else 0
+
+        def terminate(self):
+            self.terminated += 1
+
+        def kill(self):
+            self.killed += 1
+            self.alive = False
+
+        def wait(self, timeout=None):
+            self.waited += 1
+            return 0
+
+    if hasattr(os, "killpg"):
+        monkeypatch.setattr(os, "killpg", lambda _pid, _sig: (_ for _ in ()).throw(OSError("no pg")))
+    p1 = _StubProc()
+    ep._signal_process_group(p1, signal.SIGTERM)
+    assert p1.terminated == 1
+    ep._signal_process_group(p1, getattr(signal, "SIGKILL", 9))
+    assert p1.killed == 1
+
+    # _terminate_children empty list (no-op) + stubborn child escalated through SIGTERM -> SIGKILL
+    ep._terminate_children([], shutdown_timeout=0.1)
+
+    stubborn = _StubProc(alive=True)
+    ticks = iter([0.0, 1.0, 2.0, 10.0, 20.0])
+    monkeypatch.setattr(ep.time, "monotonic", lambda: next(ticks, 30.0))
+    monkeypatch.setattr(ep.time, "sleep", lambda _s: None)
+    ep._terminate_children([("supercronic", stubborn)], shutdown_timeout=0.1)
+    assert stubborn.terminated >= 1
+    assert stubborn.killed == 1
+    assert stubborn.waited == 1
+    err = capsys.readouterr().err
+    assert "escalating SIGKILL" in err
+
+
+def test_entrypoint_supervise_empty_and_active_lock_drain_and_serve_errors(tmp_path, monkeypatch, capsys):
+    from luxpower import entrypoint as ep
+    from luxpower import job_runner as jr
+
+    assert ep.supervise_processes([]) == 0
+
+    # Active lock drain message when child exits unexpectedly
+    class _InstantExitProc:
+        pid = 12345
+
+        def poll(self):
+            return 3
+
+        def terminate(self):
+            pass
+
+        def kill(self):
+            pass
+
+        def wait(self, timeout=None):
+            return 3
+
+    lock_calls = {"n": 0}
+
+    def _fake_locks(_dir=None):
+        lock_calls["n"] += 1
+        return ["ha_sync"] if lock_calls["n"] == 1 else []
+
+    monkeypatch.setattr(ep.subprocess, "Popen", lambda *a, **k: _InstantExitProc())
+    monkeypatch.setattr(jr, "active_job_locks", _fake_locks)
+    rc = ep.supervise_processes([("child", ["echo", "hi"])], poll_interval=0.02, shutdown_timeout=0.5)
+    assert rc == 3
+    assert "draining active job(s)" in capsys.readouterr().err
+
+    # _cmd_serve argument & missing supercronic / crontab errors + main([]) / help
+    assert ep._cmd_serve(["--unexpected"]) == 2
+    assert "unexpected arguments" in capsys.readouterr().err
+
+    db_file = tmp_path / "luxpower.db"
+    con = ldb.connect(str(db_file))
+    try:
+        ldb.ensure_schema(con)
+    finally:
+        con.close()
+    monkeypatch.setenv("LUXPOWER_DB", str(db_file))
+    monkeypatch.setenv("LUXPOWER_SUPERCRONIC_BIN", str(tmp_path / "no-such-supercronic"))
+    assert ep._cmd_serve([]) == 2
+    assert "supercronic binary not found" in capsys.readouterr().err
+
+    fake_sc = tmp_path / "supercronic"
+    fake_sc.write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setenv("LUXPOWER_SUPERCRONIC_BIN", str(fake_sc))
+    monkeypatch.setenv("LUXPOWER_CRONTAB_FILE", str(tmp_path / "missing.crontab"))
+    assert ep._cmd_serve([]) == 2
+    assert "crontab file missing" in capsys.readouterr().err
+
+    assert ep.main(["--help"]) == 0
+    assert "usage:" in capsys.readouterr().out.lower()
+    assert ep.main(["unknown-subcommand"]) == 2
+    assert "unknown command" in capsys.readouterr().err

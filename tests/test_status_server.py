@@ -335,3 +335,66 @@ def test_cli_port_validation_and_sigterm_shutdown(tmp_path):
                 proc.stderr.close()
 
 
+
+
+# --- Issue #17: Comprehensive status_server coverage hardening -------------------
+
+def test_status_server_error_degraded_and_main_lifecycle(tmp_path, monkeypatch):
+    from luxpower import status_server as ss
+
+    # _utc_now default (no clock)
+    assert ss._utc_now(None).tzinfo == dt.UTC
+
+    # health_payload with corrupt DB (sqlite3.Error -> 503) & stale/bad sync timestamp
+    corrupt_db = tmp_path / "corrupt.db"
+    corrupt_db.write_bytes(b"not a sqlite file")
+    code, body = ss.health_payload(db_path=str(corrupt_db))
+    assert code == 503 and body["ok"] is False
+
+    # trial_payload invalid limit -> 400; corrupt DB -> 200 with 0 rows
+    code_t, body_t = ss.trial_payload(db_path=str(corrupt_db), query={"limit": ["bad"]})
+    assert code_t == 400 and "error" in body_t
+    code_t2, body_t2 = ss.trial_payload(db_path=str(corrupt_db))
+    assert code_t2 == 200 and body_t2["count"] == 0
+
+    # logs_payload invalid tail, blank lines, non-dict JSON, OSError on read
+    code_l, body_l = ss.logs_payload(log_path=str(tmp_path / "none.log"), query={"tail": ["bad"]})
+    assert code_l == 400 and "error" in body_l
+
+    log_file = tmp_path / "luxpower.log"
+    log_file.write_text(
+        '\n{"level":"INFO","event":"ok"}\n[1,2,3]\nnot-json\n{"level":"ERROR","event":"boom"}\n',
+        encoding="utf-8",
+    )
+    code_l2, body_l2 = ss.logs_payload(log_path=str(log_file), query={"level": ["WARNING"]})
+    assert code_l2 == 200 and body_l2["count"] == 1
+    assert body_l2["entries"][0]["event"] == "boom"
+
+    # Unhandled route exception -> 500 without leaking traceback
+    monkeypatch.setattr(ss, "health_payload", lambda **k: (_ for _ in ()).throw(RuntimeError("secret boom")))
+    with _running_server(verbose=True) as base_url:
+        with pytest.raises(urllib.error.HTTPError) as excinfo:
+            urllib.request.urlopen(f"{base_url}/health", timeout=5)
+        assert excinfo.value.code == 500
+        err_body = excinfo.value.read().decode("utf-8")
+        excinfo.value.close()
+        assert "internal server error" in err_body
+        assert "secret boom" not in err_body
+
+    # main() invalid port -> SystemExit(2); clean KeyboardInterrupt shutdown -> 0
+    with pytest.raises(SystemExit) as port_exc:
+        ss.main(["--port", "70000"])
+    assert port_exc.value.code == 2
+
+    closed = {"done": False}
+
+    class _FakeServer:
+        def serve_forever(self, poll_interval=0.25):
+            raise KeyboardInterrupt
+
+        def server_close(self):
+            closed["done"] = True
+
+    monkeypatch.setattr(ss, "create_server", lambda **k: _FakeServer())
+    assert ss.main(["--host", "127.0.0.1", "--port", "0"]) == 0
+    assert closed["done"] is True

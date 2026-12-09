@@ -54,6 +54,8 @@ jobs:
           uv run pytest -v -m "not live and not liveseed"
           --junitxml=pytest-report.xml
           --cov=luxpower
+          --cov-branch
+          --cov-fail-under=86
           --cov-report=term-missing
           --cov-report=xml:coverage.xml
 
@@ -99,15 +101,17 @@ jobs:
           cov = Path("coverage.xml")
           if cov.is_file():
               cov_root = ET.parse(cov).getroot()
-              total_rate = float(cov_root.attrib.get("line-rate", 0.0)) * 100.0
-              lines.append(f"**Line coverage:** `{total_rate:.1f}%`")
+              line_rate = float(cov_root.attrib.get("line-rate", 0.0)) * 100.0
+              branch_rate = float(cov_root.attrib.get("branch-rate", 0.0)) * 100.0
+              lines.append(f"**Line coverage:** `{line_rate:.1f}%` · **Branch coverage:** `{branch_rate:.1f}%`")
               lines.append("")
-              lines.append("| Module | Coverage |")
-              lines.append("| :--- | ---: |")
+              lines.append("| Module | Line | Branch |")
+              lines.append("| :--- | ---: | ---: |")
               for cls in sorted(cov_root.findall(".//class"), key=lambda c: c.attrib.get("filename", "")):
                   filename = cls.attrib.get("filename", "")
-                  rate = float(cls.attrib.get("line-rate", 0.0)) * 100.0
-                  lines.append(f"| `{filename}` | {rate:.1f}% |")
+                  l_rate = float(cls.attrib.get("line-rate", 0.0)) * 100.0
+                  b_rate = float(cls.attrib.get("branch-rate", 0.0)) * 100.0
+                  lines.append(f"| `{filename}` | {l_rate:.1f}% | {b_rate:.1f}% |")
               lines.append("")
 
           with Path(summary_path).open("a", encoding="utf-8") as fh:

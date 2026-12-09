@@ -149,3 +149,101 @@ def test_update_sensor_contract(ha):
     okfail, _c, stderr = ha(lambda: lpc.update_ha_sensor({"url": "http://h", "token": "t"}, "s.x", 1), fail=True)
     assert okfail is False and "Failed to update HA entity s.x" in stderr, \
         f"returns False and warns when the call raises {okfail} {stderr!r}"
+
+
+# --- Issue #17: Comprehensive luxpower.ha coverage hardening --------------------
+
+def test_ha_load_env_ha_get_and_fetch_history(tmp_path, monkeypatch):
+    import datetime as dt
+
+    from luxpower import ha as lha
+
+    # load_env strips surrounding double quotes; missing returns {}
+    env_file = tmp_path / ".ha.env"
+    env_file.write_text('# comment\nHA_URL="http://ha.local:8123/"\nHA_TOKEN="tok123"\n', encoding="utf-8")
+    assert lha.load_env(str(env_file)) == {"HA_URL": "http://ha.local:8123/", "HA_TOKEN": "tok123"}
+    assert lha.load_env(str(tmp_path / "missing.env")) == {}
+    assert lha.load_ha_env("") == {"HA_URL": "", "HA_TOKEN": ""}
+
+    # ha_get + fetch_history (valid, Z timestamp, unknown/unavailable, bad float, out-of-order, non-list)
+    responses = [
+        json.dumps([
+            [
+                {"state": "200.5", "last_updated": "2026-12-09T11:00:00Z"},
+                {"state": "unknown", "last_updated": "2026-12-09T10:30:00Z"},
+                {"state": "unavailable", "last_changed": "2026-12-09T10:20:00Z"},
+                {"state": "not-a-float", "last_updated": "2026-12-09T10:15:00Z"},
+                {"state": "100.0", "last_changed": "2026-12-09T10:00:00+00:00"},
+                {"state": "50.0"},
+            ]
+        ]).encode("utf-8"),
+        b'{"unexpected": true}',
+    ]
+    seen_urls: list[str] = []
+
+    def fake_urlopen(req, timeout=None):
+        seen_urls.append(req.full_url)
+        return FakeResponse(status=200, body=responses.pop(0))
+
+    monkeypatch.setattr(lha.urllib.request, "urlopen", fake_urlopen)
+    start = dt.datetime(2026, 12, 9, 9, 0, tzinfo=dt.UTC)
+    end = dt.datetime(2026, 12, 9, 12, 0, tzinfo=dt.UTC)
+    pts = lha.fetch_history({"HA_URL": "http://ha.local:8123/", "HA_TOKEN": "tok"}, "sensor.pv", start, end)
+    assert len(pts) == 2
+    assert pts[0][1] == 100.0 and pts[1][1] == 200.5
+    assert pts[0][0] < pts[1][0]
+    assert "filter_entity_id=sensor.pv" in seen_urls[0]
+
+    # Non-list payload yields empty list cleanly
+    assert lha.fetch_history({"HA_URL": "http://ha.local:8123", "HA_TOKEN": "tok"}, "sensor.pv", start, end) == []
+
+
+def test_ha_request_and_main_cli_subcommands(tmp_path, monkeypatch, capsys):
+    import urllib.error
+
+    from luxpower import ha as lha
+
+    env_file = tmp_path / ".ha.env"
+    env_file.write_text("HA_URL=http://ha.local:8123\nHA_TOKEN=tok\n", encoding="utf-8")
+    monkeypatch.setenv("LUXPOWER_HA_ENV", str(env_file))
+
+    def fake_urlopen(req, timeout=None):
+        url = req.full_url
+        if url.endswith("/api/"):
+            return FakeResponse(body=b'{"message": "API running."}')
+        if url.endswith("/api/states"):
+            return FakeResponse(body=b'[{"entity_id":"sensor.soc","state":"55","last_updated":"2026-12-09T08:00:00Z"}]')
+        if url.endswith("/api/states/sensor.soc"):
+            return FakeResponse(body=b'{"entity_id":"sensor.soc","state":"55"}')
+        if url.endswith("/api/services/notify/phone"):
+            return FakeResponse(body=b'[{"ok": true}]')
+        raise urllib.error.HTTPError(url, 404, "Not Found", hdrs=None, fp=None)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(lha.urllib.request, "urlopen", fake_urlopen)
+
+    assert lha.main(None) == 1
+    assert "Usage:" in capsys.readouterr().out
+
+    assert lha.main(["ping"]) == 0
+    assert "API running." in capsys.readouterr().out
+
+    assert lha.main(["states"]) == 0
+    assert "sensor.soc: 55" in capsys.readouterr().out
+
+    assert lha.main(["state"]) == 1
+    assert "Usage: ha.py state" in capsys.readouterr().out
+    assert lha.main(["state", "sensor.soc"]) == 0
+    assert '"state": "55"' in capsys.readouterr().out
+
+    assert lha.main(["service", "notify"]) == 1
+    assert "Usage: ha.py service" in capsys.readouterr().out
+    assert lha.main(["service", "notify", "phone", "{bad-json"]) == 1
+    assert "Error parsing JSON payload" in capsys.readouterr().err
+    assert lha.main(["service", "notify", "phone", '{"message":"hi"}']) == 0
+    assert '"ok": true' in capsys.readouterr().out
+
+    assert lha.main(["bogus"]) == 0
+    assert "Unknown command: bogus" in capsys.readouterr().out
+
+    assert lha.main(["state", "sensor.missing"]) == 1
+    assert "HTTP Error 404" in capsys.readouterr().err
