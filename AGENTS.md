@@ -8,8 +8,8 @@ Read this before touching anything here. It is the brief for any coding agent
 This repository runs under **two distinct operating modes** — follow the git/commit rules for the mode you are in:
 
 1. **Interactive Antigravity Sandbox (`luxpower-optimizer-sandbox`)**:
-   - Work on a dedicated issue branch (`issue-<N>-<slug>`), follow `issue-tdd-workflow`, commit locally using Conventional Commits (`Closes #<N>`), and stop before pushing, opening/merging PRs, or closing issues until approved.
-   - Use `uv run ...` commands below. Never push to `upstream` (`GeraldPinkney/luxpower-optimizer`).
+   - Work on a dedicated issue branch (`issue-<N>-<slug>`), follow `issue-tdd-workflow`, commit using Conventional Commits (`Closes #<N>`), and push the issue branch to `origin` + open a **Draft PR** as the default verification handoff (so the owner can optionally `git fetch` and test locally while CI runs). Stop before marking the PR ready, merging into `main`, or closing issues until approved.
+   - Use `uv run ...` commands below. Never push directly to `main` or to `upstream` (`GeraldPinkney/luxpower-optimizer`).
 2. **Hermes-Managed Production Worktree (`/opt/data/scripts-<topic>`)**:
    - Follow `fix-one-card`. **Hermes owns git**: do not commit, push, branch, or create worktrees. Hermes records `Delegated-by: agy/<conversation-id>` on the commit.
    - `/opt/data/scripts` is the live cron deployment — keep it checked out on `main` and clean; run experiments only in a worktree (`git worktree add /opt/data/scripts-<topic> -b <branch> origin/main`).
@@ -64,7 +64,7 @@ The production kanban board is **GitHub Project #4 `OptimusPrime`** (issues in `
 - `.agents/rules/python-and-tests.md` (`glob: **/src/**/*.py, **/bin/**/*.py, **/tests/**/*.py`) — code, data/store, time, units, logging, and cron invariants.
 - `.agents/rules/docker-and-ci.md` (`glob: **/Dockerfile, **/.dockerignore, **/deploy/**, **/.github/workflows/**`) — container build, Compose hardening, secret hygiene, and workflow YAML invariants.
 - `.agents/hooks.json` + `.agents/hooks/guard_pretool.py` — deterministic `PreToolUse` safety guards (blocks fixture/`.env` edits and upstream pushes; forces confirmation on remote sandbox mutations).
-- `.agents/skills/issue-tdd-workflow/SKILL.md` — interactive sandbox delivery loop (Plan + pre-mortem → Branch → TDD → Verify → Local Commit).
+- `.agents/skills/issue-tdd-workflow/SKILL.md` — interactive sandbox delivery loop (Plan + pre-mortem → Branch → TDD → Verify → Commit & Draft PR handoff).
 - `.agents/skills/github-tracking/SKILL.md` — OS-neutral `gh` CLI workflow for `luxpower-optimizer-sandbox`.
 - `.agents/skills/review-diff/SKILL.md` — read-only diff auditor (`file:line` evidence).
 - `.agents/skills/evolve-conventions/SKILL.md` — capture repeated mistakes or review lessons into tests, rules, `AGENTS.md`, or `docs/adr/`.
@@ -76,11 +76,12 @@ The production kanban board is **GitHub Project #4 `OptimusPrime`** (issues in `
 - **Clarify & plan first:** For non-trivial changes, present a concise plan (target files, edge cases, TDD test cases, and a *"Where could this go wrong?"* pre-mortem) before editing code.
 - **TDD (Red → Green → Refactor):** Write failing `pytest` test(s) first, implement the minimal fix, then refactor while staying green. *(Mark TDD N/A for docs-, config-, or CI-only tasks.)*
 - **Hermes scratch & delegation hygiene (deployment host):** Never write to a fixed path under `/opt/data/cache/scratch` — use `mktemp -d /opt/data/cache/scratch/run-XXXXXX` and delete afterwards; use `/opt/data/.local/bin/ghc` for comments. Hermes commits include `Delegated-by: agy/<conversation-id>`.
-- **Approval gates (always ask first):** New dependencies, public API/schema/architecture changes, fixture or `WRITE_ALLOWLIST` changes, cron changes, deleting files or data, pushing branches, opening/merging PRs, closing issues, or touching upstream `GeraldPinkney/luxpower-optimizer`.
+- **Default sandbox handoff (Draft PR):** Pushing `issue-<N>-<slug>` to `origin` (`luxpower-optimizer-sandbox`) and opening a **Draft PR** is the default verification handoff so the owner can optionally `git fetch` and test locally while CI runs.
+- **Approval gates (always ask first):** New dependencies, public API/schema/architecture changes, fixture or `WRITE_ALLOWLIST` changes, cron changes, deleting files or data, pushing directly to `main`, marking PRs ready / merging PRs, closing issues, or touching upstream `GeraldPinkney/luxpower-optimizer`.
 
 ## Definition of Done
 
 1. `uv run python tests/test_fixture_integrity.py` and `uv run python tests/test_repo_boundary.py` pass.
 2. `uv run pytest -m "not live and not liveseed"` passes with `0 failed` and `0 ResourceWarning` leaks (plus full deployment-host gates before promoting upstream).
 3. `uv run ruff check src tests bin .agents/hooks` and `uv run mypy` (`linux` + `--platform win32` on `src/luxpower`) pass with no new errors.
-4. Changes are scoped to the active issue, re-checked against *"Where could this go wrong?"*, committed locally on the issue branch (sandbox mode) with `Closes #<N>`, and handed off with real command outputs pasted verbatim.
+4. Changes are scoped to the active issue, re-checked against *"Where could this go wrong?"*, committed on the issue branch (sandbox mode) with `Closes #<N>`, pushed to `origin` as a **Draft PR** for optional local verification, and handed off with real command outputs pasted verbatim.

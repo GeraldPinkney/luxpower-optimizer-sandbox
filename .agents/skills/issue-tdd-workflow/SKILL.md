@@ -57,10 +57,11 @@ Also verify:
 - Any newly added `.py`/`.sh` file is staged and classified in `tests/repo_boundary_allowlist.json` before running `test_repo_boundary.py`.
 - `git status --short` shows only files scoped to `#<N>` (no stray `logs/`, `.bak`, or scratch files).
 
-## 5. Local Commit & Handoff
-1. Commit locally on `issue-<N>-<short-slug>` using Conventional Commits with `Closes #<N>` in the commit body:
+## 5. Commit, Draft PR & Handoff
+1. Commit on `issue-<N>-<short-slug>` using Conventional Commits with `Closes #<N>` in the commit body:
    ```bash
    git commit -m "<type>(<scope>): <concise summary>" -m "Closes #<N>"
    ```
-2. Provide a concise handoff mapping changes to each Acceptance Criterion, pasting real verification outputs, and listing any out-of-scope follow-up issues.
-3. **Stop before pushing, opening a PR, merging, or closing the issue** until the user approves (then use `github-tracking` Step 4).
+2. Push `issue-<N>-<short-slug>` to `origin` and open a **Draft PR** against `main` (`gh pr create --draft`) as the default verification handoff so the owner can optionally `git fetch` and test locally while CI runs (never push to `main` directly or to `upstream`).
+3. Provide a concise handoff with the Draft PR link, the one-line local checkout command (`git fetch origin && git checkout -B issue-<N>-<short-slug> origin/issue-<N>-<short-slug>`), changes mapped to each Acceptance Criterion, real verification outputs pasted verbatim, and any out-of-scope follow-up issues.
+4. **Stop before marking the PR ready, merging into `main`, or closing the issue** until the user approves (then use `github-tracking` Step 4).
