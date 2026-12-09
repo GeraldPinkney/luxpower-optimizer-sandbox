@@ -17,7 +17,7 @@ test-hygiene rather than coverage:
     suite wrote a real backup into the deployment tree (250+ files had accumulated).
     It is sandboxed to tmp_path now.
   * py_compile wrote a .pyc beside the module; it writes into tmp_path instead.
-  * the module-level sandbox assignments (CSV_LOG_FILE, VIRTUAL_STATE_FILE,
+  * the module-level sandbox assignments (VIRTUAL_STATE_FILE,
     PLAN_FILE, the HA/MQTT publishes, the forecast-group path) are monkeypatch, so
     they cannot leak into another test in the same process.
 
@@ -49,7 +49,6 @@ LIVE_PARAM_SNAPSHOT = "/opt/data/scripts/logs/luxpower_param_snapshot.json"
 @pytest.fixture(autouse=True)
 def sandbox(tmp_path, monkeypatch):
     """Keep the live pipeline out of production files, HA and MQTT."""
-    monkeypatch.setattr(lpo, "CSV_LOG_FILE", str(tmp_path / "history.csv"))
     monkeypatch.setattr(lpo, "VIRTUAL_STATE_FILE", str(tmp_path / "virtual_state.json"))
     monkeypatch.setattr(lpo, "PLAN_FILE", str(tmp_path / "plan.json"))
     monkeypatch.setattr(lpo, "BACKUP_DIR", str(tmp_path / "backups"))

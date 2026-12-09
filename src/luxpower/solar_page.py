@@ -7,9 +7,7 @@ import io
 import json
 import math
 import os
-import posixpath
-import shlex
-import subprocess
+import subprocess  # noqa: F401 - kept for backward-compatible monkeypatch seam in tests
 import sys
 import tempfile
 
@@ -251,104 +249,51 @@ def fetch_live_states(env):
 
 def load_kiosk_env(kiosk_env_file=None):
     """Load kiosk SSH settings: defaults -> KIOSK_ENV_FILE -> os.environ."""
-    values = {
-        "KIOSK_SSH_HOST": DEFAULT_KIOSK_SSH_HOST,
-        "KIOSK_SSH_KEY": _cfg.kiosk_ssh_key(module_value=DEFAULT_KIOSK_SSH_KEY),
-        "KIOSK_REMOTE_PATH": DEFAULT_KIOSK_REMOTE_PATH,
+    from luxpower.clients import kiosk_ssh as _kiosk
+
+    cfg = _kiosk.load_kiosk_env(
+        kiosk_env_file,
+        env_module_value=KIOSK_ENV_FILE,
+        key_module_value=DEFAULT_KIOSK_SSH_KEY,
+    )
+    return {
+        "KIOSK_SSH_HOST": cfg["KIOSK_SSH_HOST"],
+        "KIOSK_SSH_KEY": cfg["KIOSK_SSH_KEY"],
+        "KIOSK_REMOTE_PATH": cfg["KIOSK_REMOTE_PATH"],
+        "KIOSK_KNOWN_HOSTS": cfg["KIOSK_KNOWN_HOSTS"],
     }
-    env_path = _cfg.kiosk_env_file(kiosk_env_file, module_value=KIOSK_ENV_FILE)
-    if env_path and os.path.exists(env_path):
-        try:
-            with open(env_path, encoding="utf-8") as handle:
-                for line in handle:
-                    line = line.strip()
-                    if line and not line.startswith("#") and "=" in line:
-                        k, v = line.split("=", 1)
-                        k = k.strip()
-                        v = v.strip().strip("\"'")
-                        if k in values and v:
-                            values[k] = v
-        except OSError:
-            pass
-    for key in ("KIOSK_SSH_HOST", "KIOSK_SSH_KEY", "KIOSK_REMOTE_PATH"):
-        env_val = os.environ.get(key)
-        if env_val:
-            values[key] = env_val
-    return values
 
 
 def publish_solar_page(html, env=None) -> bool:
     """Atomically stream rendered HTML to the kitchen display over a single ssh call."""
+    from luxpower.clients import kiosk_ssh as _kiosk
+
     if not isinstance(html, str) or not html.startswith("<!DOCTYPE html"):
         return False
 
-    cfg = load_kiosk_env() if env is None else {
-        "KIOSK_SSH_HOST": env.get("KIOSK_SSH_HOST") or DEFAULT_KIOSK_SSH_HOST,
-        "KIOSK_SSH_KEY": env.get("KIOSK_SSH_KEY") or _cfg.kiosk_ssh_key(module_value=DEFAULT_KIOSK_SSH_KEY),
-        "KIOSK_REMOTE_PATH": env.get("KIOSK_REMOTE_PATH") or DEFAULT_KIOSK_REMOTE_PATH,
-    }
-    key = cfg["KIOSK_SSH_KEY"]
-    if not key or not os.path.isfile(key):
-        return False
+    if env is None:
+        cfg = load_kiosk_env()
+        host = cfg["KIOSK_SSH_HOST"]
+        key = cfg["KIOSK_SSH_KEY"]
+        remote_path = cfg["KIOSK_REMOTE_PATH"]
+        known_hosts = cfg["KIOSK_KNOWN_HOSTS"]
+    else:
+        host = env.get("KIOSK_SSH_HOST") or DEFAULT_KIOSK_SSH_HOST
+        key = env.get("KIOSK_SSH_KEY") or _cfg.kiosk_ssh_key(module_value=DEFAULT_KIOSK_SSH_KEY)
+        remote_path = env.get("KIOSK_REMOTE_PATH") or DEFAULT_KIOSK_REMOTE_PATH
+        known_hosts = _cfg.kiosk_known_hosts(env.get("KIOSK_KNOWN_HOSTS"))
 
-    host = cfg["KIOSK_SSH_HOST"]
-    remote_path = cfg["KIOSK_REMOTE_PATH"]
-    remote_dir = posixpath.dirname(remote_path) or "."
-    tmp_path = f"{remote_path}.tmp"
-    remote_cmd = (
-        f"mkdir -p {shlex.quote(remote_dir)} "
-        f"&& cat > {shlex.quote(tmp_path)} "
-        f"&& mv {shlex.quote(tmp_path)} {shlex.quote(remote_path)}"
-    )
-    argv = [
-        "ssh",
-        "-i", key,
-        "-o", "BatchMode=yes",
-        "-o", "StrictHostKeyChecking=accept-new",
-        "-o", "ConnectTimeout=10",
-        host,
-        remote_cmd,
-    ]
-    payload = html.encode("utf-8")
-    try:
-        res = subprocess.run(argv, input=payload, capture_output=True, timeout=30)
-    except (subprocess.TimeoutExpired, OSError) as exc:
-        print(f"Warning: solar page publish failed ({exc})", file=sys.stderr)
-        lpc.log_event(
-            "ERROR",
-            "solar_page_publish_failed",
-            host=host,
-            path=remote_path,
-            error=str(exc),
-        )
-        return False
-
-    if res.returncode != 0:
-        err = (
-            res.stderr.decode("utf-8", errors="replace")
-            if isinstance(res.stderr, bytes)
-            else (res.stderr or "")
-        )
-        detail = err.strip() or f"exit {res.returncode}"
-        print(f"Warning: solar page publish failed ({detail})", file=sys.stderr)
-        lpc.log_event(
-            "ERROR",
-            "solar_page_publish_failed",
-            host=host,
-            path=remote_path,
-            returncode=res.returncode,
-            error=detail,
-        )
-        return False
-
-    lpc.log_event(
-        "INFO",
-        "solar_page_published",
+    return _kiosk.publish_html(
+        html,
         host=host,
-        path=remote_path,
-        bytes=len(payload),
+        key=key,
+        remote_path=remote_path,
+        known_hosts=known_hosts,
+        success_event="solar_page_published",
+        failure_event="solar_page_publish_failed",
+        failure_level="ERROR",
+        warn_stderr_prefix="Warning: solar page publish failed",
     )
-    return True
 
 
 def state_path():

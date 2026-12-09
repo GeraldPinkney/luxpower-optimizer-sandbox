@@ -68,9 +68,11 @@ Runtime state managed by the container (never bind-mount individual SQLite files
   KIOSK_SSH_KEY=/secrets/id_ed25519
   KIOSK_REMOTE_PATH=.local/share/kitchen-display/solar.html
   KIOSK_PERF_REMOTE_PATH=.local/share/kitchen-display/performance.html
+  # Optional explicit override; $LUXPOWER_SECRETS_DIR/known_hosts is auto-detected when present
+  # KIOSK_KNOWN_HOSTS=/secrets/known_hosts
   ```
 - **`id_ed25519`** *(mode `600`)* — SSH private key for the kitchen display Pi.
-- **`known_hosts`** *(mode `644`)* — pinned Pi SSH host key (container `/etc/ssh/ssh_config.d/99-luxpower.conf` points OpenSSH directly here so `read_only: true` works cleanly):
+- **`known_hosts`** *(mode `644`)* — pinned Pi SSH host key (auto-detected from `$LUXPOWER_SECRETS_DIR/known_hosts` by `luxpower.clients.kiosk_ssh`, and also configured in container `/etc/ssh/ssh_config.d/99-luxpower.conf` so `read_only: true` works cleanly with `StrictHostKeyChecking=yes` and `UpdateHostKeys=no`):
   ```sh
   ssh-keyscan -H 192.168.178.56 > /opt/data/luxpower-secrets/known_hosts
   chmod 644 /opt/data/luxpower-secrets/known_hosts

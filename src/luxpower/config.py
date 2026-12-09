@@ -58,6 +58,7 @@ DEFAULT_LUX_ENV_FILE = "/opt/data/.luxpower.env"
 DEFAULT_DAV_ENV_FILE = "/opt/data/.nextcloud_dav.env"
 DEFAULT_KIOSK_ENV_FILE = "/opt/data/.kitchen_display.env"
 DEFAULT_KIOSK_SSH_KEY = "/opt/data/home/.ssh/id_ed25519"
+DEFAULT_KIOSK_KNOWN_HOSTS_FILENAME = "known_hosts"
 
 
 def _env(name: str) -> str | None:
@@ -356,6 +357,38 @@ def kiosk_ssh_key(path: str | None = None, *, module_value: str | None = None) -
         ("LUXPOWER_SECRETS_DIR",),
         "id_ed25519",
     )
+
+
+def kiosk_known_hosts(
+    path: str | None = None,
+    *,
+    env_file_value: str | None = None,
+) -> str | None:
+    """Optional pinned SSH known_hosts file for the kitchen display.
+
+    Precedence:
+      1. Explicit ``path`` argument (explicit ``""`` disables pinning)
+      2. ``KIOSK_KNOWN_HOSTS`` environment variable
+      3. ``env_file_value`` loaded from ``.kitchen_display.env``
+      4. ``$LUXPOWER_SECRETS_DIR/known_hosts`` if that file exists on disk
+      5. ``None`` (legacy host mode using OpenSSH's default known_hosts)
+    """
+    if path is not None:
+        stripped = path.strip()
+        return stripped or None
+    from_env = _env("KIOSK_KNOWN_HOSTS")
+    if from_env:
+        return from_env
+    if env_file_value:
+        stripped = env_file_value.strip()
+        if stripped:
+            return stripped
+    secrets_dir = _env("LUXPOWER_SECRETS_DIR")
+    if secrets_dir:
+        candidate = os.path.join(secrets_dir, DEFAULT_KIOSK_KNOWN_HOSTS_FILENAME)
+        if os.path.isfile(candidate):
+            return candidate
+    return None
 
 
 def git_sha() -> str | None:

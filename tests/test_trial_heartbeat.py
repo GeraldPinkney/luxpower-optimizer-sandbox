@@ -41,17 +41,17 @@ def test_default_paths_are_the_live_tree(tmp_path, monkeypatch):
     monkeypatch.delenv("LUXPOWER_DATA_DIR", raising=False)
     monkeypatch.delenv("LUXPOWER_DB", raising=False)
     paths = hb.resolve_paths()
-    assert paths["data_dir"] == hb.CANONICAL_DATA_DIR, \
+    assert paths["data_dir"] == _cfg.DEFAULT_DATA_DIR, \
         "default data dir is the live tree, not the code dir"
     assert "history" not in paths, "dead frozen-CSV history key must not be returned"
     assert "state" not in paths, "dead dot-file state key must not be returned"
     assert paths["db"] == _cfg.db_path()
     worktree_dir = os.path.dirname(os.path.abspath(hb.__file__))
-    if worktree_dir != hb.CANONICAL_DATA_DIR:
+    if worktree_dir != _cfg.DEFAULT_DATA_DIR:
         assert not paths["data_dir"].startswith(worktree_dir), \
             "data_dir does not follow __file__ (the worktree bug)"
     else:
-        assert paths["data_dir"].startswith(hb.CANONICAL_DATA_DIR), \
+        assert paths["data_dir"].startswith(_cfg.DEFAULT_DATA_DIR), \
             "data_dir does not follow __file__ (running from the live tree)"
 
     # Container layout: LUXPOWER_DATA_DIR=/data with no logs/ subdir resolves db directly under /data
@@ -166,6 +166,8 @@ def test_main_persists_the_alert(heartbeat, capsys):
 # --- 8q --no-state: read-only diagnostics ----------------------------------------
 
 def test_no_state_leaves_the_live_state_file_byte_identical(heartbeat):
+    from luxpower import config as _cfg
+
     # TASK-55: the state is a store table, not a JSON file, so "byte-identical" is
     # "the stored state is unchanged" - the same claim, against the only store there is.
     # The state is seeded first: comparing two empty dicts would pass without the run
@@ -173,7 +175,7 @@ def test_no_state_leaves_the_live_state_file_byte_identical(heartbeat):
     hb.save_state({"pass_missing": f"{DAY}T18:05:13+00:00"})
     before = heartbeat.read_state()
     heartbeat.run_main(["--no-state", "--now", at(DAY, 17, 30).isoformat(),
-                        "--data-dir", hb.CANONICAL_DATA_DIR,
+                        "--data-dir", _cfg.DEFAULT_DATA_DIR,
                         "--jobs-file", str(heartbeat.jobs)])
     assert heartbeat.read_state() == before, \
         "8q --no-state leaves the live state file byte-identical"

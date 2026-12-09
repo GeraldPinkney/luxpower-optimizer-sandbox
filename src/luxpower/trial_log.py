@@ -27,8 +27,6 @@ from luxpower import optimizer as lpo  # noqa: E402
 from luxpower.fault_window import faulted_day  # noqa: E402
 
 HA_ENV_FILE = _cfg.DEFAULT_HA_ENV_FILE
-OPT_HISTORY_CSV = "/opt/data/scripts/logs/luxpower_optimizer_history.csv"
-TRIAL_CSV = "/opt/data/scripts/logs/luxpower_optimizer_trial.csv"
 
 # Trial parameters. GATE_DAYS is the block of days the Stage 1 exit gate is
 # judged over (Gerald: the 18-21 Oct window), applied to the most recent
@@ -104,7 +102,7 @@ tariff_for = lpc.tariff_for
 default_operating_day = lpc.default_operating_day
 
 
-def _rows_from_store(csv_path=None):
+def _rows_from_store():
     """Rows for the trial log, from the store (TASK-55: there is no CSV)."""
     return lpc.db_trial_rows()
 
@@ -201,7 +199,7 @@ def stage1_gate(rows=None, days=GATE_DAYS, max_err=GATE_MAX_SOC_ERR_PTS):
     `days` (the 18-21 Oct window once those days exist).
     """
     if rows is None:
-        rows = _rows_from_store(TRIAL_CSV) or []
+        rows = _rows_from_store() or []
     # Strict parser-version gate: legacy rows predate the fix and must not count
     # towards the exit gate.
     # P-39: a faulted day is quarantined. A frozen SoC still yields a number, and
@@ -247,7 +245,7 @@ def fnum(row, key, default=None):
 
 
 def already_logged(day):
-    rows = _rows_from_store(TRIAL_CSV)
+    rows = _rows_from_store()
     if rows is None:
         return False
     return any(r.get("operating_day") == day.isoformat() for r in rows)
@@ -272,7 +270,7 @@ def read_logged_row(day):
     last match - and say so on stderr, because a silently ambiguous row is how
     a trial report ends up quoting stale numbers.
     """
-    rows = _rows_from_store(TRIAL_CSV)
+    rows = _rows_from_store()
     if rows is None:
         return None
     matches = [r for r in rows if r.get("operating_day") == day.isoformat()]

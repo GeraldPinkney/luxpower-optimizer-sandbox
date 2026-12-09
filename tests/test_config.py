@@ -501,3 +501,64 @@ def test_sqlite_readonly_uris_use_rfc8089_as_uri():
     assert violations == [], "Raw SQLite RO URI violations:\n" + "\n".join(violations)
 
 
+def test_kiosk_known_hosts_precedence(clean_env, tmp_path, monkeypatch):
+    from luxpower import config as cfg
+
+    secrets = tmp_path / "secrets"
+    secrets.mkdir()
+    monkeypatch.setenv("LUXPOWER_SECRETS_DIR", str(secrets))
+
+    # Absent secrets/known_hosts -> None (legacy unpinned mode)
+    assert cfg.kiosk_known_hosts() is None
+
+    # Present secrets/known_hosts -> auto-detected
+    auto_kh = secrets / "known_hosts"
+    auto_kh.write_text("192.168.178.56 ssh-ed25519 AAAA\n", encoding="utf-8")
+    assert cfg.kiosk_known_hosts() == str(auto_kh)
+
+    # env_file_value beats secrets auto-detection
+    file_kh = str(tmp_path / "from_env_file.known_hosts")
+    assert cfg.kiosk_known_hosts(env_file_value=file_kh) == file_kh
+
+    # KIOSK_KNOWN_HOSTS env var beats env_file_value
+    env_kh = str(tmp_path / "from_env_var.known_hosts")
+    monkeypatch.setenv("KIOSK_KNOWN_HOSTS", env_kh)
+    assert cfg.kiosk_known_hosts(env_file_value=file_kh) == env_kh
+
+    # Explicit path argument wins over everything; explicit "" disables pinning
+    explicit_kh = str(tmp_path / "explicit.known_hosts")
+    assert cfg.kiosk_known_hosts(explicit_kh, env_file_value=file_kh) == explicit_kh
+    assert cfg.kiosk_known_hosts("", env_file_value=file_kh) is None
+
+
+def test_no_non_config_opt_data_literals_in_src():
+    """config.py must be the sole home of runtime /opt/data literals under src/luxpower/."""
+    violations: list[str] = []
+    for py_file in sorted((REPO_ROOT / "src" / "luxpower").rglob("*.py")):
+        rel = py_file.relative_to(REPO_ROOT).as_posix()
+        if rel == "src/luxpower/config.py":
+            continue
+        source = py_file.read_text(encoding="utf-8")
+        tree = ast.parse(source, filename=rel)
+        docstring_nodes: set[int] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body:
+                first = node.body[0]
+                if (
+                    isinstance(first, ast.Expr)
+                    and isinstance(first.value, ast.Constant)
+                    and isinstance(first.value.value, str)
+                ):
+                    docstring_nodes.add(id(first.value))
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Constant)
+                and isinstance(node.value, str)
+                and id(node) not in docstring_nodes
+                and "/opt/data" in node.value
+            ):
+                violations.append(f"{rel}:{node.lineno}: {node.value!r}")
+    assert violations == [], "Non-config.py /opt/data string literals found:\n" + "\n".join(violations)
+
+
+

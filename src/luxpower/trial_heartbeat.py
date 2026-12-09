@@ -57,14 +57,13 @@ from luxpower.fault_window import KNOWN_FAULT_CODES  # noqa: E402
 # __file__ meant that running the same code from a git worktree looked in the
 # worktree for logs/ and reported "history CSV missing" - a false alarm caused
 # by the check itself, which is the one thing a monitor must never do.
-CANONICAL_DATA_DIR = "/opt/data/scripts"
 CANONICAL_JOBS = _cfg.DEFAULT_SCHEDULE_FILE
 SOC_ENTITY = "sensor.luxpower_battery_soc"
 
 
 def resolve_paths(data_dir=None, jobs_file=None, override_file=None):
     """Where the heartbeat reads its inputs from."""
-    d = data_dir or os.environ.get("LUXPOWER_DATA_DIR") or CANONICAL_DATA_DIR
+    d = data_dir or _cfg.data_dir()
     resolved_jobs = (
         jobs_file
         or os.environ.get("LUXPOWER_SCHEDULE_FILE")
@@ -620,7 +619,7 @@ def main(argv=None):
     ap.add_argument("--offline", action="store_true",
                     help="skip the portal read; known-fault state is unavailable (testing)")
     ap.add_argument("--now", help="ISO timestamp to evaluate against (testing)")
-    ap.add_argument("--data-dir", help=f"data root (default {CANONICAL_DATA_DIR})")
+    ap.add_argument("--data-dir", help=f"data root (default {_cfg.DEFAULT_DATA_DIR})")
     ap.add_argument("--jobs-file", help=f"schedule manifest (default {CANONICAL_JOBS})")
     ap.add_argument("--override-file", help="jobs_override.json path (optional)")
     args = ap.parse_args([] if argv is None else argv)

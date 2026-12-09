@@ -118,10 +118,25 @@
     "owner": "optimizer",
     "reason": "renders the LuxPower dashboard HTML and publishes it to Nextcloud hermes_dir"
   },
+  "src/luxpower/clients/__init__.py": {
+    "role": "library",
+    "owner": "optimizer",
+    "reason": "shared read-only transport clients package (LuxPower portal and kiosk SSH) (#11)"
+  },
+  "src/luxpower/clients/kiosk_ssh.py": {
+    "role": "library",
+    "owner": "kiosk",
+    "reason": "shared atomic SSH HTML publisher for kitchen display pages with explicit known_hosts support (#11)"
+  },
+  "src/luxpower/clients/portal.py": {
+    "role": "library",
+    "owner": "optimizer",
+    "reason": "shared read-only LuxPower WManage portal authentication and JSON request client (#11)"
+  },
   "src/luxpower/common.py": {
     "role": "library",
     "owner": "optimizer",
-    "reason": "shared HA/history/tariff primitives"
+    "reason": "shared history/tariff/schema primitives and backward-compatible logging/HA re-exports"
   },
   "src/luxpower/config.py": {
     "role": "library",
@@ -161,7 +176,7 @@
   "src/luxpower/ha.py": {
     "role": "library",
     "owner": "optimizer",
-    "reason": "Home Assistant env loading and publishing primitives"
+    "reason": "consolidated Home Assistant env loading, REST, history, MQTT publishing, and CLI primitives (#11)"
   },
   "src/luxpower/ha_sync.py": {
     "role": "library",
@@ -172,6 +187,11 @@
     "role": "library",
     "owner": "optimizer",
     "reason": "standalone schedule manifest loader, crontab renderer, overlap locking, and job execution runner (#6)"
+  },
+  "src/luxpower/logging.py": {
+    "role": "library",
+    "owner": "optimizer",
+    "reason": "TASK-32 structured JSONL run log, cross-process file locking, and size rotation (#11)"
   },
   "src/luxpower/optimizer.py": {
     "role": "library",
@@ -378,6 +398,11 @@
     "owner": "optimizer",
     "reason": "Phase 2 (#6) TDD tests for schema v6 job_runs, schedule.json/crontab, jobs_override, overlap lock, and monitor decoupling"
   },
+  "tests/test_kiosk_ssh.py": {
+    "role": "test",
+    "owner": "kiosk",
+    "reason": "shared atomic kiosk SSH publisher, known_hosts pinning, post_analysis publish, and stdlib logging isolation (#11)"
+  },
   "tests/test_load_profile.py": {
     "role": "test",
     "owner": "optimizer",
@@ -432,6 +457,11 @@
     "role": "test",
     "owner": "optimizer",
     "reason": "cover the optimiser persistence and inputs"
+  },
+  "tests/test_portal_client.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "shared read-only LuxPower portal client login, JSON POST, pagination, and read-only guardrails (#11)"
   },
   "tests/test_portal_credentials.py": {
     "role": "test",

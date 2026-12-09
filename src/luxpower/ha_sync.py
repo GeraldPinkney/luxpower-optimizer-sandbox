@@ -22,36 +22,37 @@ stale SoC reading. Credential errors (401/403) are not retried.
 """
 
 import datetime
-import http.cookiejar
 import json
 import os
 import sys
 import time
 import urllib.error
-import urllib.parse
-import urllib.request
 
 from luxpower import common as lpc
 from luxpower import config as _cfg
 from luxpower import db as ldb
+from luxpower import ha as _ha
+from luxpower.clients import portal as _portal
 
 HA_ENV_FILE = _cfg.DEFAULT_HA_ENV_FILE
 
-LOGIN_URL = "https://eu.luxpowertek.com/WManage/web/login"
-RUNTIME_API = "https://server.luxpowertek.com/WManage/api/inverter/getInverterRuntime"
-INFO_API = "https://server.luxpowertek.com/WManage/api/inverter/getInverterInfo"
+LOGIN_URL = _portal.DEFAULT_LOGIN_URL
+RUNTIME_API = _portal.DEFAULT_RUNTIME_API
+INFO_API = _portal.DEFAULT_INFO_API
+
 
 def portal_credentials():
-    """Portal login, resolved at call time from /opt/data/.luxpower.env (mode 600).
+    """Portal login, resolved at call time from the configured portal env file (mode 600).
 
     Import must not need credentials: tools and tests import this module, and a
     missing file should cost one clear cron line, not an import traceback.
     """
-    env = lpc.load_portal_env()
-    return env["LUX_USER"], env["LUX_PASS"]
+    return _portal.load_portal_credentials()
+
+
 INVERTER_SN = os.environ.get("LUX_SERIAL", "2232005016")
 
-UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"
+UA = _portal.DEFAULT_USER_AGENT
 
 # Consecutive rejected reads before one notice is emitted (2-min job: ~6 minutes).
 REJECT_ALERT_AFTER = int(os.environ.get("LUXPOWER_SYNC_ALERT_AFTER", "3"))
@@ -82,34 +83,22 @@ STATE_FILE = os.environ.get(
 
 
 def get_ha_config(ha_env_file=None):
-    config = {"url": "http://192.168.178.84", "token": ""}
     path = _cfg.ha_env_file(ha_env_file, module_value=HA_ENV_FILE)
-    if path and os.path.exists(path):
-        with open(path) as f:
-            for line in f:
-                line = line.strip()
-                if line and not line.startswith('#') and '=' in line:
-                    k, v = line.split('=', 1)
-                    if k.strip() == 'HA_URL':
-                        config['url'] = v.strip()
-                    elif k.strip() == 'HA_TOKEN':
-                        config['token'] = v.strip()
-    return config
+    env = _ha.load_ha_env(path)
+    return {
+        "url": env.get("HA_URL") or _ha.DEFAULT_HA_URL,
+        "token": env.get("HA_TOKEN") or "",
+    }
 
 
 def post_lux(opener, url, data):
-    body = urllib.parse.urlencode(data).encode()
-    req = urllib.request.Request(url, data=body, method="POST",
-                                 headers={"User-Agent": UA,
-                                          "Content-Type": "application/x-www-form-urlencoded"})
-    with opener.open(req, timeout=15) as resp:
-        return json.loads(resp.read().decode())
+    return _portal.post_json(opener, url, data, timeout=15, user_agent=UA)
 
 
-# Shared with luxpower_optimizer.py and generate_solar_charts.py (luxpower_common).
+# Shared with luxpower_optimizer.py and generate_solar_charts.py (luxpower.ha).
 # ha_endpoint() accepts this module's {'url','token'} shape as well as HA_URL/HA_TOKEN.
-publish_mqtt_sensor = lpc.publish_mqtt_sensor
-update_ha_sensor = lpc.update_ha_sensor
+publish_mqtt_sensor = _ha.publish_mqtt_sensor
+update_ha_sensor = _ha.update_ha_sensor
 
 
 def runtime_is_usable(data):
@@ -276,18 +265,9 @@ def format_event(event, state=None):
 
 def _fetch_runtime_http():
     """Login and return the raw getInverterRuntime body."""
-    jar = http.cookiejar.CookieJar()
-    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
-
-    # 1. Login to LuxPower Portal
+    opener = _portal.build_opener()
     user, password = portal_credentials()
-    login_body = urllib.parse.urlencode({"account": user, "password": password}).encode()
-    login_req = urllib.request.Request(LOGIN_URL, data=login_body, method="POST",
-                                       headers={"User-Agent": UA, "Content-Type": "application/x-www-form-urlencoded"})
-    with opener.open(login_req, timeout=15) as resp:
-        resp.read()
-
-    # 2. Fetch Runtime Telemetry
+    _portal.login_web(opener, user, password, login_url=LOGIN_URL, timeout=15, user_agent=UA)
     return post_lux(opener, RUNTIME_API, {"serialNum": INVERTER_SN})
 
 

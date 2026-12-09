@@ -12,7 +12,6 @@ this module.
 
 from __future__ import annotations
 
-import http.cookiejar
 import json
 import os
 import urllib.error
@@ -23,6 +22,7 @@ from typing import Any
 
 from luxpower import common as lpc
 from luxpower import watch as lpw
+from luxpower.clients import portal as _portal
 
 DEFAULT_BASE_URL = "https://eu.luxpowertek.com"
 BASE_URL_ENV = "LUX_BASE_URL"
@@ -30,7 +30,7 @@ DEFAULT_TIMEOUT_S = 30.0
 DEFAULT_READ_TIMEOUT_S = 45.0
 DEFAULT_REGISTER_BLOCKS: tuple[tuple[int, int], ...] = ((0, 127), (127, 127))
 DEFAULT_EVENT_PAGE_SIZE = 50
-DEFAULT_USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"
+DEFAULT_USER_AGENT = _portal.DEFAULT_USER_AGENT
 
 LOGIN_API_PATH = "/WManage/api/login"
 REMOTE_READ_PATH = "/WManage/web/maintain/remoteRead/read"
@@ -112,8 +112,7 @@ def _extract_cluster_base(relogin_url: str, *, fallback_scheme: str = "https") -
 
 def _default_opener_factory() -> urllib.request.OpenerDirector:
     """Create a cookie-backed urllib opener for a single WManage host session."""
-    jar = http.cookiejar.CookieJar()
-    return urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+    return _portal.build_opener()
 
 
 def extract_inverter_serials(login_payload: dict[str, Any] | None) -> list[str]:
@@ -231,16 +230,7 @@ class WManageReadOnlyClient:
     ) -> dict[str, Any]:
         if self._opener is None:
             raise WManageTransportError("no active HTTP opener; call login() first")
-        body = urllib.parse.urlencode(data).encode("utf-8")
-        req = urllib.request.Request(
-            url,
-            data=body,
-            method="POST",
-            headers={
-                "User-Agent": self._user_agent,
-                "Content-Type": "application/x-www-form-urlencoded",
-            },
-        )
+        req = _portal.build_form_request(url, data, user_agent=self._user_agent)
         try:
             with self._opener.open(req, timeout=timeout) as resp:
                 raw_bytes = resp.read()

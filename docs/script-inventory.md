@@ -76,8 +76,10 @@ All are stdlib-only with no imports from this repo, which is why the move needed
   `sync_nextcloud_log.py`, `forecast_plane_probe.py`,
   `forecast_daily_review.py`) and `verify_daily_catchup.py` (manual store gate;
   no cron job, the one-shot job was removed).
-- **Libraries (`src/luxpower/`):** `optimizer.py` (planner), `common.py` (HA/history/tariff
-  primitives), `db.py` (SQLite store), `trial_log.py` (trial harness), `ha.py` (HA env/publish),
+- **Libraries (`src/luxpower/`):** `optimizer.py` (planner), `common.py` (history/tariff
+  primitives and re-exports), `logging.py` (structured JSONL run log), `clients/portal.py`
+  (read-only LuxPower portal client), `clients/kiosk_ssh.py` (atomic kiosk SSH HTML publisher),
+  `db.py` (SQLite store), `trial_log.py` (trial harness), `ha.py` (consolidated HA env/REST/history/MQTT),
   `ha_sync.py`, `watch.py`, `trial_heartbeat.py`, `shadow_forecast.py`, `forecast_live_shadow.py`,
   `forecast_plane_probe.py`, `forecast_daily_review.py`, `charts.py`,
   `verify_daily_catchup.py` (manual store gate).

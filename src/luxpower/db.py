@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from luxpower import config as _cfg
+from luxpower import logging as _lplog
 
 HERE = _cfg.REPO_ROOT
 SCHEMA_PATH = os.path.join(HERE, "docs", "db", "schema_v2.sql")
@@ -62,13 +63,9 @@ def warn_once(message: str) -> None:
     if message not in _warned:
         _warned.add(message)
         print(f"WARNING: {message}", file=sys.stderr)
-        # TASK-32: mirror into the run log. Late import: luxpower_common imports this
-        # module at its top, so a module-level import back would be a cycle.
-        try:
-            from luxpower import common as _lpc
-            _lpc.log_event("WARNING", "store_warning", message=message)
-        except Exception:  # noqa: BLE001 - a diagnostic must never break the store
-            pass
+        # TASK-32: mirror into the run log via the cycle-free luxpower.logging leaf.
+        with contextlib.suppress(Exception):
+            _lplog.log_event("WARNING", "store_warning", message=message)
 
 
 def connect(path: str | None = None) -> sqlite3.Connection:

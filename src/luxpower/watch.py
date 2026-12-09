@@ -23,26 +23,22 @@ dated marker file, so "the fault is open" has one definition.
 Read-only: never acknowledges or modifies anything on the portal.
 """
 
-import http.cookiejar
 import json
 import os
-import urllib.parse
-import urllib.request
 
 from luxpower import common as lpc  # noqa: E402  (TASK-32: run log)
+from luxpower.clients import portal as _portal
 
-LOGIN_URL = "https://eu.luxpowertek.com/WManage/web/login"
-EVENT_API = "https://server.luxpowertek.com/WManage/api/analyze/event/list"
+LOGIN_URL = _portal.DEFAULT_LOGIN_URL
+EVENT_API = _portal.DEFAULT_EVENT_API
+
+
 def portal_credentials(env_file=None):
-    """Portal login from /opt/data/.luxpower.env (mode 600), resolved at call time.
+    """Portal login from the configured portal env file (mode 600), resolved at call time."""
+    return _portal.load_portal_credentials(env_file=env_file)
 
-    Imported lazily so this module keeps working as a standalone script with no
-    luxpower_common import of its own.
-    """
-    from luxpower import common as lpc
-    env = lpc.load_portal_env(path=env_file)
-    return env["LUX_USER"], env["LUX_PASS"]
-TIMEOUT = 30
+
+TIMEOUT = int(_portal.DEFAULT_EVENT_TIMEOUT_S)
 UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) HeadlessChrome/151.0 Safari/537.36")
 
@@ -74,11 +70,7 @@ def save_mutes(mutes):
 
 
 def post(opener, url, data):
-    body = urllib.parse.urlencode(data).encode()
-    req = urllib.request.Request(url, data=body, method="POST",
-                                 headers={"User-Agent": UA,
-                                          "Content-Type": "application/x-www-form-urlencoded"})
-    return opener.open(req, timeout=TIMEOUT)
+    return _portal.post_form(opener, url, data, timeout=TIMEOUT, user_agent=UA)
 
 
 def fetch_events(opener):
@@ -117,11 +109,9 @@ def active_events(events):
 
 def fetch_events_via_portal():
     """Log in and return the raw portal event list. Read-only; raises on failure."""
-    jar = http.cookiejar.CookieJar()
-    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+    opener = _portal.build_opener()
     user, password = portal_credentials()
-    with post(opener, LOGIN_URL, {"account": user, "password": password}) as resp:
-        resp.read()
+    _portal.login_web(opener, user, password, login_url=LOGIN_URL, timeout=TIMEOUT, user_agent=UA)
     return fetch_events(opener)
 
 

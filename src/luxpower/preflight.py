@@ -25,7 +25,6 @@ from luxpower.fault_window import FAULT_DAY_HOURS
 from luxpower.trial_log import GATE_DAYS, SOC_FROZEN_HOURS, stage1_gate
 
 REPO_ROOT = _cfg.REPO_ROOT
-CANONICAL_DATA_DIR = "/opt/data/scripts"
 
 SYNC_STALE_MIN = 45
 BACKUP_MAX_AGE_H = 24.0
@@ -120,7 +119,7 @@ def _resolve_db_path(db_path: str | None) -> str:
     repo_db = os.path.join(REPO_ROOT, "logs", "luxpower.db")
     if os.path.exists(repo_db):
         return repo_db
-    live_db = os.path.join(CANONICAL_DATA_DIR, "logs", "luxpower.db")
+    live_db = os.path.join(_cfg.DEFAULT_DATA_DIR, "luxpower.db")
     if os.path.exists(live_db):
         return live_db
     return repo_db
@@ -138,7 +137,7 @@ def _resolve_log_path(log_path: str | None) -> str:
     repo_log = os.path.join(REPO_ROOT, "logs", lpc.LOG_FILENAME)
     if os.path.exists(repo_log):
         return repo_log
-    live_log = os.path.join(CANONICAL_DATA_DIR, "logs", lpc.LOG_FILENAME)
+    live_log = _cfg.DEFAULT_LOG_FILE
     if os.path.exists(live_log):
         return live_log
     return repo_log
