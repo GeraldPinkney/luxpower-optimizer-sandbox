@@ -26,8 +26,6 @@ from luxpower import common as lpc
 from luxpower import config as _cfg
 
 HA_ENV_FILE = _cfg.DEFAULT_HA_ENV_FILE
-TRIAL_CSV = "/opt/data/scripts/logs/luxpower_optimizer_trial.csv"
-CSV_LOG_FILE = "/opt/data/scripts/logs/luxpower_optimizer_history.csv"
 PLAN_FILE = _cfg.DEFAULT_PLAN_FILE
 
 # Parser version stamped on every history row. Calibration only trusts rows

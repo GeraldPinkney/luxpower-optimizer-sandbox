@@ -185,7 +185,7 @@ Times are scheduler-local (`Europe/London`), so they shift between GMT and BST.
 | Path | What lives there |
 |---|---|
 | `bin/` | thin entry points, cron and manual (`entrypoint.py`, `job_runner.py`, `status_server.py`, `watch.py`, `ha_sync.py`, `optimizer.py`, `trial_log.py`, `trial_heartbeat.py`, `shadow_forecast.py`, `charts.py`, `solar_page.py`, `post_analysis.py`, `verify_daily_catchup.py`, `forecast_plane_probe.py`, `forecast_daily_review.py`, `trial_preflight.py`) |
-| `src/luxpower/` | importable library package (`config.py`, `entrypoint.py`, `job_runner.py`, `alerts.py`, `status_server.py`, `optimizer.py`, `common.py`, `db.py`, `trial_log.py`, `ha_sync.py`, `watch.py`, `trial_heartbeat.py`, `shadow_forecast.py`, `forecast_live_shadow.py`, `forecast_plane_probe.py`, `forecast_daily_review.py`, `charts.py`, `solar_page.py`, `post_analysis.py`, `verify_daily_catchup.py`, `preflight.py`, `ha.py`) |
+| `src/luxpower/` | importable library package (`config.py`, `logging.py`, `clients/` (`portal.py`, `kiosk_ssh.py`), `ha.py`, `entrypoint.py`, `job_runner.py`, `alerts.py`, `status_server.py`, `optimizer.py`, `common.py`, `db.py`, `trial_log.py`, `ha_sync.py`, `watch.py`, `trial_heartbeat.py`, `shadow_forecast.py`, `forecast_live_shadow.py`, `forecast_plane_probe.py`, `forecast_daily_review.py`, `charts.py`, `solar_page.py`, `post_analysis.py`, `verify_daily_catchup.py`, `preflight.py`) |
 | `config/` | standalone solar schedule manifest (`schedule.json`) and generated `supercronic` crontab (`crontab`) |
 | `deploy/` | standalone Docker Compose deployment template (`docker-compose.yml`), `.env.example`, and operator guide (`deploy/README.md`) |
 | `tools/` | human-run write-path probes (`probe_write_path.py`, `test_write_propagation.py`, `test_forced_discharge_write.py`) |
@@ -206,8 +206,8 @@ it, quote it as current, or reintroduce CSV board tooling here (TASK-59, board m
 `event` + details — is the durable record of what each run did. It exists because cron
 scripts are silent on success: the scheduler's execution row showed that the 2-minute sync
 was running on 11 Nov, but nothing recorded the SoC/voltage it was publishing, so a healthy
-sync and a run that had gone quiet looked the same from outside. `luxpower.common.log_event()`
-appends it; writes take an `flock` on `luxpower.log.lock` and rotate at 5 MB keeping three
+sync and a run that had gone quiet looked the same from outside. `luxpower.logging.log_event()`
+(also re-exported from `luxpower.common`) appends it; writes take an `flock` on `luxpower.log.lock` and rotate at 5 MB keeping three
 generations (`lib/logging`'s `RotatingFileHandler` can drop a line from a concurrent writer,
 and the sync runs every two minutes as its own process).
 

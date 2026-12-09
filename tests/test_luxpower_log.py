@@ -25,6 +25,7 @@ import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 from luxpower import common as lpc  # noqa: E402
+from luxpower import logging as lp_log  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -124,8 +125,8 @@ def test_an_unwritable_path_is_swallowed_not_raised(tmp_path, monkeypatch):
 # --- rotation ---------------------------------------------------------------------
 
 def test_the_log_rotates_by_size_and_keeps_three_generations(log_dir, monkeypatch):
-    monkeypatch.setattr(lpc, "LOG_MAX_BYTES", 400)
-    monkeypatch.setattr(lpc, "LOG_BACKUPS", 3)
+    monkeypatch.setattr(lp_log, "LOG_MAX_BYTES", 400)
+    monkeypatch.setattr(lp_log, "LOG_BACKUPS", 3)
     for index in range(40):
         lpc.log_event("INFO", "tick", index=index)
     path = str(log_dir / "luxpower.log")
@@ -139,7 +140,7 @@ def test_the_log_rotates_by_size_and_keeps_three_generations(log_dir, monkeypatc
 
 
 def test_rotation_never_loses_the_newest_record(log_dir, monkeypatch):
-    monkeypatch.setattr(lpc, "LOG_MAX_BYTES", 200)
+    monkeypatch.setattr(lp_log, "LOG_MAX_BYTES", 200)
     lpc.log_event("INFO", "before", pad="x" * 150)
     lpc.log_event("INFO", "after", pad="y" * 150)
     path = str(log_dir / "luxpower.log")
@@ -258,8 +259,8 @@ def test_file_lock_uses_msvcrt_fallback_when_fcntl_unavailable(log_dir, monkeypa
     def fake_locking(fd, mode, nbytes):
         calls.append((os.lseek(fd, 0, os.SEEK_CUR), mode, nbytes))
 
-    monkeypatch.setattr(lpc, "fcntl", None)
-    monkeypatch.setattr(lpc, "msvcrt", _fake_msvcrt(fake_locking))
+    monkeypatch.setattr(lp_log, "fcntl", None)
+    monkeypatch.setattr(lp_log, "msvcrt", _fake_msvcrt(fake_locking))
     assert lpc.log_event("INFO", "win_ok", val=1) is True
     assert calls == [(0, 2, 1), (0, 0, 1)]
     records = lines(log_dir / "luxpower.log")
@@ -277,9 +278,9 @@ def test_file_lock_msvcrt_retries_contention_then_succeeds(log_dir, monkeypatch)
         else:
             attempts["unlock"] += 1
 
-    monkeypatch.setattr(lpc, "fcntl", None)
-    monkeypatch.setattr(lpc, "msvcrt", _fake_msvcrt(fake_locking))
-    monkeypatch.setattr(lpc.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(lp_log, "fcntl", None)
+    monkeypatch.setattr(lp_log, "msvcrt", _fake_msvcrt(fake_locking))
+    monkeypatch.setattr(lp_log.time, "sleep", lambda _s: None)
     assert lpc.log_event("INFO", "win_retry") is True
     assert attempts == {"lock": 3, "unlock": 1}
     assert [r["event"] for r in lines(log_dir / "luxpower.log")] == ["win_retry"]
@@ -298,10 +299,21 @@ def test_file_lock_msvcrt_timeout_returns_false_cleanly(log_dir, monkeypatch):
             raise OSError(errno.EDEADLK, "persistent lock contention")
         unlocks.append((mode, nbytes))
 
-    monkeypatch.setattr(lpc, "fcntl", None)
-    monkeypatch.setattr(lpc, "msvcrt", _fake_msvcrt(always_locked))
-    monkeypatch.setattr(lpc.time, "monotonic", fake_monotonic)
-    monkeypatch.setattr(lpc.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(lp_log, "fcntl", None)
+    monkeypatch.setattr(lp_log, "msvcrt", _fake_msvcrt(always_locked))
+    monkeypatch.setattr(lp_log.time, "monotonic", fake_monotonic)
+    monkeypatch.setattr(lp_log.time, "sleep", lambda _s: None)
     assert lpc.log_event("ERROR", "win_timeout") is False
     assert unlocks == []
     assert lines(log_dir / "luxpower.log") == []
+
+
+def test_db_warn_once_mirrors_directly_via_luxpower_logging(log_dir, monkeypatch, capsys):
+    from luxpower import db as ldb
+
+    monkeypatch.setattr(ldb, "_warned", set())
+    ldb.warn_once("synthetic store warning for #11")
+    assert "synthetic store warning for #11" in capsys.readouterr().err
+    records = [r for r in lines(log_dir / "luxpower.log") if r["event"] == "store_warning"]
+    assert len(records) == 1
+    assert records[0]["message"] == "synthetic store warning for #11"

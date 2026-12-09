@@ -6,11 +6,14 @@ Single source of truth for the pieces the planner
 (`trial_log.py`) must agree on: Home Assistant access,
 time-weighted energy integration, tariff tiers and the operating-day window.
 Duplicated copies of these drifted apart once already.
+
+Structured JSONL logging now lives in `luxpower.logging` and Home Assistant
+REST/history/MQTT primitives live in `luxpower.ha`; public names are
+re-exported here for backward compatibility.
 """
 
 import contextlib
 import datetime
-import errno
 import json
 import math
 import os
@@ -19,31 +22,34 @@ import sys
 import time
 import urllib.parse
 import urllib.request
-from typing import Any
 from zoneinfo import ZoneInfo
 
 from luxpower import config as _cfg
 from luxpower import db as _ldb
+from luxpower import ha as _ha
+from luxpower import logging as _lplog
 
-fcntl: Any
-try:
-    import fcntl as _fcntl
-except ImportError:
-    fcntl = None
-else:
-    fcntl = _fcntl
-
-msvcrt: Any
-try:
-    import msvcrt as _msvcrt
-except ImportError:
-    msvcrt = None
-else:
-    msvcrt = _msvcrt
+# Backward-compatible re-exports from luxpower.logging
+fcntl = _lplog.fcntl
+msvcrt = _lplog.msvcrt
+LOG_CANONICAL_DIR = _lplog.LOG_CANONICAL_DIR
+LOG_FILENAME = _lplog.LOG_FILENAME
+LOG_FILE_ENV = _lplog.LOG_FILE_ENV
+LOG_LEVEL_ENV = _lplog.LOG_LEVEL_ENV
+LOG_MAX_BYTES = _lplog.LOG_MAX_BYTES
+LOG_BACKUPS = _lplog.LOG_BACKUPS
+LEVELS = _lplog.LEVELS
+log_path = _lplog.log_path
+log_level = _lplog.log_level
+_log_source = _lplog._log_source
+_rotate_log = _lplog._rotate_log
+_file_lock = _lplog._file_lock
+log_event = _lplog.log_event
 
 HA_ENV_FILE = _cfg.DEFAULT_HA_ENV_FILE
 DAV_ENV_FILE = _cfg.DEFAULT_DAV_ENV_FILE
 REPO_ROOT = _cfg.REPO_ROOT
+FORECAST_GROUPS_FILENAME = _cfg.DEFAULT_FORECAST_GROUPS_FILENAME
 
 
 def code_version(repo_dir=None):
@@ -53,37 +59,17 @@ def code_version(repo_dir=None):
         return sha
     target = repo_dir or REPO_ROOT
     try:
-        out = subprocess.run(["git", "-C", target, "rev-parse", "--short", "HEAD"],
-                             capture_output=True, text=True, timeout=10)
+        out = subprocess.run(
+            ["git", "-C", target, "rev-parse", "--short", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
         if out.returncode != 0:
             return "unknown"
         return out.stdout.strip() or "unknown"
     except (OSError, subprocess.SubprocessError):
         return "unknown"
-
-# --- structured run log (TASK-32) -------------------------------------------------
-#
-# Cron scripts are silent on success, so a healthy run leaves no local evidence:
-# the only trace is the scheduler's own execution row, and a warning survives only
-# if that run happened to deliver a message. This is the durable side-channel: one
-# JSON object per line, append-only, rotated by size.
-#
-# Deliberately NOT logging.handlers.RotatingFileHandler: the sync runs every two
-# minutes as its own process, and RotatingFileHandler's rename-on-rollover can drop
-# a line from a concurrent writer. Writes here take an flock on a sidecar lock file
-# and rotate inside it, so concurrent processes cannot interleave or lose a record.
-#
-# The log is a mirror, never a substitute: a diagnostic that prints to stderr still
-# prints, so alert bodies are unchanged, and nothing that is silent on success
-# starts printing.
-LOG_CANONICAL_DIR = _cfg.DEFAULT_DATA_DIR
-LOG_FILENAME = _cfg.DEFAULT_LOG_FILENAME
-FORECAST_GROUPS_FILENAME = _cfg.DEFAULT_FORECAST_GROUPS_FILENAME
-LOG_FILE_ENV = "LUXPOWER_LOG"           # explicit file (tests, probes)
-LOG_LEVEL_ENV = "LUXPOWER_LOG_LEVEL"    # DEBUG/INFO/WARNING/ERROR, default INFO
-LOG_MAX_BYTES = 5 * 1024 * 1024         # roll at 5 MB, keep three generations
-LOG_BACKUPS = 3
-LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
 
 
 def data_dir():
@@ -91,107 +77,10 @@ def data_dir():
     return _cfg.data_dir()
 
 
-def log_path():
-    """The log file, resolved per call so LUXPOWER_DATA_DIR/LUXPOWER_LOG win."""
-    return _cfg.log_path()
-
-
 def forecast_groups_path():
     """The per-plane forecast groups config, resolved per call."""
     return _cfg.forecast_groups_path()
 
-
-def log_level():
-    """The minimum level written; an unknown value falls back to INFO."""
-    value = (os.environ.get(LOG_LEVEL_ENV) or "INFO").strip().upper()
-    return value if value in LEVELS else "INFO"
-
-
-def _log_source():
-    """The script this process is running, for the `script` field."""
-    main = sys.modules.get("__main__")
-    path = getattr(main, "__file__", None) or (sys.argv[0] if sys.argv else "")
-    name = os.path.basename(path or "")
-    return os.path.splitext(name)[0] or "luxpower"
-
-
-def _rotate_log(path, keep):
-    """Generation-shift under the writer's lock: log->.1, .1->.2, oldest dropped."""
-    for index in range(keep, 0, -1):
-        older = path if index == 1 else f"{path}.{index - 1}"
-        if os.path.exists(older):
-            os.replace(older, f"{path}.{index}")
-
-
-@contextlib.contextmanager
-def _file_lock(lock_path, timeout=10.0):
-    """Exclusive cross-process file lock: POSIX fcntl.flock, Windows msvcrt fallback."""
-    if fcntl is not None:
-        with open(lock_path, "a", encoding="utf-8") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(lock, fcntl.LOCK_UN)
-        return
-    if msvcrt is not None:
-        flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_BINARY", 0)
-        fd = os.open(lock_path, flags, 0o666)
-        try:
-            lock_fh = os.fdopen(fd, "r+b", buffering=0)
-        except BaseException:
-            os.close(fd)
-            raise
-        with lock_fh as lock:
-            deadline = time.monotonic() + timeout
-            while True:
-                lock.seek(0)
-                try:
-                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-                    break
-                except OSError as exc:
-                    if exc.errno not in (errno.EACCES, errno.EDEADLK) or time.monotonic() >= deadline:
-                        raise
-                    time.sleep(0.005)
-            try:
-                yield
-            finally:
-                with contextlib.suppress(OSError):
-                    lock.seek(0)
-                    msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
-        return
-    yield
-
-
-def log_event(level, event, **detail):
-    """Append one JSON line: ts (UTC, Z), level, script, event, then `detail`.
-
-    Silent about its own failures: a diagnostic that cannot be written must not
-    take down the job it is describing. Returns True when the record was written.
-    """
-    level = (level or "INFO").strip().upper()
-    if level not in LEVELS or LEVELS.index(level) < LEVELS.index(log_level()):
-        return False
-    record = {"ts": datetime.datetime.now(datetime.UTC)
-                    .isoformat(timespec="seconds").replace("+00:00", "Z"),
-              "level": level, "script": _log_source(), "event": event}
-    record.update({k: v for k, v in detail.items() if v is not None})
-    try:
-        data = (json.dumps(record, default=str, ensure_ascii=False) + "\n").encode("utf-8")
-    except (TypeError, ValueError):
-        return False
-    path = log_path()
-    try:
-        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-        with _file_lock(path + ".lock"):
-            size = os.path.getsize(path) if os.path.exists(path) else 0
-            if size and size + len(data) > LOG_MAX_BYTES:
-                _rotate_log(path, LOG_BACKUPS)
-            with open(path, "ab") as stream:
-                stream.write(data)
-        return True
-    except OSError:
-        return False
 
 # Octopus Flux tariffs (p/kWh) from price-change-summary.pdf.
 FLUX_SCHEDULE = {
@@ -240,7 +129,7 @@ class CredentialError(RuntimeError):
 
 def _read_env_file(path):
     values = {}
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         for line in f:
             line = line.strip()
             if line and not line.startswith("#") and "=" in line:
@@ -287,28 +176,21 @@ def load_portal_env(path=None, required=True):
 
 
 def load_ha_env(path=None):
-    """Read HA_URL / HA_TOKEN from the env file (never logged)."""
-    resolved = _cfg.ha_env_file(module_value=HA_ENV_FILE) if path is None else path
-    env = {"HA_URL": "", "HA_TOKEN": ""}
-    try:
-        with open(resolved) as f:
-            for line in f:
-                line = line.strip()
-                if line and not line.startswith("#") and "=" in line:
-                    k, v = line.split("=", 1)
-                    env[k.strip()] = v.strip()
-    except OSError:
-        pass
-    return env
+    """Read HA_URL / HA_TOKEN from the env file (delegated to `luxpower.ha`)."""
+    return _ha.load_ha_env(path=path, module_value=HA_ENV_FILE)
 
 
-def publish_nextcloud_file(remote_rel_path, content, content_type="text/html; charset=utf-8",
-                           dav_env_file=None) -> bool:
+def publish_nextcloud_file(
+    remote_rel_path,
+    content,
+    content_type="text/html; charset=utf-8",
+    dav_env_file=None,
+) -> bool:
     """PUT *content* to Nextcloud WebDAV at *remote_rel_path*. Returns True on HTTP 2xx."""
     resolved_dav = _cfg.dav_env_file(module_value=DAV_ENV_FILE) if dav_env_file is None else dav_env_file
     dav_env = {}
     if resolved_dav and os.path.exists(resolved_dav):
-        with open(resolved_dav) as f:
+        with open(resolved_dav, encoding="utf-8") as f:
             for line in f:
                 if "=" in line and not line.startswith("#"):
                     k, v = line.split("=", 1)
@@ -344,39 +226,18 @@ def publish_nextcloud_file(remote_rel_path, content, content_type="text/html; ch
     return False
 
 
-def ha_get(env, path, timeout=25):
-    req = urllib.request.Request(
-        f"{env['HA_URL'].rstrip('/')}{path}",
-        headers={"Authorization": "Bearer " + env["HA_TOKEN"]},
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as res:
-        return json.loads(res.read().decode())
-
-
-def fetch_history(env, entity, start, end):
-    """[(datetime_utc, float)] for entity in [start, end)."""
-    q = urllib.parse.urlencode({
-        "filter_entity_id": entity,
-        "end_time": end.astimezone(datetime.UTC).isoformat(),
-        "minimal_response": "",
-    })
-    start_iso = start.astimezone(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%S+00:00")
-    data = ha_get(env, f"/api/history/period/{start_iso}?{q}")
-    out = []
-    if isinstance(data, list):
-        for series in data:
-            for entry in series:
-                raw = entry.get("state")
-                ts_raw = entry.get("last_updated") or entry.get("last_changed")
-                if raw in (None, "", "unknown", "unavailable") or not ts_raw:
-                    continue
-                try:
-                    ts = datetime.datetime.fromisoformat(ts_raw.replace("Z", "+00:00"))
-                    out.append((ts.astimezone(datetime.UTC), float(raw)))
-                except (ValueError, TypeError):
-                    continue
-    out.sort(key=lambda x: x[0])
-    return out
+# Backward-compatible re-exports from luxpower.ha
+INVERTER_SERIAL = _ha.INVERTER_SERIAL
+DEVICE_IDENTIFIER = _ha.DEVICE_IDENTIFIER
+DEVICE_NAME = _ha.DEVICE_NAME
+DEVICE_MANUFACTURER = _ha.DEVICE_MANUFACTURER
+DEVICE_MODEL = _ha.DEVICE_MODEL
+ha_endpoint = _ha.ha_endpoint
+ha_get = _ha.ha_get
+fetch_history = _ha.fetch_history
+_post_mqtt = _ha._post_mqtt
+publish_mqtt_sensor = _ha.publish_mqtt_sensor
+update_ha_sensor = _ha.update_ha_sensor
 
 
 def integrate_kwh(samples, start, end):
@@ -486,111 +347,6 @@ def median(values):
         return vals[mid]
     return (vals[mid - 1] + vals[mid]) / 2.0
 
-# ---------------------------------------------------------------------------
-# Home Assistant publishing primitives.
-#
-# These lived as near-verbatim copies in luxpower_optimizer.py,
-# luxpower_ha_sync.py and generate_solar_charts.py - the MQTT copies differed by
-# twelve lines, mostly parameter naming. One implementation, one place to fix.
-# Callers pass either shape of config dict; both are accepted so that the two
-# existing call sites keep working unchanged.
-# ---------------------------------------------------------------------------
-
-INVERTER_SERIAL = "2232005016"
-DEVICE_IDENTIFIER = f"luxpower_inverter_{INVERTER_SERIAL}"
-DEVICE_NAME = "LuxPower Inverter"
-DEVICE_MANUFACTURER = "LuxPowerTek"
-DEVICE_MODEL = "Hybrid Solar Inverter"
-
-
-def ha_endpoint(ha_config):
-    """(base_url, token) from either {'HA_URL','HA_TOKEN'} or {'url','token'}."""
-    base_url = (ha_config.get("HA_URL") or ha_config.get("url") or "").rstrip("/")
-    token = ha_config.get("HA_TOKEN") or ha_config.get("token") or ""
-    return base_url, token
-
-
-def publish_mqtt_sensor(ha_config, object_id, state_val, config_attrs):
-    """Publish one sensor to HA over MQTT: discovery config first, then live state."""
-    base_url, token = ha_endpoint(ha_config)
-    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
-    unique_id = f"{object_id}_{INVERTER_SERIAL}"
-    disc_topic = f"homeassistant/sensor/{object_id}/config"
-    state_topic = f"homeassistant/sensor/{object_id}/state"
-
-    disc_payload = {
-        "topic": disc_topic,
-        "payload": json.dumps({
-            "name": config_attrs.get("friendly_name", object_id),
-            "unique_id": unique_id,
-            "state_topic": state_topic,
-            "unit_of_measurement": config_attrs.get("unit_of_measurement"),
-            "device_class": config_attrs.get("device_class"),
-            "state_class": config_attrs.get("state_class"),
-            "icon": config_attrs.get("icon"),
-            "device": {
-                "identifiers": [DEVICE_IDENTIFIER],
-                "name": DEVICE_NAME,
-                "manufacturer": DEVICE_MANUFACTURER,
-                "model": DEVICE_MODEL,
-                "serial_number": INVERTER_SERIAL,
-            },
-        }),
-        "retain": True,
-    }
-    err = _post_mqtt(base_url, headers, disc_payload)
-    if err is not None:
-        print(f"Warning: Failed MQTT discovery for {object_id}: {err}", file=sys.stderr)
-        log_event("WARNING", "mqtt_discovery_failed", object_id=object_id, error=str(err))
-
-    state_payload = {"topic": state_topic, "payload": str(state_val), "retain": True}
-    err = _post_mqtt(base_url, headers, state_payload)
-    if err is not None:
-        print(f"Warning: Failed MQTT state publish for {object_id}: {err}", file=sys.stderr)
-        log_event("WARNING", "mqtt_publish_failed", object_id=object_id, error=str(err))
-
-
-def _post_mqtt(base_url, headers, payload):
-    """POST one MQTT publish payload. Returns None on success, else the exception."""
-    try:
-        req = urllib.request.Request(f"{base_url}/api/services/mqtt/publish",
-                                     data=json.dumps(payload).encode(),
-                                     headers=headers, method="POST")
-        with urllib.request.urlopen(req, timeout=10):
-            return None
-    except Exception as e:
-        return e
-
-
-def update_ha_sensor(ha_config, entity_id, state_val, attributes=None):
-    """Set a Home Assistant entity's state and attributes over the REST API.
-
-    Returns True on HTTP 200/201.
-
-    P-56: this used to also re-publish an MQTT discovery config on every call,
-    "so a sensor that HA has never seen is created before its state is set". POST
-    /api/states/<entity_id> creates the entity on its own, and the extra discovery
-    publish made a second, permanently-retained entity set under the device name
-    (sensor.luxpower_inverter_luxpower_*) that updated in lockstep with the REST
-    one - two live copies of every telemetry sensor. The owner chose the REST set
-    as the single source of truth; publish_mqtt_sensor() remains available for a
-    caller that genuinely wants a broker-backed entity.
-    """
-    base_url, token = ha_endpoint(ha_config)
-    attrs = attributes or {}
-
-    payload = json.dumps({"state": str(state_val), "attributes": attrs}).encode("utf-8")
-    req = urllib.request.Request(f"{base_url}/api/states/{entity_id}", data=payload, method="POST",
-                                 headers={"Authorization": f"Bearer {token}",
-                                          "Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=10) as res:
-            return res.status in (200, 201)
-    except Exception as e:
-        print(f"Failed to update HA entity {entity_id}: {e}", file=sys.stderr)
-        log_event("WARNING", "ha_sensor_update_failed", entity_id=entity_id, error=str(e))
-        return False
-
 
 # --------------------------------------------------------------------------
 # CSV schema contracts
@@ -601,10 +357,6 @@ def update_ha_sensor(ha_config, entity_id, state_val, attributes=None):
 # header has, every value past the insertion point reads back under the wrong
 # name, and the tail is dropped. That happened to both files.
 
-# Column sets the optimizer history CSV has been written under, in the order they
-# were introduced. Row width identifies which one a given row was written with,
-# which is the only evidence available - the file has one header, written by the
-# first version.
 HISTORY_CSV_SCHEMA_VERSIONS = {
     12: ("v1", (
         "timestamp", "execution_pass", "physical_soc", "virtual_soc",
@@ -637,9 +389,6 @@ HISTORY_CSV_SCHEMA_VERSIONS = {
     )),
 }
 
-# Current optimizer history schema. Single source of truth: the writer, the
-# readers and the repair tool must all agree, and the Stage 1 gate reads
-# forecast_parser_version from this file.
 HISTORY_CSV_FIELDS = HISTORY_CSV_SCHEMA_VERSIONS[21][1]
 
 
@@ -659,7 +408,7 @@ def atomic_write_json(path, obj):
     os.makedirs(directory, exist_ok=True)
     tmp = f"{path}.tmp.{os.getpid()}"
     try:
-        with open(tmp, "w") as f:
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(obj, f, indent=2)
             f.flush()
             os.fsync(f.fileno())
@@ -701,11 +450,7 @@ def db_mutes():
 
 
 def db_mirror_history(record):
-    """Mirror one history row; the run identity is (timestamp, execution_pass).
-
-    Raises only when flat-file writes are disabled: while they are on, the CSV
-    stays authoritative and a DB problem is a warning.
-    """
+    """Mirror one history row; the run identity is (timestamp, execution_pass)."""
     return _ldb.write("history", record)
 
 
@@ -731,3 +476,78 @@ def db_mirror_mute(mute):
 
 def db_mirror_audit(record, raw=None):
     return _ldb.write("audit", record, raw=raw)
+
+
+__all__ = [
+    "DAV_ENV_FILE",
+    "DAY_START_HOUR",
+    "DEFAULT_SAFETY_FLOOR_PERCENT",
+    "DEVICE_IDENTIFIER",
+    "DEVICE_MANUFACTURER",
+    "DEVICE_MODEL",
+    "DEVICE_NAME",
+    "FLUX_SCHEDULE",
+    "FORECAST_GROUPS_FILENAME",
+    "FORECAST_PARSER_VERSION",
+    "HA_ENV_FILE",
+    "HISTORY_CSV_FIELDS",
+    "HISTORY_CSV_SCHEMA_VERSIONS",
+    "INVERTER_SERIAL",
+    "LEVELS",
+    "LOG_BACKUPS",
+    "LOG_CANONICAL_DIR",
+    "LOG_FILENAME",
+    "LOG_FILE_ENV",
+    "LOG_LEVEL_ENV",
+    "LOG_MAX_BYTES",
+    "LONDON_TZ",
+    "LUX_ENV_FILE",
+    "MAX_SAMPLE_GAP_S",
+    "OFFPEAK_WINDOW",
+    "PEAK_WINDOW",
+    "REPO_ROOT",
+    "TARIFF_CHANGE_DATE",
+    "CredentialError",
+    "atomic_write_json",
+    "code_version",
+    "data_dir",
+    "db_heartbeat_state",
+    "db_history_rows",
+    "db_mirror_audit",
+    "db_mirror_heartbeat",
+    "db_mirror_history",
+    "db_mirror_mute",
+    "db_mirror_sync_state",
+    "db_mirror_trial",
+    "db_mirror_virtual_state",
+    "db_mutes",
+    "db_sync_state",
+    "db_trial_rows",
+    "db_virtual_state",
+    "default_operating_day",
+    "fetch_history",
+    "forecast_groups_path",
+    "ha_endpoint",
+    "ha_get",
+    "integrate_kwh",
+    "is_current_forecast_parser",
+    "load_ha_env",
+    "load_portal_env",
+    "local_date",
+    "local_hour",
+    "log_event",
+    "log_level",
+    "log_path",
+    "median",
+    "min_value_between",
+    "operating_day_for",
+    "publish_mqtt_sensor",
+    "publish_nextcloud_file",
+    "schema_for_width",
+    "tariff_for",
+    "time",
+    "update_ha_sensor",
+    "urllib",
+    "value_at",
+    "window_bounds",
+]

@@ -12,9 +12,6 @@ Silent on success (exit 0); prints one diagnostic line and exits 1 on failure.
 import datetime
 import html as _html
 import os
-import posixpath
-import shlex
-import subprocess
 import sys
 
 from luxpower import common as lpc
@@ -770,14 +767,24 @@ def render_performance_page(rows, rolling_24h=None, now=None) -> str:
 
 def publish_performance_page(html, env=None) -> bool:
     """Atomically stream rendered performance HTML to the kitchen display over SSH."""
+    from luxpower.clients import kiosk_ssh as _kiosk
+
     if not isinstance(html, str) or not html.startswith("<!DOCTYPE html"):
         return False
 
-    base_cfg = sp.load_kiosk_env()
+    base_cfg = _kiosk.load_kiosk_env(
+        env_module_value=sp.KIOSK_ENV_FILE,
+        key_module_value=sp.DEFAULT_KIOSK_SSH_KEY,
+    )
     if env is None:
         host = base_cfg["KIOSK_SSH_HOST"]
         key = base_cfg["KIOSK_SSH_KEY"]
-        remote_path = os.environ.get("KIOSK_PERF_REMOTE_PATH") or DEFAULT_KIOSK_PERF_REMOTE_PATH
+        remote_path = (
+            os.environ.get("KIOSK_PERF_REMOTE_PATH")
+            or base_cfg["KIOSK_PERF_REMOTE_PATH"]
+            or DEFAULT_KIOSK_PERF_REMOTE_PATH
+        )
+        known_hosts = base_cfg["KIOSK_KNOWN_HOSTS"]
     else:
         host = env.get("KIOSK_SSH_HOST") or base_cfg["KIOSK_SSH_HOST"]
         key = env.get("KIOSK_SSH_KEY") or base_cfg["KIOSK_SSH_KEY"]
@@ -786,64 +793,23 @@ def publish_performance_page(html, env=None) -> bool:
             or os.environ.get("KIOSK_PERF_REMOTE_PATH")
             or DEFAULT_KIOSK_PERF_REMOTE_PATH
         )
-
-    if not key or not os.path.isfile(key):
-        return False
-
-    remote_dir = posixpath.dirname(remote_path) or "."
-    tmp_path = f"{remote_path}.tmp"
-    remote_cmd = (
-        f"mkdir -p {shlex.quote(remote_dir)} "
-        f"&& cat > {shlex.quote(tmp_path)} "
-        f"&& mv {shlex.quote(tmp_path)} {shlex.quote(remote_path)}"
-    )
-    argv = [
-        "ssh",
-        "-i", key,
-        "-o", "BatchMode=yes",
-        "-o", "StrictHostKeyChecking=accept-new",
-        "-o", "ConnectTimeout=10",
-        host,
-        remote_cmd,
-    ]
-    payload = html.encode("utf-8")
-    try:
-        res = subprocess.run(argv, input=payload, capture_output=True, timeout=30)
-    except (subprocess.TimeoutExpired, OSError) as exc:
-        lpc.log_event(
-            "WARNING",
-            "performance_page_publish_failed",
-            host=host,
-            path=remote_path,
-            error=str(exc),
+        known_hosts = (
+            _cfg.kiosk_known_hosts(env["KIOSK_KNOWN_HOSTS"])
+            if "KIOSK_KNOWN_HOSTS" in env
+            else base_cfg["KIOSK_KNOWN_HOSTS"]
         )
-        return False
 
-    if res.returncode != 0:
-        err = (
-            res.stderr.decode("utf-8", errors="replace")
-            if isinstance(res.stderr, bytes)
-            else (res.stderr or "")
-        )
-        detail = err.strip() or f"exit {res.returncode}"
-        lpc.log_event(
-            "WARNING",
-            "performance_page_publish_failed",
-            host=host,
-            path=remote_path,
-            returncode=res.returncode,
-            error=detail,
-        )
-        return False
-
-    lpc.log_event(
-        "INFO",
-        "performance_page_published",
+    return _kiosk.publish_html(
+        html,
         host=host,
-        path=remote_path,
-        bytes=len(payload),
+        key=key,
+        remote_path=remote_path,
+        known_hosts=known_hosts,
+        success_event="performance_page_published",
+        failure_event="performance_page_publish_failed",
+        failure_level="WARNING",
+        warn_stderr_prefix=None,
     )
-    return True
 
 
 def main(day=None, ha_env_file=None, db_path=None):
