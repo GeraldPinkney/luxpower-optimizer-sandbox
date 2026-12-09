@@ -552,3 +552,81 @@ def test_alert_delivery_channel_status_and_no_secret_leak(tmp_path, monkeypatch)
         "invalid_channels": ["webhook"],
     }
     assert "mixed_secret_host" not in json.dumps(snap_mixed)
+
+
+# --- Issue #17: Comprehensive alerts.py error-path coverage hardening ------------
+
+def test_alerts_dispatch_transport_errors_and_edge_cases(tmp_path, monkeypatch):
+    from luxpower import alerts
+
+    # _utc_now naive + _validate_http_url invalid
+    assert alerts._utc_now(dt.datetime(2026, 12, 9, 8, 0)).tzinfo == dt.UTC
+    assert alerts._validate_http_url("http://") is False
+
+    # read_alerts with blank lines, invalid JSON, non-dict JSON, and OSError
+    af = tmp_path / "alerts.jsonl"
+    af.write_text('\n{"ts":"2026-12-09T00:00:00Z","job_id":"j1"}\n[1,2]\nbad-json\n', encoding="utf-8")
+    rows = alerts.read_alerts(path=str(af), limit=10)
+    assert len(rows) == 1 and rows[0]["job_id"] == "j1"
+
+    # dispatch_ha_notify: transport exception + missing credentials
+    rec = alerts.build_alert_record(job_id="j1", severity="ERROR", message="fail")
+    res_ha_err = alerts.dispatch_ha_notify(
+        rec,
+        service="notify.phone",
+        ha_env={"HA_URL": "http://ha.local:8123", "HA_TOKEN": "tok"},
+        opener=lambda req, timeout=10: (_ for _ in ()).throw(TimeoutError("ha timeout")),
+    )
+    assert res_ha_err["ok"] is False and res_ha_err["error"] == "TimeoutError"
+
+    # dispatch_webhook: transport exception + invalid URL
+    res_wh_err = alerts.dispatch_webhook(
+        rec,
+        url="https://hooks.example.com/alert",
+        opener=lambda req, timeout=10: (_ for _ in ()).throw(ConnectionError("refused")),
+    )
+    assert res_wh_err["ok"] is False and res_wh_err["error"] == "ConnectionError"
+
+    res_wh_bad = alerts.dispatch_webhook(rec, url="ftp://bad.example.com/hook")
+    assert res_wh_bad["ok"] is False and "invalid" in res_wh_bad["error"]
+
+    # _clamp_message, unknown severity fallback, _normalize_ha_notify_target edge cases
+    assert len(alerts._clamp_message("x" * (alerts.MAX_ALERT_MESSAGE_CHARS + 50))) == alerts.MAX_ALERT_MESSAGE_CHARS
+    assert alerts.build_alert_record(job_id="j1", severity="BOGUS", message="m")["severity"] == "WARNING"
+    assert alerts._normalize_ha_notify_target("   ") is None
+    assert alerts._normalize_ha_notify_target("notify/mobile_app") == "mobile_app"
+
+    # append_alert serialization error & OSError
+    monkeypatch.setattr(alerts.json, "dumps", lambda *a, **k: (_ for _ in ()).throw(ValueError("bad")))
+    assert alerts.append_alert({"a": 1}, path=str(af)) is False
+    monkeypatch.undo()
+    monkeypatch.setattr(alerts.os, "makedirs", lambda *a, **k: (_ for _ in ()).throw(OSError("ro fs")))
+    assert alerts.append_alert({"a": 1}, path=str(af)) is False
+    monkeypatch.undo()
+
+    # read_alerts OSError resilience
+    orig_open = open
+    monkeypatch.setattr("builtins.open", lambda *a, **k: (_ for _ in ()).throw(OSError("unreadable")))
+    assert alerts.read_alerts(path=str(af), limit=5) == []
+    monkeypatch.setattr("builtins.open", orig_open)
+
+    # dispatch_ha_notify: missing creds & invalid HA_URL
+    res_missing = alerts.dispatch_ha_notify(rec, service="notify.phone", ha_env={"HA_URL": "", "HA_TOKEN": ""})
+    assert res_missing["ok"] is False and "missing" in res_missing["error"]
+    res_bad_url = alerts.dispatch_ha_notify(rec, service="notify.phone", ha_env={"HA_URL": "ftp://ha", "HA_TOKEN": "t"})
+    assert res_bad_url["ok"] is False and "invalid HA_URL" in res_bad_url["error"]
+
+    # write_status_snapshot JSON serialization error and OSError on replace (temp file cleaned up)
+    monkeypatch.setattr(alerts.json, "dumps", lambda *a, **k: (_ for _ in ()).throw(ValueError("bad json")))
+    assert alerts.write_status_snapshot({"a": 1}, path=str(tmp_path / "status.json")) is False
+    monkeypatch.undo()
+    monkeypatch.setattr(alerts.os, "replace", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+    assert alerts.write_status_snapshot({"a": 1}, path=str(tmp_path / "status.json")) is False
+    assert not list(tmp_path.glob(".status.*.tmp"))
+    monkeypatch.undo()
+
+    # _read_db_status_ro on corrupt sqlite file returns db_present=True safely
+    bad_db = tmp_path / "corrupt.db"
+    bad_db.write_bytes(b"corrupt")
+    st = alerts._read_db_status_ro(str(bad_db))
+    assert st["db_present"] is True and st["schema_version"] == 0

@@ -499,3 +499,165 @@ def test_module_contains_no_write_endpoints_or_network_clients():
         "websockets",
     ):
         assert forbidden not in source, f"unexpected token {forbidden!r} in {MODULE_PATH}"
+
+
+# --- 7. Hardened edge-case & error-path coverage (#17) ---------------------------
+
+def test_read_snapshot_read_parameters_fallback_and_invalid_source():
+    class _LegacyClient:
+        def read_parameters(self, sn):
+            return {"success": True, "serialNum": sn or "SN1", "FUNC_AC_CHARGE": True}
+
+    snap = s2r._read_snapshot(_LegacyClient(), inverter_sn="SN99")
+    assert snap["serialNum"] == "SN99"
+    assert snap["FUNC_AC_CHARGE"] is True
+
+    with pytest.raises(s2r.Stage2RollbackError, match="snapshot_source must be"):
+        s2r._read_snapshot(12345)  # type: ignore[arg-type]
+
+
+def test_extract_changes_mapping_validation_and_parsing():
+    with pytest.raises(s2r.Stage2RollbackError, match="changeset must be"):
+        s2r._extract_changes("not-a-mapping")  # type: ignore[arg-type]
+
+    changes, sn = s2r._extract_changes({"changes": None, "inverter_sn": "  SN-7  "})
+    assert changes == []
+    assert sn == "SN-7"
+
+    with pytest.raises(s2r.Stage2RollbackError, match="changeset.changes must be a sequence"):
+        s2r._extract_changes({"changes": "bad"})
+
+    with pytest.raises(s2r.Stage2RollbackError, match="items must be mappings"):
+        s2r._extract_changes({"changes": [123]})
+
+    with pytest.raises(s2r.Stage2RollbackError, match="missing 'param'"):
+        s2r._extract_changes({"changes": [{"target_value": 50}]})
+
+    pc = s2.ParameterChange(
+        param="HOLD_AC_CHARGE_SOC_LIMIT",
+        current_value=50,
+        target_value=60,
+        category="ac_charge_soc_limit",
+        changed=True,
+    )
+    parsed, sn2 = s2r._extract_changes({
+        "changes": [
+            pc,
+            {
+                "param": "FUNC_AC_CHARGE",
+                "current_value": False,
+                "target_value": True,
+                "category": "ac_charge_enable",
+                "changed": True,
+            },
+        ],
+        "inverter_sn": "",
+    })
+    assert len(parsed) == 2
+    assert parsed[0] is pc
+    assert parsed[1].param == "FUNC_AC_CHARGE"
+    assert sn2 is None
+
+
+def test_build_revert_targets_fallback_and_missing_error():
+    pc_fallback = s2.ParameterChange(
+        param="HOLD_AC_CHARGE_SOC_LIMIT",
+        current_value=45,
+        target_value=60,
+        category="ac_charge_soc_limit",
+        changed=True,
+    )
+    assert s2r._build_revert_targets({}, [pc_fallback]) == {"HOLD_AC_CHARGE_SOC_LIMIT": 45}
+
+    pc_missing = s2.ParameterChange(
+        param="HOLD_AC_CHARGE_SOC_LIMIT",
+        current_value=None,
+        target_value=60,
+        category="ac_charge_soc_limit",
+        changed=True,
+    )
+    with pytest.raises(s2.MissingParameterError, match="cannot determine pre-write revert value"):
+        s2r._build_revert_targets({}, [pc_missing])
+
+
+def test_diff_snapshots_surfaces_unexpected_and_missing_keys():
+    diff, volatile = s2r._diff_snapshots(
+        {"A": 1, "B": 2},
+        {"A": 1, "C": 3},
+    )
+    assert diff["B"] == {"expected": 2, "actual": None, "reason": "missing_in_actual"}
+    assert diff["C"] == {"expected": None, "actual": 3, "reason": "unexpected_key"}
+    assert volatile == set()
+
+
+def test_run_rollback_drill_invalid_callables_and_revert_failures():
+    plan = {
+        "mode": "PASS_1_MORNING",
+        "operating_day": "2026-11-16",
+        "generated_at": SAFE_NOW.isoformat(),
+        "allowlist": ["ac_charge_soc_limit"],
+    }
+    snap = {"FUNC_AC_CHARGE": True, "HOLD_AC_CHARGE_SOC_LIMIT": 50}
+    cs = s2.ChangeSet(
+        dry_run=True,
+        mode="PASS_1_MORNING",
+        operating_day="2026-11-16",
+        inverter_sn="SN1",
+        changes=[
+            s2.ParameterChange(
+                param="HOLD_AC_CHARGE_SOC_LIMIT",
+                current_value=50,
+                target_value=75,
+                category="ac_charge_soc_limit",
+                changed=True,
+            )
+        ],
+        unchanged=[],
+        noop=False,
+        summary={},
+    )
+
+    with pytest.raises(s2r.Stage2RollbackError, match="writer must be callable"):
+        s2r.run_rollback_drill(snap, cs, plan=plan, writer="nope")  # type: ignore[arg-type]
+
+    with pytest.raises(s2r.Stage2RollbackError, match="interlock_checker must be callable"):
+        s2r.run_rollback_drill(
+            snap,
+            cs,
+            plan=plan,
+            writer=lambda p, v: None,
+            interlock_checker="nope",  # type: ignore[arg-type]
+        )
+
+    # Revert write raises AND post-revert read-back raises -> both captured in revert_error
+    reads = {"n": 0}
+
+    def flaky_source():
+        reads["n"] += 1
+        if reads["n"] == 1:
+            return dict(snap)
+        if reads["n"] == 2:
+            return {"FUNC_AC_CHARGE": True, "HOLD_AC_CHARGE_SOC_LIMIT": 75}
+        raise RuntimeError("readback offline")
+
+    writes = {"n": 0}
+
+    def flaky_writer(param, val):
+        writes["n"] += 1
+        if writes["n"] == 2:
+            raise RuntimeError("revert transport failed")
+
+    report = s2r.run_rollback_drill(
+        flaky_source,
+        cs,
+        plan=plan,
+        writer=flaky_writer,
+        active_events=[],
+        now=SAFE_NOW,
+        auto_revert=True,
+    )
+    assert report.reverted is True
+    assert report.verified_clean is False
+    assert report.revert_error is not None
+    assert "revert transport failed" in report.revert_error
+    assert "read_back: RuntimeError: readback offline" in report.revert_error

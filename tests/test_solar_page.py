@@ -703,3 +703,59 @@ def test_kitchen_solar_publish_wrapper_delegation_contract():
     assert entry["script"] == "bin/solar_page.py"
     assert entry["args"] == []
     assert not (REPO_ROOT / "kitchen_solar_publish.sh").exists()
+
+
+# --- Issue #17: Tier 4 atomic cleanup, credential & state error-path tests ------
+
+def test_atomic_write_cleanup_on_oserror_and_base_exception(tmp_path, monkeypatch):
+    # 1. solar_page._atomic_write_text cleans up temp file on OSError and KeyboardInterrupt
+    target_html = tmp_path / "page.html"
+    monkeypatch.setattr(sp.os, "replace", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+    with pytest.raises(OSError, match="disk full"):
+        sp._atomic_write_text(str(target_html), "<!DOCTYPE html>")
+    assert not target_html.exists()
+    assert list(tmp_path.iterdir()) == []
+
+    monkeypatch.setattr(sp.os, "replace", lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt("abort")))
+    with pytest.raises(KeyboardInterrupt):
+        sp._atomic_write_text(str(target_html), "<!DOCTYPE html>")
+    assert list(tmp_path.iterdir()) == []
+    monkeypatch.undo()
+
+    # 2. common.atomic_write_json cleans up .tmp.<pid> on OSError and KeyboardInterrupt
+    target_json = tmp_path / "state.json"
+    monkeypatch.setattr(lpc.os, "replace", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+    with pytest.raises(OSError, match="disk full"):
+        lpc.atomic_write_json(str(target_json), {"ok": True})
+    assert list(tmp_path.iterdir()) == []
+
+    monkeypatch.setattr(lpc.os, "replace", lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt("abort")))
+    with pytest.raises(KeyboardInterrupt):
+        lpc.atomic_write_json(str(target_json), {"ok": True})
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_load_portal_env_unreadable_file_and_solar_page_state_edge_cases(tmp_path, monkeypatch, capsys):
+    # load_portal_env unreadable file raises CredentialError without leaking anything
+    cred_file = tmp_path / ".luxpower.env"
+    cred_file.write_text("LUX_USER=u\nLUX_PASS=p\n", encoding="utf-8")
+    monkeypatch.delenv("LUX_USER", raising=False)
+    monkeypatch.delenv("LUX_PASS", raising=False)
+    monkeypatch.setattr(lpc, "_read_env_file", lambda p: (_ for _ in ()).throw(PermissionError("denied")))
+    with pytest.raises(lpc.CredentialError, match="cannot read"):
+        lpc.load_portal_env(str(cred_file), required=True)
+    monkeypatch.undo()
+
+    # solar_page._alert_after invalid value falls back to DEFAULT_ALERT_AFTER with stderr warning
+    monkeypatch.setenv(sp.ALERT_AFTER_ENV, "not-an-int")
+    assert sp._alert_after() == sp.DEFAULT_ALERT_AFTER
+    assert "invalid" in capsys.readouterr().err
+
+    # solar_page._load_state non-dict JSON and non-int consecutive_failures fall back to fresh state
+    bad_list = tmp_path / "list_state.json"
+    bad_list.write_text("[1, 2, 3]", encoding="utf-8")
+    assert sp._load_state(str(bad_list))["consecutive_failures"] == 0
+
+    bad_int = tmp_path / "bad_int_state.json"
+    bad_int.write_text('{"consecutive_failures": "oops"}', encoding="utf-8")
+    assert sp._load_state(str(bad_int))["consecutive_failures"] == 0

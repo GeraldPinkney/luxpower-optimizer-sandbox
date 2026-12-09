@@ -442,3 +442,139 @@ def test_partial_load_profile_uses_scalar_hour_fallback():
         == lpo._simulate_morning_to_1530(80.0, solar, full_load, 1.0, min_buffer_kwh)
     )
 
+
+# --- Issue #17: Comprehensive optimizer.py offline coverage hardening -----------
+
+def test_optimizer_backup_save_write_calibration_and_load_profile_paths(tmp_path, monkeypatch, capsys):
+    # 1. create_timestamped_backup error path returns None
+    assert lpo.create_timestamped_backup(dest_dir=str(tmp_path), source=str(tmp_path / "missing.py")) is None
+    assert "Failed to create timestamped backup" in capsys.readouterr().err
+
+    # 2. save_virtual_state error path warns and re-raises
+    monkeypatch.setattr(lpo.lpc, "db_mirror_virtual_state", lambda s: (_ for _ in ()).throw(RuntimeError("db locked")))
+    with pytest.raises(RuntimeError, match="db locked"):
+        lpo.save_virtual_state({"virtual_soc_1530": 50.0})
+    assert "Failed to save virtual state" in capsys.readouterr().err
+    monkeypatch.undo()
+
+    # 3. write_plan_artifact OSError warns and returns None
+    monkeypatch.setattr(lpo.lpc, "atomic_write_json", lambda p, d: (_ for _ in ()).throw(OSError("ro fs")))
+    assert lpo.write_plan_artifact({"k": 1}, path=str(tmp_path / "plan.json")) is None
+    assert "failed to write plan artifact" in capsys.readouterr().err
+    monkeypatch.undo()
+
+    # 4. solar_calibration_factor DB read failure returns (1.0, 0, "store_error")
+    monkeypatch.setattr(lpo.lpc, "db_trial_rows", lambda: (_ for _ in ()).throw(RuntimeError("db corrupt")))
+    if hasattr(lpo.solar_calibration_factor, "_warned"):
+        delattr(lpo.solar_calibration_factor, "_warned")
+    assert lpo.solar_calibration_factor() == (1.0, 0, "store_error")
+    assert "store read failed for calibration" in capsys.readouterr().err
+    monkeypatch.undo()
+
+    # 5. get_historical_load_profile HA failure -> defaults; empty -> defaults; multi-day blend
+    monkeypatch.setattr(lpo.lpc, "fetch_history", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("ha down")))
+    assert lpo.get_historical_load_profile({"HA_URL": "http://ha", "HA_TOKEN": "t"}) == dict(lpo.DEFAULT_HOURLY_LOAD_KWH)
+
+    monkeypatch.setattr(lpo.lpc, "fetch_history", lambda *a, **k: [])
+    assert lpo.get_historical_load_profile({"HA_URL": "http://ha", "HA_TOKEN": "t"}) == dict(lpo.DEFAULT_HOURLY_LOAD_KWH)
+
+    london = ZoneInfo("Europe/London")
+    now = datetime.datetime(2026, 11, 20, 10, 0, tzinfo=london)
+    # Day offset 1 (recent) and offset 10 (baseline only) for hour 8; offset 12 (baseline only) for hour 9
+    d1 = datetime.datetime(2026, 11, 19, 8, 0, tzinfo=london)
+    d10 = datetime.datetime(2026, 11, 10, 8, 0, tzinfo=london)
+    d12 = datetime.datetime(2026, 11, 8, 9, 0, tzinfo=london)
+    samples = [
+        (d1, 1000.0), (d1 + datetime.timedelta(minutes=59), 1000.0),
+        (d10, 500.0), (d10 + datetime.timedelta(minutes=59), 500.0),
+        (d12, 800.0), (d12 + datetime.timedelta(minutes=59), 800.0),
+    ]
+    monkeypatch.setattr(lpo.lpc, "fetch_history", lambda *a, **k: samples)
+    prof = lpo.get_historical_load_profile({"HA_URL": "http://ha", "HA_TOKEN": "t"}, days=14, recent_days=7, now=now, tz=london)
+    assert prof[8] > 0.5 and prof[9] > 0.5
+    assert prof[3] == lpo.DEFAULT_HOURLY_LOAD_KWH[3]
+
+
+def test_optimizer_websocket_forecast_entries_and_errors(monkeypatch, capsys):
+    # Fake async WebSocket context manager for both success (with interleaved noise frame) and auth failure
+    class _FakeWS:
+        def __init__(self, frames: list[dict]):
+            self._frames = list(frames)
+            self.sent: list[dict] = []
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def recv(self):
+            return json.dumps(self._frames.pop(0))
+
+        async def send(self, raw):
+            self.sent.append(json.loads(raw))
+
+    ok_ws = _FakeWS([
+        {"type": "auth_required"},
+        {"type": "auth_ok"},
+        {"type": "event", "id": 999},  # unrelated frame skipped by call() loop
+        {"id": 1, "result": [
+            {"domain": "other", "entry_id": "skip"},
+            {"domain": "forecast_solar", "entry_id": "ent_east"},
+        ]},
+        {"id": 2, "result": {"response": {"wh_hours": {"2026-11-20T10:00:00+00:00": 1200}}}},
+    ])
+    monkeypatch.setattr(lpo.websockets, "connect", lambda url: ok_ws)
+    res = lpo.fetch_forecast_entries({"HA_URL": "https://ha.local:8123/", "HA_TOKEN": "tok"})
+    assert res == [("ent_east", {"wh_hours": {"2026-11-20T10:00:00+00:00": 1200}})]
+
+    bad_ws = _FakeWS([{"type": "auth_required"}, {"type": "auth_invalid"}])
+    monkeypatch.setattr(lpo.websockets, "connect", lambda url: bad_ws)
+    with pytest.raises(RuntimeError, match="WebSocket Auth Failed"):
+        lpo.fetch_forecast_entries({"HA_URL": "http://ha.local:8123", "HA_TOKEN": "bad"})
+
+    # get_hourly_solar_forecast catches WebSocket error cleanly
+    monkeypatch.setattr(lpo, "fetch_forecast_entries", lambda env: (_ for _ in ()).throw(RuntimeError("ws boom")))
+    hourly, detail = lpo.get_hourly_solar_forecast({"HA_URL": "http://ha", "HA_TOKEN": "t"}, return_detail=True)
+    assert hourly == {} and "day" in detail
+    assert "WebSocket query failed" in capsys.readouterr().err
+
+
+def test_optimizer_fetch_physical_soc_fallback_and_post_pass_charts_ok(monkeypatch, capsys):
+    class _Resp:
+        def __init__(self, body: bytes):
+            self._body = body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return self._body
+
+    monkeypatch.setattr(lpo.urllib.request, "urlopen", lambda req, timeout=10: _Resp(b'{"state":"62.5"}'))
+    assert lpo.fetch_physical_soc({"HA_URL": "http://ha.local:8123/", "HA_TOKEN": "tok"}) == 62.5
+
+    monkeypatch.setattr(lpo.urllib.request, "urlopen", lambda req, timeout=10: _Resp(b'{"no_state":1}'))
+    with pytest.raises(ValueError, match="no state"):
+        lpo.fetch_physical_soc({"HA_URL": "http://ha.local:8123", "HA_TOKEN": "tok"})
+
+    # run_optimization triggers _record_soc_fallback when fetch_physical_soc raises
+    posted = []
+    monkeypatch.setattr(lpo, "fetch_physical_soc", lambda env: (_ for _ in ()).throw(TimeoutError("ha timeout")))
+    monkeypatch.setattr(lpo, "update_ha_sensor", lambda env, eid, state, attrs: posted.append((eid, state)) or True)
+    rec = lpo.run_optimization(mode="PASS_1_MORNING", dry_run=True)
+    assert rec["status"] == "API_TIMEOUT_FALLBACK"
+    assert rec["ac_charge_action"] == "FALLBACK_ENABLED"
+    assert ("sensor.luxpower_optimizer_status", "API_TIMEOUT_FALLBACK") in posted
+    assert "API TIMEOUT / FALLBACK TRIGGERED" in capsys.readouterr().err
+
+    # _run_post_pass_charts_hook success path
+    from luxpower import charts
+    ran = []
+    monkeypatch.setattr(charts, "main", lambda: ran.append(True) or 0)
+    lpo._run_post_pass_charts_hook()
+    assert ran == [True]
+

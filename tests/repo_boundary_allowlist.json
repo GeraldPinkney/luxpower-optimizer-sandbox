@@ -333,6 +333,11 @@
     "owner": "optimizer",
     "reason": "TASK-34 atomic artifact writes"
   },
+  "tests/test_bin_cli_contracts.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "Issue #17 offline subprocess CLI contract tests for bin/*.py entry points"
+  },
   "tests/test_bin_entrypoints_import.py": {
     "role": "test",
     "owner": "optimizer",

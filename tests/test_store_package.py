@@ -143,3 +143,60 @@ def test_roundtrip_via_store_package_and_db_facade(tmp_path):
     )
     assert queries.sync_state(db_file)["last_good_soc"] == 72.5
     assert ldb.sync_state(db_file)["last_good_soc"] == 72.5
+
+
+# --- Issue #17: store/migrations.py guard & pre-v2 fallback coverage ------------
+
+def test_migrations_reject_future_schema_and_missing_sql_files(tmp_path):
+    db_file = str(tmp_path / "future.db")
+    con = connection.connect(db_file)
+    try:
+        migrations.ensure_schema(con)
+        con.execute(f"pragma user_version = {migrations.SCHEMA_VERSION + 1}")
+        con.commit()
+
+        with pytest.raises(RuntimeError, match="database is schema v"):
+            migrations.migrate_v4(con)
+        with pytest.raises(RuntimeError, match="database is schema v"):
+            migrations.migrate_v5(con)
+        with pytest.raises(RuntimeError, match="database is schema v"):
+            migrations.migrate_v6(con)
+
+        # Reset to current version and verify missing schema SQL files fail loudly
+        con.execute(f"pragma user_version = {migrations.SCHEMA_VERSION}")
+        con.commit()
+        with pytest.raises(RuntimeError, match="missing schema file"):
+            migrations.migrate_v4(con, schema_v4_path=str(tmp_path / "absent_v4.sql"))
+        with pytest.raises(RuntimeError, match="missing schema file"):
+            migrations.migrate_v6(con, schema_v6_path=str(tmp_path / "absent_v6.sql"))
+    finally:
+        con.close()
+
+
+def test_migrations_tolerate_pre_v2_db_without_schema_migration_table(tmp_path):
+    db_file = str(tmp_path / "prev2.db")
+    con = sqlite3.connect(db_file)
+    try:
+        # Minimal base tables without schema_migration table and user_version=1
+        con.executescript(
+            """
+            pragma user_version = 1;
+            create table optimizer_history (id integer primary key, operating_day text);
+            create table trial_log (operating_day text primary key);
+            create table post_analysis (day text primary key);
+            """
+        )
+        # Empty v4 SQL avoids view dependencies while testing the pragma + missing schema_migration path
+        empty_v4 = tmp_path / "empty_v4.sql"
+        empty_v4.write_text("-- noop\n", encoding="utf-8")
+
+        assert migrations.migrate_v4(con, schema_v4_path=str(empty_v4)) == 1
+        assert migrations.schema_version(con) == 4
+
+        assert migrations.migrate_v5(con) == 1
+        assert migrations.schema_version(con) == 5
+
+        assert migrations.migrate_v6(con) == 1
+        assert migrations.schema_version(con) == 6
+    finally:
+        con.close()
