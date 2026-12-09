@@ -7,35 +7,23 @@ the embedded P-42 card spec in that issue body. A licensed
 installer must handle physical work. Current equipment state must be verified,
 not inferred from this document or an expired maintenance date.
 
-## Snapshot: 19 Nov 2026
+## Live operational state
 
-W000 is still open: the portal reports an active, unrecovered event, with the
-last recorded cycles on 11 Nov. No day has qualified for the Stage 1 gate
-since the fault began, and the monitoring record is not proof that a fault has
-cleared - check current portal events, HA history and cron state.
+Point-in-time fault status is **never** tracked in repository prose. Always check live
+telemetry and board state before drawing conclusions or changing job state:
 
-The read-only readers were resumed on 17 Nov (Pass 1 02:00, Pass 2 15:30,
-trial log 08:00, HA sync every 2 m) and the hourly heartbeat resumed on
-19 Nov 08:13, so the system is measuring again. The active-event watcher was
-disabled on 11 Nov 18:15 by owner decision and stays down: that is a known
-monitoring gap, because the heartbeat notices a run that stops, not a new
-portal event.
+- **Portal & store telemetry:** active portal events (`bin/watch.py`), SQLite store
+  (`logs/luxpower.db`), structured run log (`logs/luxpower.log`), and the read-only
+  HTTP status API (`GET /health`, `/status`, `/preflight`, `/trial` in standalone Docker).
+- **Runtime job pauses:** host-mounted `jobs_override.json` (standalone Docker) or
+  deployment cron configuration (legacy host).
+- **Fault & return-to-service tracking:** GitHub Project #4 (`OptimusPrime`) issues
+  `P-62` (battery fault / replacement) and `P-42` (return-to-service runbook).
 
-The SoC/voltage pair is not credible: SoC has read 20.0 % since the W000 event
-on 18 Nov 11:19 while the pack reports 52.4 V (P-63). The HANCHU bank is
-accepted for whole-unit replacement under warranty; the installer is away
-until 28 Nov and no date is booked (P-62).
-
-**Changed 10 Nov 2026:** the event watcher was re-enabled with W000 muted
-(P-61) and the heartbeat's window is now derived from portal state (P-59)
-rather than a dated marker; the watcher was then disabled again on 11 Nov, so
-P-61's suppression is not running at this snapshot. The fault itself is unchanged:
-W000 open since 1 Nov 13:18:23 with an empty `renormalTime`, and no day has
-qualified for the Stage 1 gate since 17 Oct.
-
-**Do not treat an expired outage marker as a recovery or authorisation to run.**
-The optimizer jobs and any Stage 2 writes stay blocked by owner policy until
-Gerald approves return to service after the physical/BMS and liveness checks.
+**Do not treat an expired outage marker or a closed portal alarm as recovery or
+authorisation to run.** Optimizer control writes and Stage 2 execution stay blocked by
+owner policy until explicit return-to-service sign-off after physical/BMS and liveness
+checks.
 
 ## Known-fault window and heartbeat
 

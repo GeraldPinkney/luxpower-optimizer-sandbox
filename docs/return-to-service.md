@@ -139,7 +139,7 @@ Source facts: `src/luxpower/watch.py`, `src/luxpower/ha_sync.py`,
   `luxpower_trial_log.sh` paused in `/opt/data/cron/jobs.json`.
 - If `bin/watch.py` cleared the `W000` mute prematurely while `W000` flapped
   open again, re-mute only with explicit owner approval or leave `bin/watch.py`
-  paused as decided on 11 Nov (`README.md`).
+  paused per owner policy (`docs/outage-lifecycle.md` / `jobs_override.json`).
 
 ---
 
@@ -258,7 +258,8 @@ Source facts: `AGENTS.md`, `README.md`, `src/luxpower/db.py`,
    VALUES ('hanchu-2-2026-11', 'YYYY-MM-DD', 'HANCHU replacement bank');
    ```
 6. Confirm `logs/forecast_plane_groups.json` exists and is readable in
-   `/opt/data/scripts/logs/` (`README.md`: a missing file silently falls back
+   `/opt/data/scripts/logs/` (`docs/planner-and-policy.md`,
+   `docs/adr/0002-fail-closed-ew-forecast-fallback.md`: a missing file falls back
    to `FORECAST_FALLBACK_GROUP` at scale `1.0`).
 7. Run the P-64 store freshness gate by hand:
    ```sh
@@ -291,7 +292,8 @@ Source facts: `AGENTS.md`, `README.md`, `src/luxpower/db.py`,
 ### How to undo
 
 - Fast-forward/reset `/opt/data/scripts` back to the pre-deploy commit on
-  `main` (Hermes git step; see `README.md` rollback notes and `backups/`).
+  `main` (Hermes git step; see `docs/deployment-architecture.md`, `AGENTS.md`,
+  and `backups/`).
 - If the DB was modified and must be reverted, stop writers (`ha_sync.py` etc.)
   briefly, restore `/opt/data/scripts/backups/luxpower.db.pre-rts-YYYYMMDD`
   using `sqlite3 ... ".restore ..."`, and re-check `db.py version`.
