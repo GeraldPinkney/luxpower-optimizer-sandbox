@@ -20,7 +20,6 @@ import contextlib
 import datetime as dt
 import json
 import os
-import pathlib
 import signal
 import sqlite3
 import urllib.parse
@@ -51,10 +50,7 @@ def _utc_now(clock: Callable[[], dt.datetime] | None = None) -> dt.datetime:
 
 
 def _open_ro(path: str) -> sqlite3.Connection:
-    uri = f"{pathlib.Path(os.path.abspath(path)).as_uri()}?mode=ro"
-    con = sqlite3.connect(uri, uri=True, timeout=5.0)
-    con.row_factory = sqlite3.Row
-    return con
+    return ldb.connect_readonly(path, timeout=5.0)
 
 
 def health_payload(

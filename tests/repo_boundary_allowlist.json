@@ -243,6 +243,36 @@
     "owner": "optimizer",
     "reason": "strictly read-only stdlib HTTP server exposing /health, /status, /alerts, /preflight, /trial, /logs (#7)"
   },
+  "src/luxpower/store/__init__.py": {
+    "role": "library",
+    "owner": "optimizer",
+    "reason": "modular SQLite store package exporting connection, migrations, writers, queries, and legacy_import (#12)"
+  },
+  "src/luxpower/store/connection.py": {
+    "role": "library",
+    "owner": "optimizer",
+    "reason": "SQLite store path resolution, pragmas, read-only RFC 8089 opener, and online backup (#12)"
+  },
+  "src/luxpower/store/legacy_import.py": {
+    "role": "library",
+    "owner": "optimizer",
+    "reason": "isolated flat-file CSV/JSON import and parity helpers for store_sample and catchup checks (#12)"
+  },
+  "src/luxpower/store/migrations.py": {
+    "role": "library",
+    "owner": "optimizer",
+    "reason": "SQLite schema version inspection and idempotent v2-v6 migrations (#12)"
+  },
+  "src/luxpower/store/queries.py": {
+    "role": "library",
+    "owner": "optimizer",
+    "reason": "read-only SQLite query helpers used by monitors, trial log, post-analysis, and preflight (#12)"
+  },
+  "src/luxpower/store/writers.py": {
+    "role": "library",
+    "owner": "optimizer",
+    "reason": "SQLite row coercion helpers, table upserts, mirror/write dispatchers, and job_runs ledger writers (#12)"
+  },
   "src/luxpower/trial_heartbeat.py": {
     "role": "library",
     "owner": "optimizer",
@@ -542,6 +572,11 @@
     "role": "test",
     "owner": "optimizer",
     "reason": "migrate/version CLI: per-version behaviour, refusals, lock contention"
+  },
+  "tests/test_store_package.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "modular luxpower.store package API, connect_readonly RFC 8089 URI, handle-leak cleanup, and db.py facade parity (#12)"
   },
   "tests/test_store_read_degraded.py": {
     "role": "test",
