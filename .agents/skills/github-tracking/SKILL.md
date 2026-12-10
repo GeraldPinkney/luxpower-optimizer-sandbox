@@ -36,6 +36,12 @@ gh pr list -R GeraldPinkney/luxpower-optimizer-sandbox --state open
 ### 2. Create an Issue
 Structure the issue body using `.github/ISSUE_TEMPLATE/task.md` (or `bug.md` for defects).
 
+**Issue verification pre-flight (before creating):**
+- Verify every cited file path, line range, symbol name, env var, and CLI flag against `HEAD` (never leave external/dangling IDs like `TASK-NN`).
+- Check existing tests (including subprocess-driven tests like `tests/test_store_cli.py` that in-process `pytest-cov` misses) and SQLite `CHECK` constraints / frozen views (`v_trial_csv`) before claiming missing coverage or new status values.
+- Check actual `tests/fixtures/planner_golden.json` impact accurately (mark the golden checkbox whenever `plan`/`record` keys or PASS_1/PASS_2 inputs change).
+- State one concrete proposed design (or flag an explicit `Option A vs Option B` owner decision) instead of ambiguous "either X or Y" acceptance criteria.
+
 > **Cross-platform quoting rule:** Always pipe multiline issue/PR/comment bodies via stdin using `--body-file -` instead of `--body "..."`, avoiding shell quoting issues on both Bash and PowerShell.
 
 **Bash / zsh:**

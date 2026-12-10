@@ -11,10 +11,12 @@ description: "Single source of truth for Python, data store, time, units, loggin
 - Live dot-state JSONs at the repo root (`.luxpower_sync_state.json`, `.luxpower_heartbeat_state.json`, `.luxpower_alert_mute.json`) are gitignored runtime state.
 - Never use a file hash of `logs/luxpower.db` to prove it is unchanged (WAL checkpointing rewrites bytes on open). Prove unchanged state via per-table row counts through `luxpower.db`.
 - `logs/luxpower.log` is a structured JSONL mirror written via `luxpower.common.log_event()` (5 MB × 3 generations, `LUXPOWER_LOG` / `LUXPOWER_DATA_DIR` / `LUXPOWER_LOG_LEVEL` overrides). It mirrors diagnostics; it never replaces stderr lines or alert bodies.
+- **Frozen `v_trial_csv` contract:** `v_trial_csv` is a frozen 26-column read view (`docs/db/schema_v5.sql`). Expose new grading or trial columns via `trial_log` or `v_trial_grading`, never by altering `v_trial_csv`.
 
 ## Correctness, Units & Time
 - **Fail loud, never fabricate:** Never introduce defaulted fallbacks (10.0 SoC, 0% placeholder, all-entries solar forecast). Reject bad readings, hold last good value, and alert on repetition.
-- **Time handling:** Use `Europe/London` (`ZoneInfo("Europe/London")`) for daily slots and the 02:00 operating-day boundary; store timestamps in UTC. Always inject a clock (`now=`, `today=`) instead of calling `datetime.now()` deep inside logic.
+- **HA change-only recorder semantics:** Home Assistant only records state *changes*, and identical `POST /api/states/` payloads do not advance `last_changed` *or* `last_updated`. Never use HA history gaps or `last_changed`/`last_updated` alone to judge liveness on flat plateaus (100% SoC, 0 W overnight solar, 0 W non-export peak); verify poll freshness via SQLite `soc_history` / `sync_state.last_good_at`.
+- **Time handling:** Use `Europe/London` (`ZoneInfo("Europe/London")`) for daily slots and the 02:00 operating-day boundary; store timestamps in UTC. Always inject a clock (`now=`, `today=`) instead of calling `datetime.now()` deep inside logic. Because subtracting two datetimes sharing the same `ZoneInfo` performs wall-clock subtraction (PEP 495), convert both endpoints to `datetime.UTC` before calling `.total_seconds()` across DST boundaries.
 - **Units & rounding:** kWh to 3 dp, SoC to 1 dp; keep watts vs. watt-hours distinct (`integrate_kwh` exists for that reason).
 - **Forecast parser versioning:** Every history row stamps `forecast_parser_version` and code revision. If forecast semantics change, bump `FORECAST_PARSER_VERSION` explicitly.
 
