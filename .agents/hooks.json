@@ -7,7 +7,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "uv run --no-sync python .agents/hooks/guard_pretool.py",
+            "command": "uv run --no-sync python hooks/guard_pretool.py",
             "timeout": 10
           }
         ]
