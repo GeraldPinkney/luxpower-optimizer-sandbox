@@ -22,12 +22,34 @@ from contextlib import closing
 
 import pytest
 
+from luxpower.store.connection import connect_readonly
+from luxpower.store.migrations import SCHEMA_VERSION, schema_version
+
 SCRIPTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 LIVE = os.environ.get("LUXPOWER_LIVE", "/opt/data/scripts")
 LIVE_DB = os.path.join(LIVE, "logs", "luxpower.db")
-needs_store = pytest.mark.skipif(not os.path.exists(LIVE_DB),
-                                 reason=f"no live store at {LIVE_DB}")
+
+
+def _live_store_skip_reason(db_path: str) -> str | None:
+    """Return a skip reason unless `db_path` exists and is readable at >= SCHEMA_VERSION."""
+    if not os.path.exists(db_path):
+        return f"no live store at {db_path}"
+    try:
+        with closing(connect_readonly(db_path)) as con:
+            ver = schema_version(con)
+    except (sqlite3.Error, OSError) as exc:
+        return f"unreadable live store at {db_path}: {exc}"
+    if ver < SCHEMA_VERSION:
+        return f"live store at {db_path} is schema v{ver} (< v{SCHEMA_VERSION}; run migration)"
+    return None
+
+
+_LIVE_STORE_SKIP_REASON = _live_store_skip_reason(LIVE_DB)
+needs_store = pytest.mark.skipif(
+    _LIVE_STORE_SKIP_REASON is not None,
+    reason=_LIVE_STORE_SKIP_REASON or "",
+)
 
 
 def load(monkeypatch, root=LIVE, db=LIVE_DB):
@@ -231,3 +253,46 @@ def test_stopped_sync_is_reported_before_morning_slots(scheduled_store):
     problems = []
     m.check_freshness(day.replace(hour=8), problems)
     assert len(problems) == 1 and '2-minute sync has stopped' in problems[0], problems
+
+
+# --- offline-safe defaults and live-store schema gate (#66) -----------------------
+
+def test_pytest_ini_excludes_live_and_liveseed_by_default():
+    import configparser
+
+    cfg = configparser.ConfigParser()
+    ini_path = os.path.join(SCRIPTS, "pytest.ini")
+    with open(ini_path, encoding="utf-8") as fh:
+        cfg.read_file(fh)
+    addopts = cfg["pytest"]["addopts"]
+    assert '-m "not live and not liveseed"' in addopts
+
+
+def test_live_store_skip_reason_missing_db_does_not_create_file(tmp_path):
+    missing = tmp_path / "missing.db"
+    reason = _live_store_skip_reason(str(missing))
+    assert reason is not None and "no live store" in reason
+    assert not missing.exists()
+
+
+def test_live_store_skip_reason_skips_pre_v6_store(tmp_path):
+    db = tmp_path / "v5.db"
+    with closing(sqlite3.connect(db)) as con, con:
+        con.execute(f"pragma user_version = {SCHEMA_VERSION - 1}")
+    reason = _live_store_skip_reason(str(db))
+    assert reason is not None
+    assert f"v{SCHEMA_VERSION - 1}" in reason and f"v{SCHEMA_VERSION}" in reason
+
+
+def test_live_store_skip_reason_allows_current_schema_store(tmp_path):
+    db = tmp_path / "v6.db"
+    with closing(sqlite3.connect(db)) as con, con:
+        con.execute(f"pragma user_version = {SCHEMA_VERSION}")
+    assert _live_store_skip_reason(str(db)) is None
+
+
+def test_live_store_skip_reason_skips_corrupt_file(tmp_path):
+    bad = tmp_path / "corrupt.db"
+    bad.write_text("not a sqlite database", encoding="utf-8")
+    reason = _live_store_skip_reason(str(bad))
+    assert reason is not None and "unreadable live store" in reason
