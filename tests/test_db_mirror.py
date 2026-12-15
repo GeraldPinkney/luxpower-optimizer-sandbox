@@ -284,3 +284,60 @@ def test_soc_history_empty_and_invalid_rows(mirror):
     assert mirror.execute("select count(*) from soc_history").fetchone()[0] == 0
     with pytest.raises(RuntimeError):
         ldb.write("soc_history", [{"timestamp": "2026-11-19T12:00:00+00:00", "operating_day": "bad"}])
+
+
+# --- atomic heartbeat/mute replacement (#60) --------------------------------------
+
+def _heartbeat_table_snapshot(con):
+    return con.execute(
+        "select condition_key, alerted_at, resolved_at, meta_json "
+        "from heartbeat_alert_state order by condition_key"
+    ).fetchall()
+
+
+def test_failed_heartbeat_typeerror_leaves_table_unchanged(mirror):
+    lpc.db_mirror_heartbeat({"pass_missing": "2026-11-12T18:05:13+00:00"})
+    ldb.write("mute", [{"key": "W004|Mains failure", "muted_at": "2026-11-10T12:00:00+00:00"}])
+    before = _heartbeat_table_snapshot(mirror)
+
+    with pytest.raises(TypeError):
+        ldb.write("heartbeat", {"new_key": {"unserializable"}})
+
+    assert _heartbeat_table_snapshot(mirror) == before
+    assert ldb.heartbeat_state() == {"pass_missing": "2026-11-12T18:05:13+00:00"}
+
+
+def test_failed_heartbeat_sqlite_error_leaves_table_unchanged(mirror, monkeypatch):
+    from luxpower.store import writers as _writers
+
+    lpc.db_mirror_heartbeat({"pass_missing": "2026-11-12T18:05:13+00:00"})
+    before = _heartbeat_table_snapshot(mirror)
+
+    def _boom(_con, _state):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(_writers, "upsert_heartbeat", _boom)
+    with pytest.raises(RuntimeError):
+        ldb.write("heartbeat", {"new_key": "2026-11-12T19:00:00+00:00"})
+
+    assert _heartbeat_table_snapshot(mirror) == before
+    assert ldb.heartbeat_state() == {"pass_missing": "2026-11-12T18:05:13+00:00"}
+
+
+def test_failed_mute_sqlite_error_leaves_table_unchanged(mirror, monkeypatch):
+    from luxpower.store import writers as _writers
+
+    lpc.db_mirror_heartbeat({"pass_missing": "2026-11-12T18:05:13+00:00"})
+    ldb.write("mute", [{"key": "W004|Mains failure", "muted_at": "2026-11-10T12:00:00+00:00"}])
+    before = _heartbeat_table_snapshot(mirror)
+
+    def _boom(_con, _mutes):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(_writers, "upsert_mute", _boom)
+    with pytest.raises(RuntimeError):
+        ldb.write("mute", [{"key": "W005|Other", "muted_at": "2026-11-11T12:00:00+00:00"}])
+
+    assert _heartbeat_table_snapshot(mirror) == before
+    assert ldb.mutes() == [{"key": "W004|Mains failure", "muted_at": "2026-11-10T12:00:00+00:00"}]
+    assert ldb.heartbeat_state() == {"pass_missing": "2026-11-12T18:05:13+00:00"}

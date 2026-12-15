@@ -263,7 +263,6 @@ def replace_heartbeat(con: sqlite3.Connection, state: dict[str, Any] | None) -> 
                 (row["condition_key"],),
             )
             dropped += 1
-    con.commit()
     return upsert_heartbeat(con, state), dropped
 
 
@@ -320,7 +319,6 @@ def replace_mutes(con: sqlite3.Connection, mutes: Any) -> tuple[int, int]:
                 (row["condition_key"],),
             )
             dropped += 1
-    con.commit()
     return upsert_mute(con, mutes), dropped
 
 
