@@ -20,6 +20,7 @@ module in `src/luxpower/` can import it without circular dependencies.
 
 from __future__ import annotations
 
+import math
 import os
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -52,6 +53,9 @@ DEFAULT_ALERTS_FILENAME = "alerts.jsonl"
 DEFAULT_ALERTS_FILE = os.path.join(DEFAULT_DATA_DIR, DEFAULT_ALERTS_FILENAME)
 DEFAULT_STATUS_FILENAME = "status.json"
 DEFAULT_STATUS_FILE = os.path.join(DEFAULT_DATA_DIR, DEFAULT_STATUS_FILENAME)
+DEFAULT_ALERT_STATE_FILENAME = "alert_state.json"
+DEFAULT_ALERT_STATE_FILE = os.path.join(DEFAULT_DATA_DIR, DEFAULT_ALERT_STATE_FILENAME)
+DEFAULT_ALERT_COOLDOWN_S = 6.0 * 3600.0
 
 DEFAULT_HA_ENV_FILE = "/opt/data/.homeassistant.env"
 DEFAULT_LUX_ENV_FILE = "/opt/data/.luxpower.env"
@@ -268,6 +272,32 @@ def status_path(path: str | None = None) -> str:
         ("LUXPOWER_DATA_DIR",),
         DEFAULT_STATUS_FILENAME,
     )
+
+
+def alert_state_path(path: str | None = None) -> str:
+    """Atomic per-job alert dedupe state (`LUXPOWER_ALERT_STATE_FILE` > `DATA_DIR/alert_state.json`)."""
+    return _resolve(
+        path,
+        "LUXPOWER_ALERT_STATE_FILE",
+        None,
+        DEFAULT_ALERT_STATE_FILE,
+        ("LUXPOWER_DATA_DIR",),
+        DEFAULT_ALERT_STATE_FILENAME,
+    )
+
+
+def alert_cooldown_seconds() -> float:
+    """Push-alert dedupe cooldown in seconds (`LUXPOWER_ALERT_COOLDOWN_S`, default 6h)."""
+    raw = _env("LUXPOWER_ALERT_COOLDOWN_S")
+    if not raw:
+        return DEFAULT_ALERT_COOLDOWN_S
+    try:
+        value = float(raw)
+    except ValueError:
+        return DEFAULT_ALERT_COOLDOWN_S
+    if not math.isfinite(value) or value < 0:
+        return DEFAULT_ALERT_COOLDOWN_S
+    return value
 
 
 def ha_notify_service() -> str | None:

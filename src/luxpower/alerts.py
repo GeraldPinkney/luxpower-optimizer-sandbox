@@ -38,6 +38,8 @@ ALERTS_BACKUPS = 3
 MAX_ALERT_MESSAGE_CHARS = 4000
 DISPATCH_TIMEOUT_S = 10.0
 VALID_SEVERITIES = ("INFO", "WARNING", "ERROR")
+DEFAULT_ALERT_COOLDOWN_S = _cfg.DEFAULT_ALERT_COOLDOWN_S
+SKIPPED_LOCKED_ALERT_THRESHOLD = 3
 
 
 def _utc_now(now: dt.datetime | None) -> dt.datetime:
@@ -340,6 +342,7 @@ def emit_alert(
     ha_env: dict[str, str] | None = None,
     webhook_url: str | None = None,
     opener: Callable[..., Any] | None = None,
+    dispatch_push: bool = True,
 ) -> dict[str, Any]:
     """Persist alert to `alerts.jsonl`, dispatch optional sinks, and log to `luxpower.log`."""
     record = build_alert_record(
@@ -351,24 +354,297 @@ def emit_alert(
         code_version=code_version,
         now=now,
     )
+    if not dispatch_push:
+        record["push_suppressed"] = True
     appended = append_alert(record, path=alerts_file)
-    ha_res = dispatch_ha_notify(record, service=ha_service, ha_env=ha_env, opener=opener)
-    wh_res = dispatch_webhook(record, url=webhook_url, opener=opener)
+    if dispatch_push:
+        ha_res = dispatch_ha_notify(record, service=ha_service, ha_env=ha_env, opener=opener)
+        wh_res = dispatch_webhook(record, url=webhook_url, opener=opener)
+    else:
+        ha_res = {"configured": False, "ok": True, "skipped": True, "suppressed": True}
+        wh_res = {"configured": False, "ok": True, "skipped": True, "suppressed": True}
     lpc.log_event(
         record["severity"],
         "alert_emitted",
         job_id=job_id,
         exit_code=exit_code,
         appended=appended,
+        push_suppressed=True if not dispatch_push else None,
         ha_notified=bool(ha_res.get("configured") and ha_res.get("ok")),
         webhook_notified=bool(wh_res.get("configured") and wh_res.get("ok")),
     )
     return {
         "record": record,
         "appended": appended,
+        "push_suppressed": not dispatch_push,
         "ha_notify": ha_res,
         "webhook": wh_res,
     }
+
+
+def _atomic_write_json_unlocked(target: str, payload_obj: dict[str, Any], *, prefix: str) -> None:
+    """Write UTF-8 LF JSON atomically via tempfile + fsync + os.replace (caller holds lock)."""
+    parent = os.path.dirname(os.path.abspath(target)) or "."
+    payload = json.dumps(payload_obj, indent=2, default=str, ensure_ascii=False) + "\n"
+    tmp_name: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="\n",
+            dir=parent,
+            prefix=prefix,
+            suffix=".tmp",
+            delete=False,
+        ) as tf:
+            tmp_name = tf.name
+            tf.write(payload)
+            tf.flush()
+            os.fsync(tf.fileno())
+        if os.name != "nt":
+            with contextlib.suppress(OSError):
+                os.chmod(tmp_name, 0o644)
+        os.replace(tmp_name, target)
+        tmp_name = None
+    finally:
+        if tmp_name and os.path.exists(tmp_name):
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_name)
+
+
+def _load_alert_state_unlocked(target: str) -> dict[str, dict[str, dict[str, Any]]]:
+    """Read `alert_state.json` under lock, degrading corrupt/missing files to empty state."""
+    if not os.path.isfile(target):
+        return {}
+    try:
+        raw = json.loads(pathlib.Path(target).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        lpc.log_event("WARNING", "alert_state_corrupt", error_type=type(exc).__name__)
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    jobs_raw = raw.get("jobs")
+    if not isinstance(jobs_raw, dict):
+        return {}
+    cleaned: dict[str, dict[str, dict[str, Any]]] = {}
+    for jid, classes in jobs_raw.items():
+        if not isinstance(jid, str) or not isinstance(classes, dict):
+            continue
+        clean_classes: dict[str, dict[str, Any]] = {}
+        for fclass, ep in classes.items():
+            if isinstance(fclass, str) and isinstance(ep, dict):
+                clean_classes[fclass] = dict(ep)
+        if clean_classes:
+            cleaned[jid] = clean_classes
+    return cleaned
+
+
+def _no_alert_decision() -> dict[str, Any]:
+    return {
+        "action": "none",
+        "dispatch_push": False,
+        "push_suppressed": False,
+        "failure_class": None,
+        "count": 0,
+        "suppressed_since_last_push": 0,
+        "recovered_classes": [],
+        "recovered_count": 0,
+    }
+
+
+def _evaluate_cooldown_episode(
+    ep: dict[str, Any],
+    *,
+    fclass: str,
+    now_dt: dt.datetime,
+    now_iso: str,
+    effective_cooldown: float,
+) -> dict[str, Any]:
+    """Update an already-alerted episode and decide whether push dispatch is suppressed."""
+    last_notified_dt = ldb.parse_ts(ep.get("last_notified_at"))
+    elapsed = (
+        (now_dt - last_notified_dt).total_seconds()
+        if last_notified_dt is not None
+        else effective_cooldown
+    )
+    if elapsed < effective_cooldown:
+        ep["suppressed_count"] = int(ep.get("suppressed_count", 0)) + 1
+        return {
+            "action": "emit",
+            "dispatch_push": False,
+            "push_suppressed": True,
+            "failure_class": fclass,
+            "count": int(ep["count"]),
+            "suppressed_since_last_push": int(ep["suppressed_count"]),
+            "recovered_classes": [],
+            "recovered_count": 0,
+        }
+
+    prior_suppressed = int(ep.get("suppressed_count", 0))
+    ep["last_notified_at"] = now_iso
+    ep["suppressed_count"] = 0
+    return {
+        "action": "emit",
+        "dispatch_push": True,
+        "push_suppressed": False,
+        "failure_class": fclass,
+        "count": int(ep["count"]),
+        "suppressed_since_last_push": prior_suppressed,
+        "recovered_classes": [],
+        "recovered_count": 0,
+    }
+
+
+def evaluate_job_alert_state(
+    job_id: str,
+    status: str,
+    *,
+    now: dt.datetime | None = None,
+    state_file: str | None = None,
+    cooldown_s: float | None = None,
+) -> dict[str, Any]:
+    """Update per-(job_id, failure_class) dedupe state atomically and decide alert action.
+
+    Releases the state file lock before returning so callers never hold it across
+    HTTP push dispatches.
+    """
+    if status not in ("failed", "timeout", "skipped_locked", "ok"):
+        return _no_alert_decision()
+
+    target = _cfg.alert_state_path(state_file)
+    parent = os.path.dirname(os.path.abspath(target)) or "."
+    now_dt = _utc_now(now)
+    now_iso = _utc_z(now_dt)
+    effective_cooldown = (
+        _cfg.alert_cooldown_seconds() if cooldown_s is None else max(0.0, float(cooldown_s))
+    )
+
+    os.makedirs(parent, exist_ok=True)
+    with lpc._file_lock(target + ".lock"):
+        if status == "ok" and not os.path.isfile(target):
+            return _no_alert_decision()
+
+        jobs = _load_alert_state_unlocked(target)
+
+        if status == "ok":
+            job_episodes = jobs.pop(job_id, None)
+            if not job_episodes:
+                return _no_alert_decision()
+            _atomic_write_json_unlocked(target, {"version": 1, "jobs": jobs}, prefix=".alert_state.")
+            recovered = sorted(
+                fc for fc, ep in job_episodes.items() if isinstance(ep, dict) and bool(ep.get("alerted"))
+            )
+            if not recovered:
+                return _no_alert_decision()
+            total_count = sum(int(job_episodes[fc].get("count", 0)) for fc in recovered)
+            return {
+                "action": "recover",
+                "dispatch_push": True,
+                "push_suppressed": False,
+                "failure_class": None,
+                "count": 0,
+                "suppressed_since_last_push": 0,
+                "recovered_classes": recovered,
+                "recovered_count": total_count,
+            }
+
+        job_episodes = jobs.setdefault(job_id, {})
+
+        if status in ("failed", "timeout"):
+            fclass = status
+            locked_ep = job_episodes.get("skipped_locked")
+            if isinstance(locked_ep, dict) and not locked_ep.get("alerted"):
+                job_episodes.pop("skipped_locked", None)
+
+            ep = job_episodes.get(fclass)
+            if not isinstance(ep, dict) or not ep.get("alerted"):
+                ep = {
+                    "first_seen_at": now_iso,
+                    "last_seen_at": now_iso,
+                    "last_notified_at": now_iso,
+                    "count": 1,
+                    "suppressed_count": 0,
+                    "alerted": True,
+                }
+                job_episodes[fclass] = ep
+                _atomic_write_json_unlocked(target, {"version": 1, "jobs": jobs}, prefix=".alert_state.")
+                return {
+                    "action": "emit",
+                    "dispatch_push": True,
+                    "push_suppressed": False,
+                    "failure_class": fclass,
+                    "count": 1,
+                    "suppressed_since_last_push": 0,
+                    "recovered_classes": [],
+                    "recovered_count": 0,
+                }
+
+            ep["last_seen_at"] = now_iso
+            ep["count"] = int(ep.get("count", 0)) + 1
+            decision = _evaluate_cooldown_episode(
+                ep,
+                fclass=fclass,
+                now_dt=now_dt,
+                now_iso=now_iso,
+                effective_cooldown=effective_cooldown,
+            )
+            _atomic_write_json_unlocked(target, {"version": 1, "jobs": jobs}, prefix=".alert_state.")
+            return decision
+
+        # status == "skipped_locked"
+        fclass = "skipped_locked"
+        ep = job_episodes.get(fclass)
+        if not isinstance(ep, dict):
+            ep = {
+                "first_seen_at": now_iso,
+                "last_seen_at": now_iso,
+                "last_notified_at": None,
+                "count": 0,
+                "suppressed_count": 0,
+                "alerted": False,
+            }
+            job_episodes[fclass] = ep
+
+        ep["last_seen_at"] = now_iso
+        ep["count"] = int(ep.get("count", 0)) + 1
+
+        if not ep.get("alerted"):
+            if int(ep["count"]) < SKIPPED_LOCKED_ALERT_THRESHOLD:
+                _atomic_write_json_unlocked(target, {"version": 1, "jobs": jobs}, prefix=".alert_state.")
+                return {
+                    "action": "none",
+                    "dispatch_push": False,
+                    "push_suppressed": False,
+                    "failure_class": fclass,
+                    "count": int(ep["count"]),
+                    "suppressed_since_last_push": 0,
+                    "recovered_classes": [],
+                    "recovered_count": 0,
+                }
+            ep["alerted"] = True
+            ep["last_notified_at"] = now_iso
+            ep["suppressed_count"] = 0
+            _atomic_write_json_unlocked(target, {"version": 1, "jobs": jobs}, prefix=".alert_state.")
+            return {
+                "action": "emit",
+                "dispatch_push": True,
+                "push_suppressed": False,
+                "failure_class": fclass,
+                "count": int(ep["count"]),
+                "suppressed_since_last_push": 0,
+                "recovered_classes": [],
+                "recovered_count": 0,
+            }
+
+        decision = _evaluate_cooldown_episode(
+            ep,
+            fclass=fclass,
+            now_dt=now_dt,
+            now_iso=now_iso,
+            effective_cooldown=effective_cooldown,
+        )
+        _atomic_write_json_unlocked(target, {"version": 1, "jobs": jobs}, prefix=".alert_state.")
+        return decision
 
 
 def write_status_snapshot(snapshot: dict[str, Any], *, path: str | None = None) -> bool:
