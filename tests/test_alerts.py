@@ -630,3 +630,341 @@ def test_alerts_dispatch_transport_errors_and_edge_cases(tmp_path, monkeypatch):
     bad_db.write_bytes(b"corrupt")
     st = alerts._read_db_status_ro(str(bad_db))
     assert st["db_present"] is True and st["schema_version"] == 0
+
+
+# --- Issues #63 & #88: job-failure dedupe, recovery alerts, and skipped_locked ----
+
+def _setup_runner_env(tmp_path, monkeypatch):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(exist_ok=True)
+    db_file = data_dir / "luxpower.db"
+    con = ldb.connect(str(db_file))
+    try:
+        ldb.ensure_schema(con)
+    finally:
+        con.close()
+
+    monkeypatch.setenv("LUXPOWER_DATA_DIR", str(data_dir))
+    monkeypatch.delenv("LUXPOWER_ALERTS_FILE", raising=False)
+    monkeypatch.delenv("LUXPOWER_STATUS_FILE", raising=False)
+    monkeypatch.delenv("LUXPOWER_ALERT_STATE_FILE", raising=False)
+    monkeypatch.delenv("LUXPOWER_ALERT_COOLDOWN_S", raising=False)
+    monkeypatch.delenv("LUXPOWER_HA_NOTIFY_SERVICE", raising=False)
+    monkeypatch.setenv("LUXPOWER_ALERT_WEBHOOK_URL", "https://hooks.example.test/dedupe")
+    return data_dir, db_file
+
+
+def test_job_runner_dedupes_repeated_failures_and_emits_single_recovery(tmp_path, monkeypatch):
+    from luxpower import alerts
+    from luxpower import job_runner as jr
+
+    data_dir, db_file = _setup_runner_env(tmp_path, monkeypatch)
+    monkeypatch.setenv("LUXPOWER_HA_NOTIFY_SERVICE", "notify.mobile_app_test")
+    pushed: list[dict] = []
+    ha_pushed: list[dict] = []
+
+    def fake_webhook(record, **kwargs):
+        pushed.append(dict(record))
+        return {"configured": True, "ok": True, "status_code": 200}
+
+    def fake_ha_notify(record, **kwargs):
+        ha_pushed.append(dict(record))
+        return {"configured": True, "ok": True, "status_code": 200}
+
+    monkeypatch.setattr(alerts, "dispatch_webhook", fake_webhook)
+    monkeypatch.setattr(alerts, "dispatch_ha_notify", fake_ha_notify)
+
+    fail_script = tmp_path / "fail.py"
+    fail_script.write_text("import sys; print('ha publish error', file=sys.stderr); sys.exit(1)\n", encoding="utf-8")
+    ok_script = tmp_path / "ok.py"
+    ok_script.write_text("pass\n", encoding="utf-8")
+
+    fail_sched = str(_make_sched(tmp_path, fail_script, alert_on_stdout=False))
+    t0 = dt.datetime(2026, 12, 15, 8, 0, tzinfo=dt.UTC)
+
+    # Tick 1 (T+0m): first failure fires push + appends audit record
+    assert jr.run_job(
+        "demo_job",
+        schedule_path=fail_sched,
+        override_path=str(tmp_path / "none.json"),
+        db_path=str(db_file),
+        locks_dir=str(data_dir / "locks"),
+        now=t0,
+        allow_external_scripts=True,
+    ) == 1
+    assert len(pushed) == 1
+    assert pushed[0]["severity"] == "ERROR"
+    assert len(alerts.read_alerts(limit=20)) == 1
+    assert (data_dir / "alert_state.json").is_file()
+
+    # Ticks 2 & 3 (T+2m, T+4m): suppressed push inside 6h cooldown, but still audited to alerts.jsonl
+    for offset_min in (2, 4):
+        assert jr.run_job(
+            "demo_job",
+            schedule_path=fail_sched,
+            override_path=str(tmp_path / "none.json"),
+            db_path=str(db_file),
+            locks_dir=str(data_dir / "locks"),
+            now=t0 + dt.timedelta(minutes=offset_min),
+            allow_external_scripts=True,
+        ) == 1
+    assert len(pushed) == 1, "repeated failures within 6h cooldown must not re-fire push notifications"
+    assert len(ha_pushed) == 1, "ha_notify must also be suppressed during 6h cooldown"
+    audit = alerts.read_alerts(limit=20)
+    assert len(audit) == 3, "every failure must still append an audit record to alerts.jsonl"
+    assert audit[0].get("push_suppressed") is True
+
+    # Tick 4 (T+6h1m): cooldown elapsed -> re-fires push notification
+    assert jr.run_job(
+        "demo_job",
+        schedule_path=fail_sched,
+        override_path=str(tmp_path / "none.json"),
+        db_path=str(db_file),
+        locks_dir=str(data_dir / "locks"),
+        now=t0 + dt.timedelta(hours=6, minutes=1),
+        allow_external_scripts=True,
+    ) == 1
+    assert len(pushed) == 2
+    assert len(alerts.read_alerts(limit=20)) == 4
+
+    # Tick 5 (T+6h3m): transitions back to ok -> emits single INFO recovery alert & clears state
+    ok_sched = str(_make_sched(tmp_path, ok_script, alert_on_stdout=False))
+    assert jr.run_job(
+        "demo_job",
+        schedule_path=ok_sched,
+        override_path=str(tmp_path / "none.json"),
+        db_path=str(db_file),
+        locks_dir=str(data_dir / "locks"),
+        now=t0 + dt.timedelta(hours=6, minutes=3),
+        allow_external_scripts=True,
+    ) == 0
+    assert len(pushed) == 3
+    assert pushed[-1]["severity"] == "INFO"
+    assert pushed[-1]["status"] == "ok"
+    assert "recovered" in pushed[-1]["message"].lower()
+
+    # Tick 6 (T+6h5m): subsequent ok emits nothing
+    assert jr.run_job(
+        "demo_job",
+        schedule_path=ok_sched,
+        override_path=str(tmp_path / "none.json"),
+        db_path=str(db_file),
+        locks_dir=str(data_dir / "locks"),
+        now=t0 + dt.timedelta(hours=6, minutes=5),
+        allow_external_scripts=True,
+    ) == 0
+    assert len(pushed) == 3
+    assert len(alerts.read_alerts(limit=20)) == 5
+
+
+def test_job_runner_dedupe_per_failure_class_cooldown_env_and_corrupt_state(tmp_path, monkeypatch):
+    from luxpower import alerts
+    from luxpower import job_runner as jr
+
+    data_dir, db_file = _setup_runner_env(tmp_path, monkeypatch)
+    monkeypatch.setenv("LUXPOWER_ALERT_COOLDOWN_S", "60")
+    pushed: list[dict] = []
+
+    monkeypatch.setattr(
+        alerts,
+        "dispatch_webhook",
+        lambda record, **kwargs: (pushed.append(dict(record)) or {"configured": True, "ok": True}),
+    )
+
+    fail_script = tmp_path / "fail.py"
+    fail_script.write_text("import sys; sys.exit(2)\n", encoding="utf-8")
+    slow_script = tmp_path / "slow.py"
+    slow_script.write_text("import time; time.sleep(5)\n", encoding="utf-8")
+    ok_script = tmp_path / "ok.py"
+    ok_script.write_text("pass\n", encoding="utf-8")
+
+    t0 = dt.datetime(2026, 12, 15, 9, 0, tzinfo=dt.UTC)
+
+    # Corrupt state file must degrade cleanly and not mask child exit code
+    (data_dir / "alert_state.json").write_text("{corrupt json", encoding="utf-8")
+    assert jr.run_job(
+        "demo_job",
+        schedule_path=str(_make_sched(tmp_path, fail_script, alert_on_stdout=False)),
+        override_path=str(tmp_path / "none.json"),
+        db_path=str(db_file),
+        locks_dir=str(data_dir / "locks"),
+        now=t0,
+        allow_external_scripts=True,
+    ) == 2
+    assert len(pushed) == 1
+    assert not list(data_dir.glob(".alert_state.*.tmp"))
+
+    # Distinct failure_class ("timeout") for the same job fires immediately even within cooldown of "failed"
+    assert jr.run_job(
+        "demo_job",
+        schedule_path=str(_make_sched(tmp_path, slow_script, alert_on_stdout=False, timeout_s=0.15)),
+        override_path=str(tmp_path / "none.json"),
+        db_path=str(db_file),
+        locks_dir=str(data_dir / "locks"),
+        now=t0 + dt.timedelta(seconds=10),
+        allow_external_scripts=True,
+    ) == 124
+    assert len(pushed) == 2
+
+    # Second timeout within 60s cooldown is suppressed; after 60s cooldown re-fires
+    assert jr.run_job(
+        "demo_job",
+        schedule_path=str(_make_sched(tmp_path, slow_script, alert_on_stdout=False, timeout_s=0.15)),
+        override_path=str(tmp_path / "none.json"),
+        db_path=str(db_file),
+        locks_dir=str(data_dir / "locks"),
+        now=t0 + dt.timedelta(seconds=25),
+        allow_external_scripts=True,
+    ) == 124
+    assert len(pushed) == 2
+
+    assert jr.run_job(
+        "demo_job",
+        schedule_path=str(_make_sched(tmp_path, slow_script, alert_on_stdout=False, timeout_s=0.15)),
+        override_path=str(tmp_path / "none.json"),
+        db_path=str(db_file),
+        locks_dir=str(data_dir / "locks"),
+        now=t0 + dt.timedelta(seconds=75),
+        allow_external_scripts=True,
+    ) == 124
+    assert len(pushed) == 3
+
+    # Returning to ok clears both open failure classes with a single INFO recovery alert
+    assert jr.run_job(
+        "demo_job",
+        schedule_path=str(_make_sched(tmp_path, ok_script, alert_on_stdout=False)),
+        override_path=str(tmp_path / "none.json"),
+        db_path=str(db_file),
+        locks_dir=str(data_dir / "locks"),
+        now=t0 + dt.timedelta(seconds=90),
+        allow_external_scripts=True,
+    ) == 0
+    assert len(pushed) == 4
+    assert pushed[-1]["severity"] == "INFO"
+
+
+def test_job_runner_alert_on_stdout_remains_exempt_from_failure_dedupe(tmp_path, monkeypatch):
+    from luxpower import alerts
+    from luxpower import job_runner as jr
+
+    data_dir, db_file = _setup_runner_env(tmp_path, monkeypatch)
+    pushed: list[dict] = []
+
+    monkeypatch.setattr(
+        alerts,
+        "dispatch_webhook",
+        lambda record, **kwargs: (pushed.append(dict(record)) or {"configured": True, "ok": True}),
+    )
+
+    warn_script = tmp_path / "warn.py"
+    warn_script.write_text("print('TRIAL HEARTBEAT [soc_stale]: frozen')\n", encoding="utf-8")
+    sched = str(_make_sched(tmp_path, warn_script, alert_on_stdout=True))
+    t0 = dt.datetime(2026, 12, 15, 10, 0, tzinfo=dt.UTC)
+
+    for idx in range(3):
+        assert jr.run_job(
+            "demo_job",
+            schedule_path=sched,
+            override_path=str(tmp_path / "none.json"),
+            db_path=str(db_file),
+            locks_dir=str(data_dir / "locks"),
+            now=t0 + dt.timedelta(minutes=idx * 2),
+            allow_external_scripts=True,
+        ) == 0
+    assert len(pushed) == 3, "alert_on_stdout must remain exempt from job-failure dedupe"
+
+
+def test_job_runner_skipped_locked_alerts_on_third_tick_dedupes_and_recovers(tmp_path, monkeypatch):
+    import contextlib
+
+    from luxpower import alerts
+    from luxpower import job_runner as jr
+
+    data_dir, db_file = _setup_runner_env(tmp_path, monkeypatch)
+    pushed: list[dict] = []
+
+    monkeypatch.setattr(
+        alerts,
+        "dispatch_webhook",
+        lambda record, **kwargs: (pushed.append(dict(record)) or {"configured": True, "ok": True}),
+    )
+
+    ok_script = tmp_path / "ok.py"
+    ok_script.write_text("pass\n", encoding="utf-8")
+    sched = str(_make_sched(tmp_path, ok_script, alert_on_stdout=False))
+    t0 = dt.datetime(2026, 12, 15, 11, 0, tzinfo=dt.UTC)
+
+    @contextlib.contextmanager
+    def _locked(_path):
+        yield False
+
+    orig_try_lock = jr.try_job_lock
+    monkeypatch.setattr(jr, "try_job_lock", _locked)
+
+    # 2 consecutive skipped_locked ticks followed by ok -> NO alert and NO spurious recovery
+    for offset in (0, 2):
+        assert jr.run_job(
+            "demo_job",
+            schedule_path=sched,
+            override_path=str(tmp_path / "none.json"),
+            db_path=str(db_file),
+            locks_dir=str(data_dir / "locks"),
+            now=t0 + dt.timedelta(minutes=offset),
+            allow_external_scripts=True,
+        ) == 0
+    assert pushed == []
+    assert alerts.read_alerts(limit=20) == []
+
+    monkeypatch.setattr(jr, "try_job_lock", orig_try_lock)
+    assert jr.run_job(
+        "demo_job",
+        schedule_path=sched,
+        override_path=str(tmp_path / "none.json"),
+        db_path=str(db_file),
+        locks_dir=str(data_dir / "locks"),
+        now=t0 + dt.timedelta(minutes=4),
+        allow_external_scripts=True,
+    ) == 0
+    assert pushed == []
+    assert alerts.read_alerts(limit=20) == []
+
+    # 3 consecutive skipped_locked ticks -> alert fires on tick 3; tick 4 suppresses push but audits
+    monkeypatch.setattr(jr, "try_job_lock", _locked)
+    for idx, offset in enumerate((10, 12, 14, 16), start=1):
+        assert jr.run_job(
+            "demo_job",
+            schedule_path=sched,
+            override_path=str(tmp_path / "none.json"),
+            db_path=str(db_file),
+            locks_dir=str(data_dir / "locks"),
+            now=t0 + dt.timedelta(minutes=offset),
+            allow_external_scripts=True,
+        ) == 0
+        if idx < 3:
+            assert pushed == []
+            assert alerts.read_alerts(limit=20) == []
+        elif idx == 3:
+            assert len(pushed) == 1
+            assert pushed[0]["severity"] == "WARNING"
+            assert pushed[0]["status"] == "skipped_locked"
+            assert len(alerts.read_alerts(limit=20)) == 1
+        else:
+            assert len(pushed) == 1, "4th skipped_locked tick must be suppressed by cooldown"
+            audit = alerts.read_alerts(limit=20)
+            assert len(audit) == 2
+            assert audit[0].get("push_suppressed") is True
+
+    # Lock releases and job returns ok -> single INFO recovery alert
+    monkeypatch.setattr(jr, "try_job_lock", orig_try_lock)
+    assert jr.run_job(
+        "demo_job",
+        schedule_path=sched,
+        override_path=str(tmp_path / "none.json"),
+        db_path=str(db_file),
+        locks_dir=str(data_dir / "locks"),
+        now=t0 + dt.timedelta(minutes=18),
+        allow_external_scripts=True,
+    ) == 0
+    assert len(pushed) == 2
+    assert pushed[-1]["severity"] == "INFO"
+    assert "recovered" in pushed[-1]["message"].lower()

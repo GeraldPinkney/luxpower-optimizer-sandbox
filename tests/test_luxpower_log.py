@@ -317,3 +317,87 @@ def test_db_warn_once_mirrors_directly_via_luxpower_logging(log_dir, monkeypatch
     records = [r for r in lines(log_dir / "luxpower.log") if r["event"] == "store_warning"]
     assert len(records) == 1
     assert records[0]["message"] == "synthetic store warning for #11"
+
+
+# --- Issue #88: POSIX fcntl._file_lock LOCK_NB polling and timeout ----------------
+
+def _fake_fcntl(flock_fn):
+    return types.SimpleNamespace(LOCK_EX=2, LOCK_NB=4, LOCK_UN=8, flock=flock_fn)
+
+
+def test_file_lock_posix_retries_contention_then_succeeds(log_dir, monkeypatch):
+    calls = []
+
+    def fake_flock(_fh, flags):
+        calls.append(flags)
+        if flags & 2 and len([c for c in calls if c & 2]) < 3:
+            raise BlockingIOError(errno.EAGAIN, "locked by sibling worker")
+
+    monkeypatch.setattr(lp_log, "fcntl", _fake_fcntl(fake_flock))
+    monkeypatch.setattr(lp_log.time, "sleep", lambda _s: None)
+    assert lpc.log_event("INFO", "posix_retry") is True
+    assert calls == [2 | 4, 2 | 4, 2 | 4, 8]
+    assert [r["event"] for r in lines(log_dir / "luxpower.log")] == ["posix_retry"]
+
+
+def test_file_lock_posix_timeout_raises_timeout_error_and_log_event_returns_false(log_dir, monkeypatch):
+    clock = {"now": 0.0}
+    unlocks = []
+    seen_flags = []
+
+    def fake_monotonic():
+        clock["now"] += 1.0
+        return clock["now"]
+
+    def always_locked(_fh, flags):
+        seen_flags.append(flags)
+        if flags & 2:
+            raise OSError(errno.EWOULDBLOCK, "persistent posix contention")
+        unlocks.append(flags)
+
+    monkeypatch.setattr(lp_log, "fcntl", _fake_fcntl(always_locked))
+    monkeypatch.setattr(lp_log.time, "monotonic", fake_monotonic)
+    monkeypatch.setattr(lp_log.time, "sleep", lambda _s: None)
+
+    lock_path = str(log_dir / "direct.lock")
+    with pytest.raises(TimeoutError), lp_log._file_lock(lock_path, timeout=2.0):
+        raise AssertionError("must not enter locked body on timeout")
+    assert all(f == (2 | 4) for f in seen_flags)
+    assert unlocks == []
+
+    # log_event catches TimeoutError (OSError subclass) and returns False cleanly without writing
+    assert lpc.log_event("ERROR", "posix_timeout") is False
+    assert unlocks == []
+    assert lines(log_dir / "luxpower.log") == []
+
+
+@pytest.mark.skipif(lp_log.fcntl is None, reason="POSIX fcntl only")
+def test_file_lock_posix_real_cross_process_timeout(log_dir):
+    import time
+
+    lock_file = log_dir / "held.lock"
+    ready_file = log_dir / "held.ready"
+    holder = textwrap.dedent(
+        f"""
+        import fcntl, pathlib, time
+        with open({str(lock_file)!r}, "a", encoding="utf-8") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            pathlib.Path({str(ready_file)!r}).write_text("ready", encoding="utf-8")
+            time.sleep(5)
+        """
+    )
+    proc = subprocess.Popen([sys.executable, "-c", holder])
+    try:
+        deadline = time.monotonic() + 5.0
+        while not ready_file.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert ready_file.exists(), "lock holder subprocess did not acquire lock"
+
+        t0 = time.monotonic()
+        with pytest.raises(TimeoutError), lp_log._file_lock(str(lock_file), timeout=0.05):
+            raise AssertionError("must not proceed unlocked")
+        elapsed = time.monotonic() - t0
+        assert elapsed < 1.5, f"_file_lock took too long to time out: {elapsed:.2f}s"
+    finally:
+        proc.terminate()
+        proc.wait(timeout=5)

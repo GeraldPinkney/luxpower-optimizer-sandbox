@@ -87,11 +87,22 @@ def _file_lock(lock_path: str, timeout: float = 10.0) -> Iterator[None]:
     """Exclusive cross-process file lock: POSIX fcntl.flock, Windows msvcrt fallback."""
     if fcntl is not None:
         with open(lock_path, "a", encoding="utf-8") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            deadline = time.monotonic() + max(0.0, float(timeout))
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError as exc:
+                    if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK):
+                        raise
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(f"timed out waiting for lock {lock_path}") from exc
+                    time.sleep(0.005)
             try:
                 yield
             finally:
-                fcntl.flock(lock, fcntl.LOCK_UN)
+                with contextlib.suppress(OSError):
+                    fcntl.flock(lock, fcntl.LOCK_UN)
         return
     if msvcrt is not None:
         flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_BINARY", 0)

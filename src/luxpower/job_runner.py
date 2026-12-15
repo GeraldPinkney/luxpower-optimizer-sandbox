@@ -472,31 +472,67 @@ def _maybe_emit_alert_and_refresh_status(
     job_id = str(job["id"])
     try:
         if status in ("failed", "timeout"):
+            decision = _alerts.evaluate_job_alert_state(job_id, status, now=finished_dt)
             body = (
                 stderr_tail.strip()
                 or stdout_tail.strip()
                 or f"job {job_id} exited with status={status} exit_code={exit_code}"
             )
-            _alerts.emit_alert(
-                job_id=job_id,
-                severity="ERROR",
-                message=body,
-                exit_code=exit_code,
-                status=status,
-                code_version=code_ver,
-                now=finished_dt,
-            )
-        elif status == "ok" and job.get("alert_on_stdout") and stdout_tail.strip():
-            body = stdout_tail.strip()
-            _alerts.emit_alert(
-                job_id=job_id,
-                severity=_classify_stdout_severity(body),
-                message=body,
-                exit_code=exit_code,
-                status=status,
-                code_version=code_ver,
-                now=finished_dt,
-            )
+            if decision["action"] == "emit":
+                _alerts.emit_alert(
+                    job_id=job_id,
+                    severity="ERROR",
+                    message=body,
+                    exit_code=exit_code,
+                    status=status,
+                    code_version=code_ver,
+                    now=finished_dt,
+                    dispatch_push=bool(decision["dispatch_push"]),
+                )
+        elif status == "skipped_locked":
+            decision = _alerts.evaluate_job_alert_state(job_id, status, now=finished_dt)
+            if decision["action"] == "emit":
+                count = int(decision.get("count", _alerts.SKIPPED_LOCKED_ALERT_THRESHOLD))
+                body = (
+                    f"job {job_id} skipped_locked for {count} consecutive ticks "
+                    "(previous run still holding lock)"
+                )
+                _alerts.emit_alert(
+                    job_id=job_id,
+                    severity="WARNING",
+                    message=body,
+                    exit_code=exit_code,
+                    status=status,
+                    code_version=code_ver,
+                    now=finished_dt,
+                    dispatch_push=bool(decision["dispatch_push"]),
+                )
+        elif status == "ok":
+            decision = _alerts.evaluate_job_alert_state(job_id, status, now=finished_dt)
+            if decision["action"] == "recover":
+                classes = ", ".join(decision.get("recovered_classes") or ())
+                rec_count = int(decision.get("recovered_count", 0))
+                _alerts.emit_alert(
+                    job_id=job_id,
+                    severity="INFO",
+                    message=f"job {job_id} recovered (cleared {classes}; {rec_count} failed tick(s))",
+                    exit_code=exit_code,
+                    status=status,
+                    code_version=code_ver,
+                    now=finished_dt,
+                    dispatch_push=True,
+                )
+            if job.get("alert_on_stdout") and stdout_tail.strip():
+                body = stdout_tail.strip()
+                _alerts.emit_alert(
+                    job_id=job_id,
+                    severity=_classify_stdout_severity(body),
+                    message=body,
+                    exit_code=exit_code,
+                    status=status,
+                    code_version=code_ver,
+                    now=finished_dt,
+                )
     except Exception as exc:  # noqa: BLE001 - alert failure must not mask child result
         lpc.log_event("ERROR", "job_runner_alert_error", job_id=job_id, error_type=type(exc).__name__)
 
