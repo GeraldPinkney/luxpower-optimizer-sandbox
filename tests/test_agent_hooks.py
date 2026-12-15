@@ -39,9 +39,23 @@ def test_hooks_json_schema_and_matchers():
                 commands.append(handler["command"])
 
     assert pre_tool_matchers, "expected at least one PreToolUse hook"
-    for tool_name in ("write_file", "edit_file", "write_to_file", "replace_file_content", "run_command"):
+    for tool_name in (
+        "write_file",
+        "edit_file",
+        "write_to_file",
+        "replace_file_content",
+        "multi_replace_file_content",
+        "apply_patch",
+        "patch_file",
+        "delete_file",
+        "run_command",
+    ):
         assert any(re.search(pattern, tool_name) for pattern in pre_tool_matchers), (
             f"no PreToolUse matcher covers tool {tool_name!r}"
+        )
+    for readonly_tool in ("read_file", "view_file", "grep_search", "find_by_name", "list_dir"):
+        assert not any(re.search(pattern, readonly_tool) for pattern in pre_tool_matchers), (
+            f"read-only tool {readonly_tool!r} must not match PreToolUse hook"
         )
     assert any("guard_pretool.py" in cmd for cmd in commands)
     assert GUARD_SCRIPT.is_file()
@@ -121,12 +135,14 @@ def test_guard_denies_forbidden_commands(cmd, monkeypatch):
         "gh pr create -R GeraldPinkney/luxpower-optimizer-sandbox --base main --head issue-21",
         "gh pr merge 22 -R GeraldPinkney/luxpower-optimizer-sandbox --rebase --delete-branch",
         "gh issue close 21 -R GeraldPinkney/luxpower-optimizer-sandbox",
+        "bash -lc 'git push origin issue-53-pretool-guard-hardening'",
+        "uv run gh pr merge 22 -R GeraldPinkney/luxpower-optimizer-sandbox --rebase",
     ],
 )
-def test_guard_forces_approval_on_remote_sandbox_mutations(cmd):
+def test_guard_requests_approval_on_remote_sandbox_mutations(cmd):
     guard = _load_guard_module()
     result = guard.evaluate({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}})
-    assert result["decision"] == "force_ask"
+    assert result["decision"] == "ask"
 
 
 @pytest.mark.parametrize(
@@ -161,14 +177,123 @@ def test_guard_cli_stdin_stdout_contract():
     assert out["decision"] == "deny"
 
 
-def test_guard_cli_handles_empty_or_invalid_stdin_safely():
+@pytest.mark.parametrize("raw_stdin", ["not-json", "", "   ", "[]"])
+def test_guard_cli_fails_closed_on_empty_or_invalid_stdin(raw_stdin):
     proc = subprocess.run(
         [sys.executable, str(GUARD_SCRIPT)],
-        input="not-json",
+        input=raw_stdin,
         capture_output=True,
         text=True,
         check=False,
     )
     assert proc.returncode == 0, proc.stderr
     out = json.loads(proc.stdout)
-    assert out["decision"] == "allow"
+    assert out["decision"] == "force_ask"
+
+
+# --- Issue #53: wrapper unwrapping, shell .env scanning, mutating tools, fail-closed ---
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "bash -lc 'git push upstream main'",
+        'sh -c "git push -u upstream issue-53"',
+        "uv run git push upstream main",
+        "env FOO=1 git remote set-url upstream https://example.com/repo.git",
+        "bash -ec 'gh pr create -R GeraldPinkney/luxpower-optimizer --title test'",
+        "python3 -c \"import subprocess; subprocess.run(['git', 'push', 'upstream', 'main'])\"",
+        "python -c \"import os; os.system('git push upstream main')\"",
+        "bash -lc 'uv run python tests/test_planner_golden.py --update'",
+        "uv run --no-sync python -c \"import subprocess; subprocess.run(['gh', 'issue', 'close', '1', '-R', 'GeraldPinkney/luxpower-optimizer'])\"",
+    ],
+)
+def test_guard_denies_wrapped_forbidden_commands(cmd, monkeypatch):
+    monkeypatch.delenv("LUXPOWER_ALLOW_FIXTURE_EDIT", raising=False)
+    guard = _load_guard_module()
+    result = guard.evaluate({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}})
+    assert result["decision"] == "deny", f"expected deny for wrapped command: {cmd!r} -> {result}"
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "cat /opt/data/.luxpower.env",
+        "cp /opt/data/.luxpower.env ./.env",
+        "head -n 5 .env",
+        "tail -n 2 .env.local",
+        "grep TOKEN /opt/data/.homeassistant.env",
+        "rg TOKEN /opt/data/.homeassistant.env",
+        "cat /secrets/luxpower.env",
+        "ls /secrets",
+        "bash -lc 'cat /opt/data/.nextcloud_dav.env'",
+        "python3 -c \"print(open('/opt/data/.luxpower.env').read())\"",
+        'git commit -m "$(cat /opt/data/.luxpower.env)"',
+        "echo SECRET=1 > .env",
+        "source /opt/data/.homeassistant.env",
+        "git grep --no-index TOKEN /opt/data/.luxpower.env",
+    ],
+)
+def test_guard_denies_shell_secret_env_access(cmd):
+    guard = _load_guard_module()
+    result = guard.evaluate({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}})
+    assert result["decision"] == "deny", f"expected deny for secret command: {cmd!r} -> {result}"
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "cat .env.example",
+        "cp .env.example .env.template",
+        'git grep ".luxpower.env"',
+        'git grep -n "HA_ENV_FILE"',
+        r'rg "\.homeassistant\.env" src tests',
+        r'rg -n "\.env" docs/',
+        'git commit -m "chore(hooks): block .env secret reads and upstream pushes"',
+        'git commit -m "chore(hooks): block git push upstream and test_planner_golden.py --update"',
+        "gh issue comment 53 -R GeraldPinkney/luxpower-optimizer-sandbox --body-file - <<'EOF'\n"
+        "No .env* edits or upstream pushes.\nEOF",
+    ],
+)
+def test_guard_allows_safe_env_example_and_repo_searches(cmd):
+    guard = _load_guard_module()
+    result = guard.evaluate({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}})
+    assert result == {"decision": "allow"}, f"unexpected block on safe command: {cmd!r} -> {result}"
+
+
+def test_guard_covers_multi_replace_apply_patch_and_delete_file(monkeypatch):
+    monkeypatch.delenv("LUXPOWER_ALLOW_FIXTURE_EDIT", raising=False)
+    guard = _load_guard_module()
+
+    assert guard.evaluate(
+        {"toolCall": {"name": "multi_replace_file_content", "args": {"TargetFile": "tests/fixtures/planner_golden.json"}}}
+    )["decision"] == "deny"
+    assert guard.evaluate(
+        {"toolCall": {"name": "multi_replace_file_content", "args": {"TargetFile": ".env"}}}
+    )["decision"] == "deny"
+    assert guard.evaluate(
+        {"toolCall": {"name": "multi_replace_file_content", "args": {"TargetFile": "src/luxpower/alerts.py"}}}
+    ) == {"decision": "allow"}
+
+    fixture_patch = "*** Begin Patch\n*** Update File: tests/fixtures/planner_golden.json\n@@\n-1\n+2\n*** End Patch\n"
+    assert guard.evaluate({"toolCall": {"name": "apply_patch", "args": {"Patch": fixture_patch}}})["decision"] == "deny"
+
+    env_patch = "*** Begin Patch\n*** Add File: .env.local\n+SECRET=1\n*** End Patch\n"
+    assert guard.evaluate({"toolCall": {"name": "apply_patch", "args": {"patch": env_patch}}})["decision"] == "deny"
+
+    safe_patch = "*** Begin Patch\n*** Update File: src/luxpower/alerts.py\n@@\n-a\n+b\n*** End Patch\n"
+    assert guard.evaluate({"toolCall": {"name": "apply_patch", "args": {"Patch": safe_patch}}}) == {"decision": "allow"}
+
+    assert guard.evaluate(
+        {"toolCall": {"name": "delete_file", "args": {"Path": "/opt/data/.luxpower.env"}}}
+    )["decision"] == "deny"
+
+
+def test_guard_fails_closed_on_unknown_tool_or_missing_edit_path():
+    guard = _load_guard_module()
+
+    assert guard.evaluate({"toolCall": {"name": "mystery_mutator", "args": {"Path": "src/a.py"}}})["decision"] == "force_ask"
+    assert guard.evaluate({"toolCall": {"name": "apply_patch", "args": {}}})["decision"] == "force_ask"
+    assert guard.evaluate({"toolCall": {"name": "write_file", "args": {}}})["decision"] == "force_ask"
+    assert guard.evaluate({})["decision"] == "force_ask"
+    assert guard.evaluate({"toolCall": "not-a-dict"})["decision"] == "force_ask"
