@@ -269,10 +269,11 @@ def append_row(row):
 def read_logged_row(day):
     """Return the stored row for an operating day, or None.
 
-    A day can legitimately have more than one row: `--force` re-measures a day
-    and appends. The newest measurement is the authoritative one, so take the
-    last match - and say so on stderr, because a silently ambiguous row is how
-    a trial report ends up quoting stale numbers.
+    In the SQLite store, `trial_log.operating_day` is the PRIMARY KEY (`WITHOUT
+    ROWID`), so `--force` re-measures a day and replaces the stored row in place
+    via `ON CONFLICT(operating_day) DO UPDATE`. The multi-row fallback below is
+    kept purely defensively (e.g. if a test or legacy source yields multiple
+    matching rows), selecting the newest entry and warning on stderr.
     """
     rows = _rows_from_store()
     if rows is None:

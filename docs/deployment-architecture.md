@@ -297,12 +297,14 @@ apply these three changes to Hermes at cutover:
      `container_log_watchdog.py`, `backup_watchdog.py`,
      `container_update_check.py`, `kitchen_panel_watch.py`) and Hermes's
      prompt-only jobs (daily kanban review, Nextcloud log reviews).
-   - **Recommended dead-man check:** Add a single lightweight read-only observer
-     job in Hermes (e.g. every 10–15 minutes) that polls
-     `GET http://luxpower-optimizer:8080/health` and `/alerts?since=...` over
-     `luxpower-monitor` and alerts via Hermes's chat channel (e.g. Telegram/WhatsApp)
-     on non-`200`, connection failure, or timeout (or use the host `docker inspect`
-     fallback in `deploy/README.md` if running without Hermes).
+   - **Mandatory dead-man observer (required before Step C retirement):** Add a
+     single lightweight read-only observer job in Hermes (e.g. every 10–15 minutes)
+     that polls `GET http://luxpower-optimizer:8080/health` and `/alerts?since=...`
+     over `luxpower-monitor` and alerts via Hermes's chat channel (e.g.
+     Telegram/WhatsApp) on non-`200`, connection failure, or timeout (or deploy
+     the host `docker inspect` fallback in `deploy/README.md` if running without
+     Hermes). This matches §2.4 item 5 and `deploy/README.md` and must pass a
+     controlled test alert before Step C retires the 14 legacy solar jobs.
 
 3. **Hermes prompts, skills & runbooks:**
    - Update any Hermes prompt or skill that previously inspected
@@ -319,17 +321,40 @@ apply these three changes to Hermes at cutover:
 1. Copy `/opt/data/scripts/logs/luxpower.db` via online backup into a temporary
    staging folder `/opt/data/luxpower-shadow/luxpower.db` and copy
    `forecast_plane_groups.json` into `/opt/data/luxpower-shadow-cfg/`.
-2. Run schema migration against the shadow DB:
+2. **Verify shadow bind mounts first** (never run Compose without overriding
+   `LUXPOWER_HOST_DATA_DIR` and `LUXPOWER_HOST_CONFIG_DIR`, or `deploy/docker-compose.yml`
+   will default to the live `/opt/data/luxpower` and `/opt/data/luxpower-cfg` directories):
    ```sh
-   docker compose -f deploy/docker-compose.yml run --rm luxpower-optimizer migrate
+   LUXPOWER_HOST_DATA_DIR=/opt/data/luxpower-shadow \
+   LUXPOWER_HOST_CONFIG_DIR=/opt/data/luxpower-shadow-cfg \
+     docker compose -f deploy/docker-compose.yml config | grep -E '/opt/data/luxpower'
+   ```
+   Confirm the rendered volume mounts point strictly to
+   `/opt/data/luxpower-shadow:/data` and `/opt/data/luxpower-shadow-cfg:/config:ro`
+   (and `/opt/data/luxpower-secrets:/secrets:ro`), with zero references to
+   `/opt/data/luxpower:/data` or `/opt/data/luxpower-cfg:/config`.
+3. Run schema migration against the shadow DB using the same explicit overrides:
+   ```sh
+   LUXPOWER_HOST_DATA_DIR=/opt/data/luxpower-shadow \
+   LUXPOWER_HOST_CONFIG_DIR=/opt/data/luxpower-shadow-cfg \
+     docker compose -f deploy/docker-compose.yml run --rm luxpower-optimizer migrate
    ```
    Confirm `schema v6 (expected v6)` and `PRAGMA integrity_check;` = `ok`.
-3. Run one-shot read-only checks against the shadow copy (`preflight`, `status_server`
-   smoke check, `ZoneInfo("Europe/London")`, `ssh` connectivity check to Pi,
-   HA REST read, LuxPower portal read).
-4. Tear down shadow stack and remove `/opt/data/luxpower-shadow*`.
+4. Run one-shot read-only checks against the shadow copy with the same overrides
+   (`preflight`, `status_server` smoke check, `ZoneInfo("Europe/London")`, `ssh`
+   connectivity check to Pi, HA REST read, LuxPower portal read, and optional
+   dead-man observer test against the shadow container):
+   ```sh
+   LUXPOWER_HOST_DATA_DIR=/opt/data/luxpower-shadow \
+   LUXPOWER_HOST_CONFIG_DIR=/opt/data/luxpower-shadow-cfg \
+     docker compose -f deploy/docker-compose.yml run --rm luxpower-optimizer preflight
+   ```
+5. Tear down shadow stack and remove `/opt/data/luxpower-shadow*`.
 
 #### Step B: Live Switchover
+Perform live switchover inside a documented §4.2/§4.3 quiet window
+(`10:00–15:20` or `16:00–20:55` Europe/London) so no daily pass (`00:10`,
+`02:00`, `08:00`, `09:00–09:40`, `15:30`, `21:05`, `22:30`) is in flight.
 1. **Pause all 14 solar jobs in Hermes** (`/opt/data/cron/jobs.json`) and wait
    ~2 minutes for any in-flight `ha_sync.py` to exit cleanly.
 2. **Take a clean online backup of the live SQLite store:**
@@ -362,22 +387,36 @@ apply these three changes to Hermes at cutover:
    - `GET /status` shows expected `git_sha`, `bank_epoch`, and fresh `ha_sync`
      within 2 minutes (`ok: true`, `published: 7`).
    - `docker compose -f deploy/docker-compose.yml run --rm luxpower-optimizer preflight` reports expected status.
-8. **Apply Hermes changes (Section 3.2):** recreate Hermes container with the
-   `luxpower-monitor` network and `/opt/data/luxpower:/mnt/luxpower:ro` mount;
-   verify Hermes can `curl -sf http://luxpower-optimizer:8080/health` and read
+8. **Apply Hermes changes & enable mandatory dead-man observer (Section 3.2):**
+   recreate Hermes container with the `luxpower-monitor` network and
+   `/opt/data/luxpower:/mnt/luxpower:ro` mount; verify Hermes can
+   `curl -sf http://luxpower-optimizer:8080/health` and read
    `/mnt/luxpower/luxpower.log`, while confirming writes to `/mnt/luxpower` fail
-   with `Read-only file system`.
+   with `Read-only file system`. Deploy the mandatory external dead-man observer
+   (Hermes observer job or host `docker inspect` fallback).
 
-#### Step C: 24-Hour Burn-In & Retirement
-1. Observe one full daily cycle (`00:10` → `02:00` → `08:00` → `09:00` → `09:20`
-   → `09:40` → `15:30` → `21:05` → `22:30` Europe/London):
+#### Step C: Burn-In & Legacy Solar Job Retirement
+1. **Complete one full burn-in cycle** after switchover — explicitly defined as
+   **one full contiguous `00:10 → 22:30` Europe/London operating day** (`00:10`
+   → `02:00` → `08:00` → `09:00` → `09:20` → `09:40` → `15:30` → `21:05` →
+   `22:30`) **plus the next-day `08:00` `trial_log` and `09:40`
+   `verify_daily_catchup` runs** (for example, switching over during a
+   `10:00–15:20` or `16:00–20:55` quiet window on Day 0 means observing all of
+   Day 1 `00:10 → 22:30` through Day 2 `09:40`):
    - `job_runs` in `luxpower.db` records clean `exit_code = 0` runs for all
-     enabled jobs.
+     enabled jobs across the full cycle.
    - Kitchen Pi kiosk (`solar_kiosk.html`) and Nextcloud dashboard
      (`luxpower_dashboard.html`) update on schedule.
-   - `verify_daily_catchup` passes with zero problems.
-   - Alert delivery verified via a controlled test alert.
-2. Delete the 14 disabled solar job entries from Hermes's `/opt/data/cron/jobs.json`.
+   - Next-day `08:00` `trial_log` and `09:40` `verify_daily_catchup` pass with
+     zero problems.
+   - Container alert delivery is verified via a controlled test alert.
+   - **Mandatory dead-man observer test alert is verified** (against the shadow
+     container in Step A or the newly cut-over container in Step B/C — confirming
+     an external notification fires when `/health` is unreachable or non-`200`).
+2. Only after every item above is green, delete the **14 disabled solar job
+   entries** from Hermes's `/opt/data/cron/jobs.json` (**preserving** the 5
+   non-solar jobs listed in §3.2 — including `backup_watchdog.py` and
+   `container_log_watchdog.py` — plus the mandatory dead-man observer).
 3. Remove legacy solar files from `/opt/data/scripts/` (leaving only the non-solar
    shims if still required by Hermes) and **archive `GeraldPinkney/luxpower-optimizer`**
    on GitHub as read-only historical reference.
