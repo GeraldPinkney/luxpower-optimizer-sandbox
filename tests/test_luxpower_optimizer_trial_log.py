@@ -115,6 +115,67 @@ def test_an_empty_series_flags_the_whole_window():
     assert kwh == 0.0 and held == 3600.0, "empty series -> 0 kWh and full window flagged"
 
 
+def test_integrate_kwh_clips_pre_start_boundary_state():
+    """Issue #104 repro: HA boundary state before start carries forward from start without pre-start energy."""
+    start = utc(2026, 10, 15, 15, 30)
+    end = utc(2026, 10, 15, 16, 30)
+    samples = [(utc(2026, 10, 15, 14, 0), 1000.0), (utc(2026, 10, 15, 16, 0), 0.0)]
+    kwh, held = t.integrate_kwh(samples, start, end)
+    assert kwh == 0.5
+    assert held == 3600.0
+
+    # Multiple pre-start samples: earlier pre-start intervals are ignored completely.
+    multi = [(utc(2026, 10, 15, 13, 0), 5000.0), *samples]
+    assert t.integrate_kwh(multi, start, end) == (0.5, 3600.0)
+
+    # Single pre-start sample carries across the full window.
+    single = [(utc(2026, 10, 15, 14, 0), 500.0)]
+    assert t.integrate_kwh(single, start, end) == (0.5, 3600.0)
+
+
+def test_integrate_kwh_clips_post_end_overshoot():
+    """Issue #104 repro: intervals extending past end must stop at end."""
+    start = utc(2026, 10, 15, 15, 30)
+    end = utc(2026, 10, 15, 16, 30)
+    samples = [(utc(2026, 10, 15, 15, 59), 1000.0), (utc(2026, 10, 15, 16, 59), 0.0)]
+    kwh, held = t.integrate_kwh(samples, start, end)
+    assert kwh == pytest.approx(0.517, abs=0.001)
+    assert held == 3600.0
+
+
+def test_integrate_kwh_all_samples_after_end_flags_full_window():
+    start = utc(2026, 10, 15, 15, 30)
+    end = utc(2026, 10, 15, 16, 30)
+    samples = [(utc(2026, 10, 15, 17, 0), 2000.0), (utc(2026, 10, 15, 18, 0), 0.0)]
+    assert t.integrate_kwh(samples, start, end) == (0.0, 3600.0)
+
+    # Even on a short window below MAX_SAMPLE_GAP_S, zero in-window coverage flags the full span.
+    short_end = utc(2026, 10, 15, 15, 40)
+    assert t.integrate_kwh(samples, start, short_end) == (0.0, 600.0)
+
+
+def test_integrate_kwh_head_gap_held_seconds_policy():
+    """Uncovered head gaps > MAX_SAMPLE_GAP_S count in held_s; short <= 15m head offsets do not."""
+    start = utc(2026, 10, 15, 15, 30)
+    end = utc(2026, 10, 15, 16, 30)
+
+    # 30-min uncovered head gap followed by dense 5-min samples -> 1800s held, 0.5 kWh.
+    dense_late = [
+        (utc(2026, 10, 15, 16, m), 1000.0) for m in range(0, 30, 5)
+    ]
+    kwh, held = t.integrate_kwh(dense_late, start, end)
+    assert kwh == pytest.approx(0.5, abs=0.001)
+    assert held == 1800.0
+
+    # 5-min uncovered head offset followed by dense 5-min samples -> 0s held.
+    dense_near = [
+        (start + datetime.timedelta(minutes=m), 1000.0) for m in range(5, 60, 5)
+    ]
+    kwh2, held2 = t.integrate_kwh(dense_near, start, end)
+    assert kwh2 == pytest.approx(55.0 / 60.0, abs=0.001)
+    assert held2 == 0.0
+
+
 # --- 2. SoC history lookups ------------------------------------------------------
 
 def test_soc_history_lookups():
