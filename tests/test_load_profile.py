@@ -130,3 +130,16 @@ def test_the_profile_is_keyed_by_plain_hour_integers(monkeypatch):
     profile = _profile(monkeypatch, [])
     assert sorted(profile) == list(range(24))
     assert all(type(k) is int for k in profile)
+
+
+def test_load_profile_defaults_to_europe_london_during_bst(monkeypatch):
+    """When tz=None during BST, 14:00-15:00 UTC must bucket into London hour 15, not UTC hour 14."""
+    now_utc = datetime.datetime(2026, 7, 16, 12, 0, tzinfo=datetime.UTC)
+    data = [
+        (datetime.datetime(2026, 7, 15, 14, 0, tzinfo=datetime.UTC), 2000.0),
+        (datetime.datetime(2026, 7, 15, 14, 30, tzinfo=datetime.UTC), 2000.0),
+    ]
+    _samples(monkeypatch, data)
+    profile = opt.get_historical_load_profile({}, days=1, now=now_utc)
+    assert profile[15] == pytest.approx(2.0, abs=0.01)
+    assert profile[14] == opt.DEFAULT_HOURLY_LOAD_KWH[14]

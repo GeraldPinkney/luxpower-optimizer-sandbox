@@ -193,3 +193,59 @@ def test_fault_duration_agrees_with_computed_hours_for_closed_records():
         rec = by_id[eid]
         computed = fw.overlap_hours([rec], span_start, span_end)
         assert round(computed, 2) == float(rec["faultDuration"]) == expected_duration
+
+
+@pytest.mark.parametrize(
+    ("day", "expected_hours"),
+    [
+        (datetime.date(2026, 3, 28), 23.0),  # 02:00 Mar 28 GMT -> 02:00 Mar 29 BST = 23h
+        (datetime.date(2026, 10, 24), 25.0),  # 02:00 Oct 24 BST -> 02:00 Oct 25 GMT = 25h
+    ],
+)
+@pytest.mark.parametrize("tz_aware", [True, False])
+def test_overlap_hours_uses_true_elapsed_time_across_london_dst(day, expected_hours, tz_aware):
+    """Operating day 02:00->02:00 is 23h on 2026-03-28 and 25h on 2026-10-24 in Europe/London."""
+    tz = ZoneInfo("Europe/London") if tz_aware else None
+    start = datetime.datetime.combine(day, datetime.time(2, 0), tzinfo=tz)
+    end = datetime.datetime.combine(day + datetime.timedelta(days=1), datetime.time(2, 0), tzinfo=tz)
+    open_event = [
+        {
+            "id": "dst1",
+            "event": "W000",
+            "status": "OPEN",
+            "startTime": f"{day.isoformat()} 00:00:00",
+            "renormalTime": "",
+        }
+    ]
+    assert fw.overlap_hours(open_event, start, end) == pytest.approx(expected_hours, abs=1e-6)
+
+
+def test_autumn_rollback_crossing_event_uses_fold1_for_renormal_time():
+    """Naive portal event 01:50 (BST, fold=0) -> 01:10 (GMT, fold=1) on 2026-10-25 is 20 minutes."""
+    london = ZoneInfo("Europe/London")
+    start = datetime.datetime(2026, 10, 24, 2, 0, tzinfo=london)
+    end = datetime.datetime(2026, 10, 25, 2, 0, tzinfo=london)
+    events = [
+        {
+            "id": "fold1",
+            "event": "W000",
+            "startTime": "2026-10-25 01:50:00",
+            "renormalTime": "2026-10-25 01:10:00",
+        }
+    ]
+    assert fw.overlap_hours(events, start, end) == pytest.approx(20.0 / 60.0, abs=1e-6)
+
+
+def test_naive_portal_timestamps_parse_as_london_even_with_utc_window():
+    """During BST, naive portal '16:00-17:00' is 15:00-16:00 UTC even when bounds are UTC-aware."""
+    start = datetime.datetime(2026, 7, 15, 15, 0, tzinfo=datetime.UTC)
+    end = datetime.datetime(2026, 7, 15, 16, 0, tzinfo=datetime.UTC)
+    events = [
+        {
+            "id": "bst1",
+            "event": "W000",
+            "startTime": "2026-07-15 16:00:00",
+            "renormalTime": "2026-07-15 17:00:00",
+        }
+    ]
+    assert fw.overlap_hours(events, start, end) == pytest.approx(1.0, abs=1e-6)

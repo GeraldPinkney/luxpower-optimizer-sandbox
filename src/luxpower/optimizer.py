@@ -267,7 +267,7 @@ def get_historical_load_profile(ha_env, days=28, recent_days=7, recent_weight=0.
     """
     if now is None:
         now = datetime.datetime.now(datetime.UTC)
-    local_tz = tz or datetime.datetime.now().astimezone().tzinfo
+    local_tz = tz or lpc.LONDON_TZ
     start = now - datetime.timedelta(days=days)
     try:
         samples = lpc.fetch_history(ha_env, "sensor.luxpower_home_consumption", start, now)
@@ -286,7 +286,12 @@ def get_historical_load_profile(ha_env, days=28, recent_days=7, recent_weight=0.
         d = today - datetime.timedelta(days=day_offset)
         for h in range(24):
             w_start, w_end = lpc.window_bounds(d, h, h + 1, tz=local_tz)
-            in_window = [(ts, v) for ts, v in samples if w_start <= ts.astimezone(local_tz) < w_end]
+            w_start_utc = w_start.astimezone(datetime.UTC)
+            w_end_utc = w_end.astimezone(datetime.UTC)
+            in_window = [
+                (ts, v) for ts, v in samples
+                if w_start_utc <= ts.astimezone(datetime.UTC) < w_end_utc
+            ]
             if len(in_window) < 2:
                 continue
             kwh, _ = lpc.integrate_kwh(in_window, w_start, w_end)
@@ -402,7 +407,7 @@ def get_hourly_solar_forecast(ha_env, day=None, return_detail=False):
     deterministic P-46/P-65 filtering, scaling, and AC capping to
     ``luxpower.planner.parse_forecast_entries``.
     """
-    day = day or datetime.datetime.now().astimezone().date()
+    day = day or datetime.datetime.now(lpc.LONDON_TZ).date()
     group_name, group_spec = load_forecast_group()
     base_detail = {"day": str(day), "group": group_name, "entries": {}}
     if group_spec.get("fallback"):

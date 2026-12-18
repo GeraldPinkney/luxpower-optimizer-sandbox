@@ -240,6 +240,13 @@ publish_mqtt_sensor = _ha.publish_mqtt_sensor
 update_ha_sensor = _ha.update_ha_sensor
 
 
+def _elapsed_seconds(start: datetime.datetime, end: datetime.datetime) -> float:
+    """True elapsed seconds between two datetimes, safe across ZoneInfo DST transitions (PEP 495)."""
+    if start.tzinfo is not None and end.tzinfo is not None:
+        return (end.astimezone(datetime.UTC) - start.astimezone(datetime.UTC)).total_seconds()
+    return (end - start).total_seconds()
+
+
 def integrate_kwh(samples, start, end):
     """Zero-order-hold integrate a W sensor over [start, end) -> (kWh, held_seconds).
 
@@ -250,17 +257,17 @@ def integrate_kwh(samples, start, end):
     total_wh = 0.0
     held_s = 0.0
     if not samples:
-        return 0.0, (end - start).total_seconds()
+        return 0.0, _elapsed_seconds(start, end)
     prev = None
     for ts, val in samples:
         if prev is not None:
-            dt = (ts - prev[0]).total_seconds()
+            dt = _elapsed_seconds(prev[0], ts)
             if dt > MAX_SAMPLE_GAP_S:
                 held_s += dt
             total_wh += prev[1] * dt / 3600.0
         prev = (ts, val)
     if prev is not None:
-        tail = (end - prev[0]).total_seconds()
+        tail = _elapsed_seconds(prev[0], end)
         if tail > 0:
             if tail > MAX_SAMPLE_GAP_S:
                 held_s += tail
@@ -320,12 +327,12 @@ def default_operating_day(now=None):
 
 
 def window_bounds(day, start_hour, end_hour, tz=None):
-    """(start, end) datetimes for an hour window.
+    """(start, end) datetimes for an hour window (default Europe/London).
 
     Handles both wrap cases: end_hour 24 means midnight the next day, and an end
     at or before the start means the window crosses midnight.
     """
-    tz = tz or datetime.datetime.now().astimezone().tzinfo
+    tz = tz or LONDON_TZ
     start = datetime.datetime.combine(day, datetime.time(start_hour, 0), tzinfo=tz)
     end_day = day
     if end_hour >= 24:

@@ -400,8 +400,8 @@ def test_fetch_data_solar_forecast_integration(monkeypatch, tmp_path):
     # Stamps are LOCAL, not "+00:00": the forecast path buckets by
     # lpc.local_hour(), so a UTC literal puts the rows at 11 and 12 under BST
     # and this test would start failing every March.
-    today = datetime.datetime.now().astimezone().date()
-    local_tz = datetime.datetime.now().astimezone().tzinfo
+    today = datetime.datetime.now(ZoneInfo("Europe/London")).date()
+    local_tz = ZoneInfo("Europe/London")
 
     def _stamp(hour):
         return datetime.datetime.combine(today, datetime.time(hour),

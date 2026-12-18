@@ -6,13 +6,22 @@ trial_heartbeat) can share one definition without import cycles.
 from __future__ import annotations
 
 import datetime
+from zoneinfo import ZoneInfo
 
 KNOWN_FAULT_CODES = ("W000",)
 FAULT_DAY_HOURS = 1.0
+LONDON_TZ = ZoneInfo("Europe/London")
 
 
-def _parse_local_dt(raw, tzinfo=None):
-    """Parse a portal naive local timestamp, aligning tzinfo when provided."""
+def _as_aware(dt: datetime.datetime, tzinfo: datetime.tzinfo) -> datetime.datetime:
+    """Attach `tzinfo` to naive datetimes (fold=0); preserve existing tzinfo."""
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=tzinfo, fold=0)
+    return dt
+
+
+def _parse_local_dt(raw, tzinfo=LONDON_TZ):
+    """Parse a portal timestamp; naive portal stamps default to `tzinfo` (fold=0)."""
     if raw is None or not isinstance(raw, str):
         return None
     text = raw.strip()
@@ -23,10 +32,17 @@ def _parse_local_dt(raw, tzinfo=None):
     except ValueError:
         return None
     if tzinfo is not None and dt.tzinfo is None:
-        return dt.replace(tzinfo=tzinfo)
+        return dt.replace(tzinfo=tzinfo, fold=0)
     if tzinfo is None and dt.tzinfo is not None:
         return dt.replace(tzinfo=None)
     return dt
+
+
+def _is_ambiguous_local(dt: datetime.datetime) -> bool:
+    """True when `dt` falls in a repeated DST fallback hour (fold=0 and fold=1 offsets differ)."""
+    if dt.tzinfo is None:
+        return False
+    return dt.replace(fold=0).utcoffset() != dt.replace(fold=1).utcoffset()
 
 
 def _event_id(event) -> str:
@@ -40,10 +56,20 @@ def _event_id(event) -> str:
 
 
 def _contributing_overlaps(events, start, end):
-    """Return list of (hours, ev_start, event_id, code) for matching events."""
-    if not events or end <= start:
+    """Return list of (hours, ev_start_utc, event_id, code) for matching events.
+
+    Naive window bounds and naive portal timestamps default to Europe/London
+    (fold=0). If a naive `renormalTime` lands in an ambiguous autumn fallback
+    hour with `ev_end <= ev_start`, fold=1 is tried so events spanning the
+    02:00 BST -> 01:00 GMT rollback are measured accurately. All comparisons and
+    elapsed-time subtractions run in UTC to avoid PEP 495 wall-clock drift.
+    """
+    if not events:
         return []
-    tz = start.tzinfo if start.tzinfo is not None else end.tzinfo
+    start_utc = _as_aware(start, LONDON_TZ).astimezone(datetime.UTC)
+    end_utc = _as_aware(end, LONDON_TZ).astimezone(datetime.UTC)
+    if end_utc <= start_utc:
+        return []
     out = []
     for event in events:
         if not isinstance(event, dict):
@@ -51,24 +77,30 @@ def _contributing_overlaps(events, start, end):
         code = str(event.get("event") or "").strip()
         if code not in KNOWN_FAULT_CODES:
             continue
-        ev_start = _parse_local_dt(event.get("startTime"), tzinfo=tz)
+        ev_start = _parse_local_dt(event.get("startTime"), tzinfo=LONDON_TZ)
         if ev_start is None:
             continue
+        ev_start_utc = ev_start.astimezone(datetime.UTC)
         renorm_raw = event.get("renormalTime")
         if renorm_raw is None or (isinstance(renorm_raw, str) and renorm_raw.strip() in ("", "_")):
-            ev_end = end
+            ev_end_utc = end_utc
         else:
-            ev_end = _parse_local_dt(renorm_raw, tzinfo=tz)
+            ev_end = _parse_local_dt(renorm_raw, tzinfo=LONDON_TZ)
             if ev_end is None:
                 continue
-        if ev_end <= ev_start:
+            ev_end_utc = ev_end.astimezone(datetime.UTC)
+            if ev_end_utc <= ev_start_utc and _is_ambiguous_local(ev_end):
+                cand = ev_end.replace(fold=1).astimezone(datetime.UTC)
+                if cand > ev_start_utc:
+                    ev_end_utc = cand
+        if ev_end_utc <= ev_start_utc:
             continue
-        lo = max(ev_start, start)
-        hi = min(ev_end, end)
+        lo = max(ev_start_utc, start_utc)
+        hi = min(ev_end_utc, end_utc)
         if hi <= lo:
             continue
         hours = (hi - lo).total_seconds() / 3600.0
-        out.append((hours, ev_start, _event_id(event), code))
+        out.append((hours, ev_start_utc, _event_id(event), code))
     return out
 
 
