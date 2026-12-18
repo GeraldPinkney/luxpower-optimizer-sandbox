@@ -147,6 +147,44 @@ def test_integrate_kwh_holds_the_last_value_and_reports_gaps():
     assert (kwh, held) == (0.0, 600.0)
 
 
+def test_window_bounds_defaults_to_europe_london():
+    """window_bounds with tz=None must resolve Europe/London, not host offset."""
+    bst_start, bst_end = lpc.window_bounds(datetime.date(2026, 7, 15), 16, 19)
+    assert bst_start.tzinfo == LONDON
+    assert bst_end.tzinfo == LONDON
+    assert bst_start.utcoffset() == datetime.timedelta(hours=1)
+    assert bst_start.astimezone(datetime.UTC) == datetime.datetime(2026, 7, 15, 15, 0, tzinfo=datetime.UTC)
+    assert bst_end.astimezone(datetime.UTC) == datetime.datetime(2026, 7, 15, 18, 0, tzinfo=datetime.UTC)
+
+    gmt_start, gmt_end = lpc.window_bounds(datetime.date(2026, 11, 15), 16, 19)
+    assert gmt_start.tzinfo == LONDON
+    assert gmt_start.utcoffset() == datetime.timedelta(0)
+
+
+@pytest.mark.parametrize(
+    ("day", "expected_hours"),
+    [
+        (datetime.date(2026, 3, 29), 23),  # spring-forward: 00:00->24:00 is 23h
+        (datetime.date(2026, 10, 25), 25),  # fall-back: 00:00->24:00 is 25h
+    ],
+)
+def test_integrate_kwh_uses_true_elapsed_seconds_across_london_dst(day, expected_hours):
+    """PEP 495: subtracting two ZoneInfo datetimes gives 24h wall-clock; convert to UTC first."""
+    start, end = lpc.window_bounds(day, 0, 24, tz=LONDON)
+    expected_seconds = expected_hours * 3600.0
+
+    # Empty series must report true 23h / 25h held duration.
+    kwh, held = lpc.integrate_kwh([], start, end)
+    assert kwh == 0.0
+    assert held == expected_seconds
+
+    # Constant 1 kW load with London-tz timestamps across the transition must integrate to 23 / 25 kWh.
+    mid = datetime.datetime.combine(day, datetime.time(12, 0), tzinfo=LONDON)
+    kwh, held = lpc.integrate_kwh([(start, 1000.0), (mid, 1000.0)], start, end)
+    assert kwh == pytest.approx(float(expected_hours), abs=0.001)
+    assert held == expected_seconds
+
+
 def test_every_declared_csv_width_describes_that_many_fields():
     widths = lpc.HISTORY_CSV_SCHEMA_VERSIONS
     assert len(widths) >= 3

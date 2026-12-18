@@ -320,16 +320,11 @@ def evaluate(env, day, force=False, events=None):
         print(f"{day} already logged - nothing to do.")
         return None
 
-    local = datetime.datetime.now().astimezone().tzinfo
-    day_start = datetime.datetime.combine(day, datetime.time(DAY_START_HOUR), tzinfo=local)
-    day_end = day_start + datetime.timedelta(days=1)
-    solar_start = datetime.datetime.combine(day, datetime.time(0, 0), tzinfo=local)
-    solar_end = solar_start + datetime.timedelta(days=1)
+    local = lpc.LONDON_TZ
+    day_start, day_end = lpc.window_bounds(day, DAY_START_HOUR, DAY_START_HOUR + 24, tz=local)
+    solar_start, solar_end = lpc.window_bounds(day, 0, 24, tz=local)
     p15_30 = datetime.datetime.combine(day, datetime.time(15, 30), tzinfo=local)
-    peak_start_time = datetime.time(PEAK_WINDOW[0], 0)
-    peak_end_time = datetime.time(PEAK_WINDOW[1], 0)
-    peak_start = datetime.datetime.combine(day, peak_start_time, tzinfo=local)
-    peak_end = datetime.datetime.combine(day, peak_end_time, tzinfo=local)
+    peak_start, peak_end = lpc.window_bounds(day, PEAK_WINDOW[0], PEAK_WINDOW[1], tz=local)
 
     p1, p2 = read_expectations(day)
     tariffs = tariff_for(day)
@@ -389,8 +384,9 @@ def evaluate(env, day, force=False, events=None):
     # Realised cash flow of the strategy itself: peak export revenue minus
     # off-peak energy bought in by the morning charge pass.
     charge_action = (p1 or {}).get("ac_charge_action", "")
-    offpeak_start = datetime.datetime.combine(day, datetime.time(DAY_START_HOUR), tzinfo=local)
-    offpeak_end = datetime.datetime.combine(day, datetime.time(5, 0), tzinfo=local)
+    offpeak_start, offpeak_end = lpc.window_bounds(
+        day, lpc.OFFPEAK_WINDOW[0], lpc.OFFPEAK_WINDOW[1], tz=local
+    )
     imp_off_hist = fetch_history(env, ENTITY_IMPORT, offpeak_start, offpeak_end)
     offpeak_import, off_gap = integrate_kwh(imp_off_hist, offpeak_start, offpeak_end)
 
@@ -505,8 +501,17 @@ def soc_liveness(samples, start, end):
         return "MISSING", "no SoC samples in the window"
     values = [v for _, v in samples]
     distinct = len(set(values))
-    span_h = (samples[-1][0] - samples[0][0]).total_seconds() / 3600.0
-    held_h = (max(samples[-1][0], end) - samples[0][0]).total_seconds() / 3600.0
+    first_ts = samples[0][0]
+    last_ts = samples[-1][0]
+    if first_ts.tzinfo is not None and last_ts.tzinfo is not None and end.tzinfo is not None:
+        first_utc = first_ts.astimezone(datetime.UTC)
+        last_utc = last_ts.astimezone(datetime.UTC)
+        end_utc = end.astimezone(datetime.UTC)
+        span_h = (last_utc - first_utc).total_seconds() / 3600.0
+        held_h = (max(last_utc, end_utc) - first_utc).total_seconds() / 3600.0
+    else:
+        span_h = (last_ts - first_ts).total_seconds() / 3600.0
+        held_h = (max(last_ts, end) - first_ts).total_seconds() / 3600.0
     if distinct <= 1 and held_h >= SOC_FROZEN_HOURS:
         return "FROZEN", (f"single value {values[0]}% held for {held_h:.1f}h "
                           f"({len(samples)} sample(s))")

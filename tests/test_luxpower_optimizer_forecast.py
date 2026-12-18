@@ -156,6 +156,29 @@ def test_the_recorded_defect_plays_back_as_the_live_curve(entries):
          f"got {round(sum(fc.values()), 3)}")
 
 
+def test_get_hourly_solar_forecast_defaults_day_to_london_date_during_bst(entries, monkeypatch):
+    """At 23:30 UTC on 2026-07-15, Europe/London is already 2026-07-16 00:30 BST."""
+    import types
+
+    real_dt = datetime.datetime
+    fixed_utc = real_dt(2026, 7, 15, 23, 30, tzinfo=datetime.UTC)
+
+    class _FakeDateTime(real_dt):
+        @classmethod
+        def now(cls, tz=None):
+            return fixed_utc.astimezone(tz) if tz is not None else fixed_utc.replace(tzinfo=None)
+
+    fake_dt_mod = types.SimpleNamespace(**{k: getattr(datetime, k) for k in dir(datetime)})
+    fake_dt_mod.datetime = _FakeDateTime
+    monkeypatch.setattr(lpo, "datetime", fake_dt_mod)
+
+    london_day = datetime.date(2026, 7, 16)
+    entries([("liveentry01", {"wh_period": {f"{london_day.isoformat()}T12:00:00+01:00": 1500.0}})])
+    fc, detail = lpo.get_hourly_solar_forecast({"HA_URL": "x", "HA_TOKEN": "y"}, return_detail=True)
+    assert detail["day"] == "2026-07-16"
+    assert fc[12] == pytest.approx(1.5, abs=1e-6)
+
+
 # --- 6-9. calibration factor ------------------------------------------------------
 
 def test_the_calibration_factor_is_the_median_of_usable_days(trial_store):

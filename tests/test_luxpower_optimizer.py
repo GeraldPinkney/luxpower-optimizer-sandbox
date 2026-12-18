@@ -66,7 +66,7 @@ def sandbox(tmp_path, monkeypatch):
 
 
 def _utc_today():
-    return datetime.datetime.now().astimezone().date().isoformat()
+    return datetime.datetime.now(lpo.lpc.LONDON_TZ).date().isoformat()
 
 
 def _flat_solar(wh):

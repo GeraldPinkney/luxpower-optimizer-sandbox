@@ -122,7 +122,7 @@ def test_a_legacy_row_without_the_column_still_counts():
 def _seed_pass1(day, expected_soc_1530):
     from luxpower import db as ldb
 
-    local = datetime.datetime.now().astimezone().tzinfo
+    local = tl.lpc.LONDON_TZ
     ldb.write("history", {
         "timestamp": datetime.datetime.combine(day, datetime.time(2, 0), tzinfo=local).isoformat(),
         "execution_pass": "PASS_1_MORNING",
@@ -143,7 +143,7 @@ def _seed_pass1(day, expected_soc_1530):
 
 def _frozen_soc(day):
     """A single 21.0% sample covering the whole operating day: FROZEN, not measured."""
-    local = datetime.datetime.now().astimezone().tzinfo
+    local = tl.lpc.LONDON_TZ
     return [(datetime.datetime.combine(day, datetime.time(2, 0), tzinfo=local), 21.0)]
 
 
@@ -175,7 +175,7 @@ def test_a_measured_soc_still_scores(monkeypatch):
     """The counterpart: a real SoC series is scored exactly as before."""
     day = datetime.date(2026, 10, 20)
     _seed_pass1(day, 58.4)
-    local = datetime.datetime.now().astimezone().tzinfo
+    local = tl.lpc.LONDON_TZ
     samples = [(datetime.datetime.combine(day, datetime.time(hh, mm), tzinfo=local), val)
                for hh, mm, val in ((2, 0, 41.0), (15, 30, 60.0), (18, 0, 45.0))]
     monkeypatch.setattr(

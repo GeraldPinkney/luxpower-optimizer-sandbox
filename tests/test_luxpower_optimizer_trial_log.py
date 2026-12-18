@@ -266,7 +266,7 @@ def test_a_re_measured_day_replaces_the_stored_row(trial_csv, capsys):
 # --- TASK-63 item 1: expected_soc_1530 column ------------------------------------
 
 def _seed_soc_series(day, values_by_hm):
-    local = datetime.datetime.now().astimezone().tzinfo
+    local = t.lpc.LONDON_TZ
     return [
         (datetime.datetime.combine(day, datetime.time(hh, mm), tzinfo=local), val)
         for hh, mm, val in values_by_hm
@@ -277,7 +277,7 @@ def test_evaluate_reads_expected_soc_1530_instead_of_virtual_soc(trial_csv, monk
     from luxpower import db as ldb
 
     day = datetime.date(2026, 10, 20)
-    local = datetime.datetime.now().astimezone().tzinfo
+    local = t.lpc.LONDON_TZ
     ldb.write("history", {
         "timestamp": datetime.datetime.combine(day, datetime.time(2, 0), tzinfo=local).isoformat(),
         "execution_pass": "PASS_1_MORNING",
@@ -310,7 +310,7 @@ def test_evaluate_with_null_expected_soc_1530_yields_no_error_or_gate(trial_csv,
     from luxpower import db as ldb
 
     day = datetime.date(2026, 10, 21)
-    local = datetime.datetime.now().astimezone().tzinfo
+    local = t.lpc.LONDON_TZ
     ldb.write("history", {
         "timestamp": datetime.datetime.combine(day, datetime.time(2, 0), tzinfo=local).isoformat(),
         "execution_pass": "PASS_1_MORNING",
@@ -346,7 +346,7 @@ def test_evaluate_with_null_expected_soc_1530_yields_no_error_or_gate(trial_csv,
 def test_planner_record_carries_expected_soc_1530(tmp_path, monkeypatch):
     from luxpower import optimizer as lpo
 
-    today = datetime.datetime.now().astimezone().date()
+    today = datetime.datetime.now(t.lpc.LONDON_TZ).date()
     monkeypatch.setattr(lpo, "PLAN_FILE", str(tmp_path / "plan.json"))
     monkeypatch.setattr(lpo, "BACKUP_DIR", str(tmp_path / "backups"))
     monkeypatch.setattr(lpo, "FORECAST_GROUPS_JSON", str(tmp_path / "no-groups.json"))
@@ -485,7 +485,7 @@ def test_load_ha_env_accepts_explicit_env_file(tmp_path, monkeypatch):
 def _seed_day_expectations(day):
     from luxpower import db as ldb
 
-    local = datetime.datetime.now().astimezone().tzinfo
+    local = t.lpc.LONDON_TZ
     ldb.write("history", {
         "timestamp": datetime.datetime.combine(day, datetime.time(2, 0), tzinfo=local).isoformat(),
         "execution_pass": "PASS_1_MORNING",
@@ -520,7 +520,7 @@ def _seed_day_expectations(day):
 
 
 def _mock_ha_series(day, soc_hm_vals):
-    local = datetime.datetime.now().astimezone().tzinfo
+    local = t.lpc.LONDON_TZ
 
     def at(hh, mm):
         return datetime.datetime.combine(day, datetime.time(hh, mm), tzinfo=local)
@@ -641,3 +641,63 @@ def test_evaluate_empty_events_changes_nothing(trial_csv, monkeypatch):
         assert rec["cash_err_gbp"] is not None
         assert "W000" not in rec["notes"]
         assert "PORTAL_UNREADABLE" not in rec["notes"]
+
+
+# --- #59: Europe/London windows and PEP 495 DST duration safety ----------------
+
+@pytest.mark.parametrize(
+    ("day", "expected_hours"),
+    [
+        (datetime.date(2026, 3, 28), 23.0),  # 02:00 Mar 28 GMT -> 02:00 Mar 29 BST = 23h
+        (datetime.date(2026, 10, 24), 25.0),  # 02:00 Oct 24 BST -> 02:00 Oct 25 GMT = 25h
+    ],
+)
+def test_soc_liveness_computes_true_elapsed_hours_across_london_dst(day, expected_hours):
+    london = t.lpc.LONDON_TZ
+    start = datetime.datetime.combine(day, datetime.time(2, 0), tzinfo=london)
+    end = datetime.datetime.combine(day + datetime.timedelta(days=1), datetime.time(2, 0), tzinfo=london)
+    samples = [(start, 55.0)]
+    status, detail = t.soc_liveness(samples, start, end)
+    assert status == "FROZEN"
+    assert f"held for {expected_hours:.1f}h" in detail
+
+    moving = [(start, 55.0), (end, 60.0)]
+    status2, detail2 = t.soc_liveness(moving, start, end)
+    assert status2 == "MEASURED"
+    assert f"over {expected_hours:.1f}h" in detail2
+
+
+def test_evaluate_builds_london_bst_windows_even_under_utc_host(trial_csv, monkeypatch):
+    """During BST (2026-07-15), 15:30 London is 14:30 UTC and 16:00-19:00 London is 15:00-18:00 UTC."""
+    london = t.lpc.LONDON_TZ
+    day = datetime.date(2026, 7, 15)
+    _seed_day_expectations(day)
+
+    captured_windows = {}
+
+    def fake_fetch(env, entity, start, end):
+        captured_windows.setdefault(entity, []).append((start, end))
+        if entity == t.ENTITY_SOC:
+            # 14:30 UTC = 15:30 BST (SoC 46.0%); 15:30 UTC = 16:30 BST (SoC 30.0%).
+            # A broken UTC-offset window would pick 30.0% instead of 46.0%.
+            return [
+                (utc(2026, 7, 15, 1, 0), 41.0),
+                (utc(2026, 7, 15, 14, 30), 46.0),
+                (utc(2026, 7, 15, 15, 30), 30.0),
+            ]
+        return []
+
+    monkeypatch.setattr(t, "fetch_history", fake_fetch)
+    row = t.evaluate({}, day, events=[])
+
+    assert row["actual_soc_1530"] == 46.0
+    assert row["soc_err_pts"] == 1.6
+    peak_start, peak_end = captured_windows[t.ENTITY_EXPORT][0]
+    assert peak_start.tzinfo == london
+    assert peak_end.tzinfo == london
+    assert peak_start.astimezone(UTC) == utc(2026, 7, 15, 15, 0)
+    assert peak_end.astimezone(UTC) == utc(2026, 7, 15, 18, 0)
+    offpeak_start, offpeak_end = captured_windows[t.ENTITY_IMPORT][1]
+    assert offpeak_start.tzinfo == london
+    assert offpeak_start.astimezone(UTC) == utc(2026, 7, 15, 1, 0)
+    assert offpeak_end.astimezone(UTC) == utc(2026, 7, 15, 4, 0)
