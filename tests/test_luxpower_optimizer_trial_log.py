@@ -701,3 +701,100 @@ def test_evaluate_builds_london_bst_windows_even_under_utc_host(trial_csv, monke
     assert offpeak_start.tzinfo == london
     assert offpeak_start.astimezone(UTC) == utc(2026, 7, 15, 1, 0)
     assert offpeak_end.astimezone(UTC) == utc(2026, 7, 15, 4, 0)
+
+
+# --- #57: API_TIMEOUT_FALLBACK excluded and fallback-only days graded FAULTED --
+
+def _seed_history_row(day, hh, mm, execution_pass, status, *,
+                      physical_soc=41.0, expected_soc_1530=58.0,
+                      solar_forecast=10.0, savings=0.5, exportable=0.0):
+    from luxpower import db as ldb
+
+    ldb.write("history", {
+        "timestamp": datetime.datetime.combine(
+            day, datetime.time(hh, mm), tzinfo=t.lpc.LONDON_TZ
+        ).isoformat(),
+        "execution_pass": execution_pass,
+        "physical_soc": physical_soc,
+        "virtual_soc": physical_soc,
+        "expected_soc_1530": expected_soc_1530,
+        "solar_forecast_today_kwh": solar_forecast,
+        "target_cutoff_soc": physical_soc,
+        "ac_charge_action": None if status == "API_TIMEOUT_FALLBACK" else "DISABLED",
+        "exportable_surplus_kwh": exportable,
+        "export_target_watts": None if status == "API_TIMEOUT_FALLBACK" else 0,
+        "arbitrage_viable": None if status == "API_TIMEOUT_FALLBACK" else True,
+        "estimated_savings_gbp": savings,
+        "status": status,
+        "forecast_parser_version": str(t.lpc.FORECAST_PARSER_VERSION),
+    })
+
+
+def test_read_expectations_excludes_api_timeout_fallback_but_keeps_infeasible_forecast(trial_csv):
+    day = datetime.date(2026, 11, 20)
+    # Scheduled 02:00 PASS_1 timed out; retry at 02:15 succeeded with INFEASIBLE_FORECAST_DRY_RUN.
+    _seed_history_row(
+        day, 2, 0, "PASS_1_MORNING", "API_TIMEOUT_FALLBACK",
+        physical_soc=None, expected_soc_1530=None, solar_forecast=None, savings=None, exportable=None,
+    )
+    _seed_history_row(
+        day, 2, 15, "PASS_1_MORNING", "INFEASIBLE_FORECAST_DRY_RUN",
+        physical_soc=42.0, expected_soc_1530=55.0, solar_forecast=4.2, savings=0.1,
+    )
+    _seed_history_row(
+        day, 15, 30, "PASS_2_EVENING", "INFEASIBLE_FORECAST",
+        physical_soc=54.0, expected_soc_1530=54.0, solar_forecast=4.2, savings=0.0, exportable=0.0,
+    )
+
+    p1, p2 = t.read_expectations(day)
+    assert p1 is not None and p1["status"] == "INFEASIBLE_FORECAST_DRY_RUN"
+    assert p2 is not None and p2["status"] == "INFEASIBLE_FORECAST"
+
+
+@pytest.mark.parametrize("fallback_pass", ["PASS_1_MORNING", "PASS_2_EVENING"])
+def test_evaluate_grades_fallback_only_pass_as_faulted(trial_csv, monkeypatch, fallback_pass):
+    day = datetime.date(2026, 11, 21)
+    if fallback_pass == "PASS_1_MORNING":
+        _seed_history_row(
+            day, 2, 0, "PASS_1_MORNING", "API_TIMEOUT_FALLBACK",
+            physical_soc=None, expected_soc_1530=None, solar_forecast=None, savings=None, exportable=None,
+        )
+        _seed_history_row(day, 15, 30, "PASS_2_EVENING", "DRY_RUN_SUCCESS", exportable=3.0, savings=0.6)
+    else:
+        _seed_history_row(day, 2, 0, "PASS_1_MORNING", "DRY_RUN_SUCCESS", expected_soc_1530=58.0, savings=0.5)
+        _seed_history_row(
+            day, 15, 30, "PASS_2_EVENING", "API_TIMEOUT_FALLBACK",
+            physical_soc=None, expected_soc_1530=None, solar_forecast=None, savings=None, exportable=None,
+        )
+
+    monkeypatch.setattr(
+        t, "fetch_history",
+        _mock_ha_series(day, [(2, 0, 41.0), (15, 30, 58.0), (18, 0, 35.0)]),
+    )
+    row = t.evaluate({}, day, events=[])
+    stored = t.read_logged_row(day)
+
+    for rec in (row, stored):
+        assert rec["data_quality"] == "FAULTED"
+        assert "API_TIMEOUT_FALLBACK" in rec["notes"]
+        assert rec["soc_err_pts"] is None
+        assert rec["forecast_ok"] is None
+
+    ok, considered, _ = t.stage1_gate()
+    assert (ok, considered) == (0, 0)
+
+
+def test_evaluate_keeps_infeasible_forecast_day_measured(trial_csv, monkeypatch):
+    day = datetime.date(2026, 11, 22)
+    _seed_history_row(day, 2, 0, "PASS_1_MORNING", "INFEASIBLE_FORECAST_DRY_RUN", expected_soc_1530=56.0)
+    _seed_history_row(day, 15, 30, "PASS_2_EVENING", "DRY_RUN_SUCCESS", exportable=2.0)
+
+    monkeypatch.setattr(
+        t, "fetch_history",
+        _mock_ha_series(day, [(2, 0, 41.0), (15, 30, 57.0), (18, 0, 35.0)]),
+    )
+    row = t.evaluate({}, day, events=[])
+    assert row["data_quality"] == "MEASURED"
+    assert "API_TIMEOUT_FALLBACK" not in row["notes"]
+    assert row["soc_err_pts"] == 1.0
+    assert row["forecast_ok"] is True

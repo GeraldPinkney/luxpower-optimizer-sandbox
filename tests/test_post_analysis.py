@@ -796,3 +796,94 @@ def test_post_analysis_main_happy_fallback_and_error_paths(tmp_path, monkeypatch
     monkeypatch.setattr(pa, "evaluate_day", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
     assert pa.main(day="2026-11-18", ha_env_file=str(env_file), db_path=db_file) == 1
     assert "FAIL: post_analysis error" in capsys.readouterr().out
+
+
+def test_post_analysis_excludes_api_timeout_fallback_and_grades_fallback_only_faulted(tmp_path, monkeypatch):
+    from luxpower import db as ldb
+    from luxpower import post_analysis as pa
+    from luxpower import trial_log as tl
+
+    db_file = _init_temp_db(tmp_path)
+    day = datetime.date(2026, 11, 21)
+    con = ldb.connect(db_file)
+    try:
+        # Day 1: PASS_1 has ONLY API_TIMEOUT_FALLBACK -> must be FAULTED with note.
+        ldb.upsert_history(con, {
+            "timestamp": "2026-11-21T02:00:00+00:00",
+            "execution_pass": "PASS_1_MORNING",
+            "physical_soc": None,
+            "virtual_soc": None,
+            "solar_forecast_today_kwh": None,
+            "target_cutoff_soc": None,
+            "ac_charge_action": None,
+            "estimated_savings_gbp": None,
+            "status": "API_TIMEOUT_FALLBACK",
+        })
+        ldb.upsert_history(con, {
+            "timestamp": "2026-11-21T15:30:00+00:00",
+            "execution_pass": "PASS_2_EVENING",
+            "physical_soc": 55.0,
+            "virtual_soc": 55.0,
+            "solar_forecast_today_kwh": 6.0,
+            "exportable_surplus_kwh": 2.0,
+            "estimated_savings_gbp": 0.4,
+            "status": "DRY_RUN_SUCCESS",
+        })
+        # Day 2: PASS_1 timed out at 02:00, then retried with INFEASIBLE_FORECAST_DRY_RUN at 02:15 -> MEASURED.
+        ldb.upsert_history(con, {
+            "timestamp": "2026-11-22T02:00:00+00:00",
+            "execution_pass": "PASS_1_MORNING",
+            "physical_soc": None,
+            "virtual_soc": None,
+            "solar_forecast_today_kwh": None,
+            "target_cutoff_soc": None,
+            "ac_charge_action": None,
+            "estimated_savings_gbp": None,
+            "status": "API_TIMEOUT_FALLBACK",
+        })
+        ldb.upsert_history(con, {
+            "timestamp": "2026-11-22T02:15:00+00:00",
+            "execution_pass": "PASS_1_MORNING",
+            "physical_soc": 40.0,
+            "virtual_soc": 40.0,
+            "expected_soc_1530": 58.0,
+            "solar_forecast_today_kwh": 5.5,
+            "estimated_savings_gbp": 0.3,
+            "status": "INFEASIBLE_FORECAST_DRY_RUN",
+        })
+        con.commit()
+    finally:
+        con.close()
+
+    monkeypatch.setattr(pa.opt, "get_historical_load_profile", lambda env, now=None: {h: 0.5 for h in range(24)})
+
+    def fake_fetch(env, entity, start, end):
+        if entity == tl.ENTITY_SOC:
+            d = start.astimezone(pa.lpc.LONDON_TZ).date()
+            return [
+                (datetime.datetime(d.year, d.month, d.day, 2, 0, tzinfo=datetime.UTC), 40.0),
+                (datetime.datetime(d.year, d.month, d.day, 15, 30, tzinfo=datetime.UTC), 59.0),
+            ]
+        return []
+
+    monkeypatch.setattr(pa.lpc, "fetch_history", fake_fetch)
+
+    row_faulted = pa.evaluate_day({"HA_URL": "http://ha.test", "HA_TOKEN": "tok"}, day, db_path=db_file, events=[])
+    assert row_faulted["data_quality"] == "FAULTED"
+    assert "API_TIMEOUT_FALLBACK" in row_faulted["notes"]
+    assert row_faulted["expected_solar_kwh"] is None
+    assert row_faulted["expected_soc_pct"] is None
+    assert row_faulted["delta_soc_pct"] is None
+    assert row_faulted["realization_ratio"] is None
+
+    row_recovered = pa.evaluate_day(
+        {"HA_URL": "http://ha.test", "HA_TOKEN": "tok"},
+        datetime.date(2026, 11, 22),
+        db_path=db_file,
+        events=[],
+    )
+    assert row_recovered["data_quality"] == "MEASURED"
+    assert "API_TIMEOUT_FALLBACK" not in row_recovered["notes"]
+    assert row_recovered["expected_solar_kwh"] == 5.5
+    assert row_recovered["expected_soc_pct"] == 58.0
+    assert row_recovered["delta_soc_pct"] == 1.0
