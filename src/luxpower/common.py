@@ -240,35 +240,59 @@ publish_mqtt_sensor = _ha.publish_mqtt_sensor
 update_ha_sensor = _ha.update_ha_sensor
 
 
-def _elapsed_seconds(start: datetime.datetime, end: datetime.datetime) -> float:
-    """True elapsed seconds between two datetimes, safe across ZoneInfo DST transitions (PEP 495)."""
-    if start.tzinfo is not None and end.tzinfo is not None:
-        return (end.astimezone(datetime.UTC) - start.astimezone(datetime.UTC)).total_seconds()
-    return (end - start).total_seconds()
+def _to_utc(dt: datetime.datetime) -> datetime.datetime:
+    """Convert aware datetimes to UTC so PEP 495 ZoneInfo comparisons/subtractions use true instants."""
+    if dt.tzinfo is not None:
+        return dt.astimezone(datetime.UTC)
+    return dt
 
 
 def integrate_kwh(samples, start, end):
-    """Zero-order-hold integrate a W sensor over [start, end) -> (kWh, held_seconds).
+    """Zero-order-hold integrate a W sensor clipped to [start, end) -> (kWh, held_seconds).
 
     The HA recorder only stores a row when a state *changes*, so a long gap means
-    the value held constant, not that data is missing. The last known value is
-    therefore carried forward and the held duration is reported for audit.
+    the value held constant, not that data is missing. The last known value at or
+    before `start` is carried forward from `start` without integrating pre-`start`
+    time, and intervals extending past `end` are clipped at `end`. Any uncovered
+    head gap (`first_ts > start`) longer than `MAX_SAMPLE_GAP_S` is reported in
+    `held_seconds` alongside long held stretches inside the window.
     """
+    start_k = _to_utc(start)
+    end_k = _to_utc(end)
+    window_s = (end_k - start_k).total_seconds()
+    if window_s <= 0:
+        return 0.0, 0.0
+    if not samples:
+        return 0.0, round(window_s, 1)
+
+    norm = [(_to_utc(ts), val) for ts, val in samples]
+    if all(ts >= end_k for ts, _ in norm):
+        return 0.0, round(window_s, 1)
+
     total_wh = 0.0
     held_s = 0.0
-    if not samples:
-        return 0.0, _elapsed_seconds(start, end)
+
+    first_ts = norm[0][0]
+    if first_ts > start_k:
+        head_gap = (first_ts - start_k).total_seconds()
+        if head_gap > MAX_SAMPLE_GAP_S:
+            held_s += head_gap
+
     prev = None
-    for ts, val in samples:
+    for ts, val in norm:
         if prev is not None:
-            dt = _elapsed_seconds(prev[0], ts)
-            if dt > MAX_SAMPLE_GAP_S:
-                held_s += dt
-            total_wh += prev[1] * dt / 3600.0
+            lo = max(prev[0], start_k)
+            hi = min(ts, end_k)
+            if hi > lo:
+                dt = (hi - lo).total_seconds()
+                if dt > MAX_SAMPLE_GAP_S:
+                    held_s += dt
+                total_wh += prev[1] * dt / 3600.0
         prev = (ts, val)
     if prev is not None:
-        tail = _elapsed_seconds(prev[0], end)
-        if tail > 0:
+        lo = max(prev[0], start_k)
+        if end_k > lo:
+            tail = (end_k - lo).total_seconds()
             if tail > MAX_SAMPLE_GAP_S:
                 held_s += tail
             total_wh += prev[1] * tail / 3600.0

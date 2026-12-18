@@ -184,6 +184,23 @@ def test_integrate_kwh_uses_true_elapsed_seconds_across_london_dst(day, expected
     assert kwh == pytest.approx(float(expected_hours), abs=0.001)
     assert held == expected_seconds
 
+    # Pre-start and post-end samples must clip cleanly to [start, end) across the DST transition.
+    before = start - datetime.timedelta(hours=2)
+    after = end + datetime.timedelta(hours=2)
+    kwh_clip, held_clip = lpc.integrate_kwh([(before, 1000.0), (after, 0.0)], start, end)
+    assert kwh_clip == pytest.approx(float(expected_hours), abs=0.001)
+    assert held_clip == expected_seconds
+
+
+def test_integrate_kwh_zero_width_spring_forward_hour_returns_zero():
+    """On 2026-03-29, 01:00->02:00 London is zero elapsed seconds; pre/post samples yield (0.0, 0.0)."""
+    start, end = lpc.window_bounds(datetime.date(2026, 3, 29), 1, 2, tz=LONDON)
+    samples = [
+        (datetime.datetime(2026, 3, 29, 0, 30, tzinfo=LONDON), 3000.0),
+        (datetime.datetime(2026, 3, 29, 2, 30, tzinfo=LONDON), 0.0),
+    ]
+    assert lpc.integrate_kwh(samples, start, end) == (0.0, 0.0)
+
 
 def test_every_declared_csv_width_describes_that_many_fields():
     widths = lpc.HISTORY_CSV_SCHEMA_VERSIONS
