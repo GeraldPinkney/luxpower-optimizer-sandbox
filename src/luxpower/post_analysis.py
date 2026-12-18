@@ -13,7 +13,6 @@ import datetime
 import html as _html
 import os
 import sys
-from typing import Any
 
 from luxpower import common as lpc
 from luxpower import config as _cfg
@@ -134,19 +133,7 @@ def evaluate_day(env, day, db_path=None, events=None):
     offpeak_start, offpeak_end = lpc.window_bounds(day, lpc.OFFPEAK_WINDOW[0], lpc.OFFPEAK_WINDOW[1], tz=local_tz)
 
     history = ldb.history_rows(db_path) if db_path else lpc.db_history_rows()
-    by_pass: dict[str, list[tuple[datetime.datetime, dict[str, Any]]]] = {
-        "PASS_1_MORNING": [],
-        "PASS_2_EVENING": [],
-    }
-    for r in history or []:
-        ts_utc = tl._parse_row_timestamp_utc(r)
-        if ts_utc is None or lpc.operating_day_for(ts_utc) != day:
-            continue
-        ep = r.get("execution_pass")
-        if ep in by_pass:
-            by_pass[ep].append((ts_utc, r))
-    p1 = tl._select_pass_row(by_pass["PASS_1_MORNING"], day, "PASS_1_MORNING")
-    p2 = tl._select_pass_row(by_pass["PASS_2_EVENING"], day, "PASS_2_EVENING")
+    p1, p2, fallback_only_passes = tl._select_day_expectations(history or [], day)
 
     tariffs = lpc.tariff_for(day)
     expected_solar = tl.fnum(p1, "solar_forecast_today_kwh", None)
@@ -207,13 +194,20 @@ def evaluate_day(env, day, db_path=None, events=None):
         fault_note = f"PORTAL_UNREADABLE: {portal_error}"
     else:
         portal_faulted, fault_note = fw.faulted_day(events, day_start, day_end)
-    data_quality = "FAULTED" if (liveness_quality != "MEASURED" or portal_faulted) else "MEASURED"
+    timeout_fallback_faulted = bool(fallback_only_passes)
+    data_quality = (
+        "FAULTED"
+        if (liveness_quality != "MEASURED" or portal_faulted or timeout_fallback_faulted)
+        else "MEASURED"
+    )
 
     notes = []
     if liveness_status != "MEASURED":
         notes.append(f"SOC_{liveness_status}")
     if fault_note:
         notes.append(fault_note)
+    if timeout_fallback_faulted:
+        notes.append(tl.TIMEOUT_FALLBACK_STATUS)
 
     realized_gbp = round(
         (actual_export * tariffs["export_peak_p"] - offpeak_import * tariffs["import_offpeak_p"]) / 100.0,

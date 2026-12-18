@@ -487,16 +487,16 @@ def _record_soc_fallback(ha_env, mode, timestamp, exc):
     """Persist and publish the emergency fallback record when physical SoC cannot be read."""
     print(f"API TIMEOUT / FALLBACK TRIGGERED: Failed to fetch physical SoC ({exc})", file=sys.stderr)
     fallback_record = {
-        "timestamp": timestamp, "execution_pass": mode, "physical_soc": 10.0,
-        "virtual_soc": 10.0, "solar_forecast_today_kwh": 0.0,
-        "target_cutoff_soc": 50.0, "ac_charge_action": "FALLBACK_ENABLED",
-        "exportable_surplus_kwh": 0.0, "export_target_watts": 0,
-        "arbitrage_viable": False, "estimated_savings_gbp": 0.0,
+        "timestamp": timestamp, "execution_pass": mode, "physical_soc": None,
+        "virtual_soc": None, "solar_forecast_today_kwh": None,
+        "target_cutoff_soc": None, "ac_charge_action": None,
+        "exportable_surplus_kwh": None, "export_target_watts": None,
+        "arbitrage_viable": None, "estimated_savings_gbp": None,
         "status": "API_TIMEOUT_FALLBACK",
     }
     log_execution_csv(fallback_record)
     update_ha_sensor(ha_env, "sensor.luxpower_optimizer_status", "API_TIMEOUT_FALLBACK", {
-        "friendly_name": "LuxPower Optimizer Status", "fallback_target_soc": 50.0,
+        "friendly_name": "LuxPower Optimizer Status",
     })
     return fallback_record
 

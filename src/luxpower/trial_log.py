@@ -132,12 +132,24 @@ def _parse_row_timestamp_utc(row):
     return ts.astimezone(datetime.UTC)
 
 
+TIMEOUT_FALLBACK_STATUS = "API_TIMEOUT_FALLBACK"
+
+
+def _is_timeout_fallback(row: dict[str, Any] | None) -> bool:
+    """True only for API_TIMEOUT_FALLBACK rows (never INFEASIBLE_FORECAST*)."""
+    if not row:
+        return False
+    return str(row.get("status") or "").strip().upper() == TIMEOUT_FALLBACK_STATUS
+
+
 def _select_pass_row(candidates, day, pass_name):
     """Pick the scheduled run nearest the pass target (±3h, earliest tie-break).
 
     Falls back to the nearest replay only when no scheduled candidate exists,
-    and warns on stderr so replay grading is never silent.
+    and warns on stderr so replay grading is never silent. `API_TIMEOUT_FALLBACK`
+    rows are excluded (while `INFEASIBLE_FORECAST*` rows remain eligible).
     """
+    candidates = [(ts_utc, row) for ts_utc, row in candidates if not _is_timeout_fallback(row)]
     if not candidates:
         return None
     target_time = SCHEDULED_PASS_TARGETS[pass_name]
@@ -173,11 +185,14 @@ def _select_pass_row(candidates, day, pass_name):
     return chosen
 
 
-def read_expectations(day):
-    """Optimizer expectation rows for operating day `day`: (pass1_row, pass2_row)."""
-    rows = _history_rows()
+def _select_day_expectations(rows, day):
+    """Return `(p1, p2, fallback_only_passes)` for operating day `day`.
+
+    `fallback_only_passes` names passes that recorded only `API_TIMEOUT_FALLBACK`
+    row(s) with no non-fallback run on `day`.
+    """
     if rows is None:
-        return None, None
+        return None, None, ()
     by_pass: dict[str, list[tuple[datetime.datetime, dict[str, Any]]]] = {
         "PASS_1_MORNING": [],
         "PASS_2_EVENING": [],
@@ -189,10 +204,22 @@ def read_expectations(day):
         execution_pass = row.get("execution_pass")
         if execution_pass in by_pass:
             by_pass[execution_pass].append((ts_utc, row))
-    return (
-        _select_pass_row(by_pass["PASS_1_MORNING"], day, "PASS_1_MORNING"),
-        _select_pass_row(by_pass["PASS_2_EVENING"], day, "PASS_2_EVENING"),
-    )
+
+    selected: dict[str, dict[str, Any] | None] = {}
+    fallback_only: list[str] = []
+    for pass_name in ("PASS_1_MORNING", "PASS_2_EVENING"):
+        cands = by_pass[pass_name]
+        valid = [(ts_utc, row) for ts_utc, row in cands if not _is_timeout_fallback(row)]
+        selected[pass_name] = _select_pass_row(valid, day, pass_name)
+        if not valid and any(_is_timeout_fallback(row) for _, row in cands):
+            fallback_only.append(pass_name)
+    return selected["PASS_1_MORNING"], selected["PASS_2_EVENING"], tuple(fallback_only)
+
+
+def read_expectations(day):
+    """Optimizer expectation rows for operating day `day`: (pass1_row, pass2_row)."""
+    p1, p2, _ = _select_day_expectations(_history_rows(), day)
+    return p1, p2
 
 
 def stage1_gate(rows=None, days=GATE_DAYS, max_err=GATE_MAX_SOC_ERR_PTS):
@@ -326,7 +353,7 @@ def evaluate(env, day, force=False, events=None):
     p15_30 = datetime.datetime.combine(day, datetime.time(15, 30), tzinfo=local)
     peak_start, peak_end = lpc.window_bounds(day, PEAK_WINDOW[0], PEAK_WINDOW[1], tz=local)
 
-    p1, p2 = read_expectations(day)
+    p1, p2, fallback_only_passes = _select_day_expectations(_history_rows(), day)
     tariffs = tariff_for(day)
 
     soc_hist = fetch_history(env, ENTITY_SOC, solar_start, day_end)
@@ -361,7 +388,12 @@ def evaluate(env, day, force=False, events=None):
         fault_note = f"PORTAL_UNREADABLE: {portal_error}"
     else:
         portal_faulted, fault_note = faulted_day(events, day_start, day_end)
-    quality = "FAULTED" if (liveness_quality != "MEASURED" or portal_faulted) else "MEASURED"
+    timeout_fallback_faulted = bool(fallback_only_passes)
+    quality = (
+        "FAULTED"
+        if (liveness_quality != "MEASURED" or portal_faulted or timeout_fallback_faulted)
+        else "MEASURED"
+    )
 
     expected_solar = fnum(p1, "solar_forecast_today_kwh")
     expected_soc_1530 = fnum(p1, "expected_soc_1530")
@@ -415,6 +447,8 @@ def evaluate(env, day, force=False, events=None):
         notes.append(f"export held {int(held_export_peak)}s")
     if fault_note:
         notes.append(fault_note)
+    if timeout_fallback_faulted:
+        notes.append(TIMEOUT_FALLBACK_STATUS)
 
     forecast_ok = None
     soc_err = None

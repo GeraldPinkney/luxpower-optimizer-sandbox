@@ -562,13 +562,40 @@ def test_optimizer_fetch_physical_soc_fallback_and_post_pass_charts_ok(monkeypat
         lpo.fetch_physical_soc({"HA_URL": "http://ha.local:8123", "HA_TOKEN": "tok"})
 
     # run_optimization triggers _record_soc_fallback when fetch_physical_soc raises
+    from luxpower import db as ldb
+
     posted = []
     monkeypatch.setattr(lpo, "fetch_physical_soc", lambda env: (_ for _ in ()).throw(TimeoutError("ha timeout")))
-    monkeypatch.setattr(lpo, "update_ha_sensor", lambda env, eid, state, attrs: posted.append((eid, state)) or True)
+    monkeypatch.setattr(lpo, "update_ha_sensor", lambda env, eid, state, attrs: posted.append((eid, state, attrs)) or True)
     rec = lpo.run_optimization(mode="PASS_1_MORNING", dry_run=True)
     assert rec["status"] == "API_TIMEOUT_FALLBACK"
-    assert rec["ac_charge_action"] == "FALLBACK_ENABLED"
-    assert ("sensor.luxpower_optimizer_status", "API_TIMEOUT_FALLBACK") in posted
+    null_fields = (
+        "physical_soc",
+        "virtual_soc",
+        "solar_forecast_today_kwh",
+        "target_cutoff_soc",
+        "ac_charge_action",
+        "exportable_surplus_kwh",
+        "export_target_watts",
+        "arbitrage_viable",
+        "estimated_savings_gbp",
+    )
+    for field in null_fields:
+        assert rec[field] is None, f"expected {field} to be None on API_TIMEOUT_FALLBACK, got {rec[field]!r}"
+
+    # Verify SQLite persisted real NULLs (not fabricated 10.0 / 50.0 / FALLBACK_ENABLED)
+    stored_rows = ldb.history_rows()
+    assert stored_rows, "fallback row must be persisted to optimizer_history"
+    stored = stored_rows[-1]
+    assert stored["status"] == "API_TIMEOUT_FALLBACK"
+    for field in null_fields:
+        assert stored[field] is None, f"expected SQLite {field} IS NULL, got {stored[field]!r}"
+
+    status_posts = [(state, attrs) for eid, state, attrs in posted if eid == "sensor.luxpower_optimizer_status"]
+    assert status_posts
+    state, attrs = status_posts[-1]
+    assert state == "API_TIMEOUT_FALLBACK"
+    assert "fallback_target_soc" not in attrs
     assert "API TIMEOUT / FALLBACK TRIGGERED" in capsys.readouterr().err
 
     # _run_post_pass_charts_hook success path
@@ -577,4 +604,26 @@ def test_optimizer_fetch_physical_soc_fallback_and_post_pass_charts_ok(monkeypat
     monkeypatch.setattr(charts, "main", lambda: ran.append(True) or 0)
     lpo._run_post_pass_charts_hook()
     assert ran == [True]
+
+
+def test_bin_optimizer_exits_nonzero_on_api_timeout_fallback(monkeypatch):
+    import importlib.util
+    import pathlib
+
+    bin_path = pathlib.Path(__file__).resolve().parents[1] / "bin" / "optimizer.py"
+    spec = importlib.util.spec_from_file_location("bin_optimizer_cli_test", bin_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    charts_called = []
+    monkeypatch.setattr(mod, "_run_post_pass_charts_hook", lambda: charts_called.append(True))
+
+    monkeypatch.setattr(mod, "run_optimization", lambda mode, dry_run: {"status": "API_TIMEOUT_FALLBACK"})
+    assert mod.main(["PASS_1_MORNING"]) == 1
+    assert charts_called == []
+
+    monkeypatch.setattr(mod, "run_optimization", lambda mode, dry_run: {"status": "DRY_RUN_SUCCESS"})
+    assert mod.main(["PASS_1_MORNING"]) == 0
+    assert charts_called == [True]
 
