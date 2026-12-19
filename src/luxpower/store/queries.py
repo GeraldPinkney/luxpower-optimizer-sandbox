@@ -135,6 +135,47 @@ def trial_grading_rows(
     )
 
 
+def trial_table_rows(
+    path: str | None = None,
+    *,
+    min_schema_version: int | None = None,
+) -> list[dict[str, Any]]:
+    """Full `trial_log` table rows ordered by operating_day (includes v5/v7 columns beyond v_trial_csv)."""
+    return _query(
+        lambda con: _conn._rows(con, "select * from trial_log order by operating_day asc"),
+        path,
+        min_schema_version=min_schema_version,
+    )
+
+
+def pass1_calibration_by_day(
+    path: str | None = None,
+    *,
+    min_schema_version: int | None = None,
+) -> dict[str, float]:
+    """operating_day -> solar_calibration_factor for non-fallback PASS_1 rows (for pre-v7 raw reconstruction)."""
+
+    def run(con: sqlite3.Connection) -> dict[str, float]:
+        rows = con.execute(
+            "select operating_day, solar_calibration_factor from optimizer_history"
+            " where execution_pass = 'PASS_1_MORNING'"
+            " and coalesce(upper(status), '') != 'API_TIMEOUT_FALLBACK'"
+            " and solar_calibration_factor is not null"
+            " order by timestamp asc"
+        ).fetchall()
+        out: dict[str, float] = {}
+        for day, val in rows:
+            try:
+                fval = float(val)
+            except (TypeError, ValueError):
+                continue
+            if fval > 0:
+                out.setdefault(str(day), fval)
+        return out
+
+    return _query(run, path, min_schema_version=min_schema_version)
+
+
 def virtual_state(path: str | None = None, *, min_schema_version: int | None = None) -> dict[str, Any]:
     """The .virtual_battery_state.json payload; absent keys stay absent, not None."""
 

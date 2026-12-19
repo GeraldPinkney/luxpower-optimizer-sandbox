@@ -1,15 +1,9 @@
 #!/usr/bin/env python3
 """Backward-compatible facade and migration CLI for the SQLite store (P-64 / #12).
 
-The implementation lives in the modular ``luxpower.store`` package:
-  - ``luxpower.store.connection``: path resolution, pragmas, read-only open, online backup
-  - ``luxpower.store.migrations``: schema version and idempotent v2-v6 migrations
-  - ``luxpower.store.writers``: coercion helpers, table upserts, mirror/write, job_runs writers
-  - ``luxpower.store.queries``: read-only query helpers
-  - ``luxpower.store.legacy_import``: isolated flat-file CSV import and parity checks
-
-All public symbols and the ``PYTHONPATH=src python src/luxpower/db.py version|migrate``
-CLI remain re-exported here for full backward compatibility.
+Implementation lives in ``luxpower.store`` (connection, migrations v2-v7, writers,
+queries, legacy_import). All public symbols and the ``version|migrate`` CLI remain
+re-exported here for backward compatibility.
 """
 from __future__ import annotations
 
@@ -69,7 +63,8 @@ from luxpower.store.writers import (
 
 # Schema & connection constants (module-level so existing tests can monkeypatch ldb.*)
 HERE, SCHEMA_PATH, PHASE2_SCHEMA_PATH = _mig.HERE, _mig.SCHEMA_PATH, _mig.PHASE2_SCHEMA_PATH
-SCHEMA_V4_PATH, SCHEMA_V5_PATH, SCHEMA_V6_PATH = _mig.SCHEMA_V4_PATH, _mig.SCHEMA_V5_PATH, _mig.SCHEMA_V6_PATH
+SCHEMA_V4_PATH, SCHEMA_V5_PATH = _mig.SCHEMA_V4_PATH, _mig.SCHEMA_V5_PATH
+SCHEMA_V6_PATH, SCHEMA_V7_PATH = _mig.SCHEMA_V6_PATH, _mig.SCHEMA_V7_PATH
 SCHEMA_VERSION, MIN_SCHEMA_VERSION = _mig.SCHEMA_VERSION, _mig.MIN_SCHEMA_VERSION
 DEFAULT_DB, DAY_GLOB = _conn.DEFAULT_DB, _conn.DAY_GLOB
 _warned: set[str] = _conn._warned
@@ -103,15 +98,15 @@ def migrate_v6(con: sqlite3.Connection) -> int:
     return _mig.migrate_v6(con, schema_version_max=SCHEMA_VERSION, schema_v6_path=SCHEMA_V6_PATH)
 
 
+def migrate_v7(con: sqlite3.Connection) -> int:
+    return _mig.migrate_v7(con, schema_version_max=SCHEMA_VERSION, schema_v7_path=SCHEMA_V7_PATH)
+
+
 def ensure_schema(con: sqlite3.Connection) -> None:
     _mig.ensure_schema(
-        con,
-        schema_version_max=SCHEMA_VERSION,
-        schema_path=SCHEMA_PATH,
-        phase2_schema_path=PHASE2_SCHEMA_PATH,
-        schema_v4_path=SCHEMA_V4_PATH,
-        schema_v5_path=SCHEMA_V5_PATH,
-        schema_v6_path=SCHEMA_V6_PATH,
+        con, schema_version_max=SCHEMA_VERSION, schema_path=SCHEMA_PATH,
+        phase2_schema_path=PHASE2_SCHEMA_PATH, schema_v4_path=SCHEMA_V4_PATH,
+        schema_v5_path=SCHEMA_V5_PATH, schema_v6_path=SCHEMA_V6_PATH, schema_v7_path=SCHEMA_V7_PATH,
     )
 
 
@@ -157,6 +152,14 @@ def trial_grading_rows(path: str | None = None) -> list[dict[str, Any]]:
     return _queries.trial_grading_rows(path, min_schema_version=MIN_SCHEMA_VERSION)
 
 
+def trial_table_rows(path: str | None = None) -> list[dict[str, Any]]:
+    return _queries.trial_table_rows(path, min_schema_version=MIN_SCHEMA_VERSION)
+
+
+def pass1_calibration_by_day(path: str | None = None) -> dict[str, float]:
+    return _queries.pass1_calibration_by_day(path, min_schema_version=MIN_SCHEMA_VERSION)
+
+
 def virtual_state(path: str | None = None) -> dict[str, Any]:
     return _queries.virtual_state(path, min_schema_version=MIN_SCHEMA_VERSION)
 
@@ -174,19 +177,12 @@ def mutes(path: str | None = None) -> list[dict[str, Any]]:
 
 
 def forecast_curve(
-    operating_day: Any,
-    plane_group: str = "EW",
-    model_source: str = "forecast.solar",
-    curve_kind: str = "calibrated",
-    path: str | None = None,
+    operating_day: Any, plane_group: str = "EW", model_source: str = "forecast.solar",
+    curve_kind: str = "calibrated", path: str | None = None,
 ) -> list[dict[str, Any]]:
     return _queries.forecast_curve(
-        operating_day,
-        plane_group=plane_group,
-        model_source=model_source,
-        curve_kind=curve_kind,
-        path=path,
-        min_schema_version=MIN_SCHEMA_VERSION,
+        operating_day, plane_group=plane_group, model_source=model_source,
+        curve_kind=curve_kind, path=path, min_schema_version=MIN_SCHEMA_VERSION,
     )
 
 
@@ -206,18 +202,20 @@ def soc_history_rows(operating_day: Any = None, path: str | None = None) -> list
 __all__ = [
     "AUDIT_KNOWN", "DAY_GLOB", "DEFAULT_DB", "HERE", "MIN_SCHEMA_VERSION", "PARITY", "PHASE2",
     "PHASE2_SCHEMA_PATH", "SCHEMA_PATH", "SCHEMA_V4_PATH", "SCHEMA_V5_PATH", "SCHEMA_V6_PATH",
-    "SCHEMA_VERSION", "SOURCES", "Path", "backup_db", "coerce_flag", "coerce_float", "coerce_int",
-    "connect", "connect_readonly", "db_path", "ensure_schema", "forecast_curve", "heartbeat_state",
-    "history_rows", "import_all", "import_audit", "import_heartbeat", "import_history",
-    "import_phase2", "import_sync_state", "import_trial", "import_virtual_state", "insert_audit",
-    "insert_job_run", "migrate_v4", "migrate_v5", "migrate_v6", "mirror", "mutes", "operating_day",
-    "parity", "parse_ts", "phase2_available", "phase2_rows", "phase2_rows_safe",
+    "SCHEMA_V7_PATH", "SCHEMA_VERSION", "SOURCES", "Path", "backup_db", "coerce_flag",
+    "coerce_float", "coerce_int", "connect", "connect_readonly", "db_path", "ensure_schema",
+    "forecast_curve", "heartbeat_state", "history_rows", "import_all", "import_audit",
+    "import_heartbeat", "import_history", "import_phase2", "import_sync_state", "import_trial",
+    "import_virtual_state", "insert_audit", "insert_job_run", "migrate_v4", "migrate_v5",
+    "migrate_v6", "migrate_v7", "mirror", "mutes", "operating_day", "parity", "parse_ts",
+    "pass1_calibration_by_day", "phase2_available", "phase2_rows", "phase2_rows_safe",
     "post_analysis_rows", "prune_job_runs", "recent_job_runs", "record_job_run",
-    "replace_heartbeat", "replace_mutes", "reserve_by_day", "schema_version", "soc_history_rows", "sync_state",
-    "trial_grading_rows", "trial_rows", "upsert_heartbeat", "upsert_history", "upsert_mute",
-    "upsert_phase2_row", "upsert_post_analysis", "upsert_soc_history_rows",
-    "upsert_solar_forecast_rows", "upsert_solar_yield_rows", "upsert_sync_state", "upsert_trial",
-    "upsert_virtual_state", "virtual_state", "warn_once", "write", "yield_day",
+    "replace_heartbeat", "replace_mutes", "reserve_by_day", "schema_version", "soc_history_rows",
+    "sync_state", "trial_grading_rows", "trial_rows", "trial_table_rows", "upsert_heartbeat",
+    "upsert_history", "upsert_mute", "upsert_phase2_row", "upsert_post_analysis",
+    "upsert_soc_history_rows", "upsert_solar_forecast_rows", "upsert_solar_yield_rows",
+    "upsert_sync_state", "upsert_trial", "upsert_virtual_state", "virtual_state", "warn_once",
+    "write", "yield_day",
 ]
 
 

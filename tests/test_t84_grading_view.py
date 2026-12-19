@@ -158,3 +158,62 @@ def test_v5_doc_artifact_exists():
     for needle in ("v_trial_grading", "expected_export_effective_kwh", "export_err_effective_pct",
                    "expected_gbp_effective", "forced_discharge_reserve_soc"):
         assert needle in text, needle
+
+
+def test_schema_v7_migration_is_idempotent_backfills_grading_v1_and_keeps_csv_frozen(tmp_path):
+    """#55 + #121 + #75: consolidated Schema v7 migration from v6."""
+    assert ldb.SCHEMA_VERSION == 7
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    assert os.path.exists(os.path.join(root, "docs", "db", "schema_v7.sql"))
+
+    db_path = str(tmp_path / "v6_to_v7.db")
+    con = ldb.connect(db_path)
+    try:
+        # Build a v6 database explicitly without v7 columns, then insert a pre-v7 trial row.
+        for sql_path in (ldb.SCHEMA_PATH, ldb.PHASE2_SCHEMA_PATH):
+            with open(sql_path, encoding="utf-8") as fh:
+                con.executescript(fh.read())
+        ldb.migrate_v4(con)
+        ldb.migrate_v5(con)
+        with open(ldb.SCHEMA_V5_PATH, encoding="utf-8") as fh:
+            con.executescript(fh.read())
+        ldb.migrate_v6(con)
+        assert ldb.schema_version(con) == 6
+        _insert_trial_row(con, operating_day="2026-11-10")
+
+        changed_first = ldb.migrate_v7(con)
+        assert changed_first == 1
+        assert ldb.schema_version(con) == 7
+
+        # v_trial_csv stays strictly frozen at 26 columns.
+        csv_cols = _cols(con, "v_trial_csv")
+        assert len(csv_cols) == 26
+        assert "expected_solar_raw_kwh" not in csv_cols
+        assert "grading_version" not in csv_cols
+
+        # New columns exist on trial_log and optimizer_history, and v_trial_grading exposes them.
+        trial_cols = set(_cols(con, "trial_log"))
+        assert {"expected_solar_raw_kwh", "grading_version"} <= trial_cols
+        hist_cols = set(_cols(con, "optimizer_history"))
+        assert "load_profile_source" in hist_cols
+        grading_cols = set(_cols(con, "v_trial_grading"))
+        assert {
+            "expected_solar_kwh",
+            "expected_solar_raw_kwh",
+            "actual_solar_kwh",
+            "forecast_parser_version",
+            "grading_version",
+            "bank_epoch",
+        } <= grading_cols
+
+        # Existing pre-v7 row was preserved and backfilled to grading_version = 1.
+        row = con.execute(
+            "select grading_version, expected_solar_raw_kwh from trial_log where operating_day='2026-11-10'"
+        ).fetchone()
+        assert row == (1, None)
+
+        # Idempotent re-run reports no changes and keeps v7.
+        assert ldb.migrate_v7(con) == 0
+        assert ldb.schema_version(con) == 7
+    finally:
+        con.close()

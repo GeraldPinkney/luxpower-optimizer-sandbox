@@ -105,7 +105,7 @@ default_operating_day = lpc.default_operating_day
 
 def _rows_from_store():
     """Rows for the trial log, from the store (TASK-55: there is no CSV)."""
-    return lpc.db_trial_rows()
+    return lpc.db_trial_table_rows()
 
 
 def _history_rows():
@@ -222,36 +222,45 @@ def read_expectations(day):
     return p1, p2
 
 
+def qualifying_gate_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Rows eligible for the Stage 1 exit gate (shared by trial_log and preflight)."""
+    return [
+        r for r in rows
+        if r.get("soc_err_pts") not in (None, "")
+        and lpc.is_current_forecast_parser(r.get("forecast_parser_version"))
+        and lpc.is_current_grading_version(r.get("grading_version"))
+        and (r.get("data_quality") or "MEASURED").strip().upper() != "FAULTED"
+    ]
+
+
 def stage1_gate(rows=None, days=GATE_DAYS, max_err=GATE_MAX_SOC_ERR_PTS):
     """Stage 1 exit gate over the most recent complete operating days.
 
-    A day counts only if its row came from the current forecast parser and its
-    SoC@15:30 error is within `max_err` points. Judged over a fixed block of
-    `days` (the 18-21 Oct window once those days exist).
+    A day counts only if its row came from the current forecast parser and
+    current grading ruleset (#121), is not quarantined as FAULTED (P-39), and
+    its SoC@15:30 error is within `max_err` points. Judged over a fixed block
+    of `days` (the most recent qualifying operating days).
     """
     if rows is None:
         rows = _rows_from_store() or []
-    # Strict parser-version gate: legacy rows predate the fix and must not count
-    # towards the exit gate.
-    # P-39: a faulted day is quarantined. A frozen SoC still yields a number, and
-    # that number could land inside the tolerance by luck; counting it would
-    # manufacture forecast skill out of a dead sensor. Rows written before this
-    # column existed default to MEASURED, which is correct for them: those days
-    # ran with a live battery.
     quarantined = [r for r in rows
                    if (r.get("data_quality") or "MEASURED").strip().upper() == "FAULTED"]
-    usable = [r for r in rows
-              if r.get("soc_err_pts") not in (None, "")
-              and lpc.is_current_forecast_parser(r.get("forecast_parser_version"))
-              and (r.get("data_quality") or "MEASURED").strip().upper() != "FAULTED"]
-    usable = usable[-days:]
+    legacy_grading = [
+        r for r in rows
+        if r.get("soc_err_pts") not in (None, "")
+        and lpc.is_current_forecast_parser(r.get("forecast_parser_version"))
+        and (r.get("data_quality") or "MEASURED").strip().upper() != "FAULTED"
+        and not lpc.is_current_grading_version(r.get("grading_version"))
+    ]
+    usable = qualifying_gate_rows(rows)[-days:]
     ok = 0
     detail = []
     if not usable:
         detail.append(
             f"no qualifying days: {len(rows)} stored day(s) but none carry a SoC error "
-            f"from forecast parser v{lpc.FORECAST_PARSER_VERSION} "
-            f"(the gate needs rows stamped by the parser fix)")
+            f"from forecast parser v{lpc.FORECAST_PARSER_VERSION} and "
+            f"grading v{lpc.GRADING_VERSION} "
+            f"(the gate needs rows stamped under the current ruleset)")
         if quarantined:
             detail.append(f"{len(quarantined)} day(s) quarantined as FAULTED "
                           f"(frozen or missing SoC) and cannot count")
@@ -263,6 +272,21 @@ def stage1_gate(rows=None, days=GATE_DAYS, max_err=GATE_MAX_SOC_ERR_PTS):
         passed = err <= max_err
         ok += 1 if passed else 0
         detail.append(f"{r.get('operating_day')}: {'ok' if passed else 'FAIL'} ({err:.1f} pts)")
+    if len(usable) >= 2:
+        first_day: datetime.date | None = None
+        last_day: datetime.date | None = None
+        try:
+            first_day = datetime.date.fromisoformat(str(usable[0].get("operating_day") or ""))
+            last_day = datetime.date.fromisoformat(str(usable[-1].get("operating_day") or ""))
+        except (TypeError, ValueError):
+            first_day = last_day = None
+        if first_day is not None and last_day is not None:
+            span_days = (last_day - first_day).days + 1
+            detail.append(f"span: {first_day.isoformat()}..{last_day.isoformat()} ({span_days}d)")
+    if legacy_grading:
+        detail.append(
+            f"{len(legacy_grading)} row(s) excluded (grading_version != v{lpc.GRADING_VERSION})"
+        )
     return ok, len(usable), detail
 
 
@@ -422,6 +446,13 @@ def evaluate(env, day, force=False, events=None):
     )
 
     expected_solar = fnum(p1, "solar_forecast_today_kwh")
+    cal_factor = fnum(p1, "solar_calibration_factor")
+    if expected_solar is None:
+        expected_solar_raw = None
+    elif cal_factor is not None and cal_factor > 0:
+        expected_solar_raw = round(expected_solar / cal_factor, 3)
+    else:
+        expected_solar_raw = round(expected_solar, 3)
     expected_soc_1530 = fnum(p1, "expected_soc_1530")
     # A missing Pass 2 row means "no export was planned", not "zero export was
     # planned": defaulting to 0.0 scored every kWh actually exported as error
@@ -488,6 +519,7 @@ def evaluate(env, day, force=False, events=None):
         "operating_day": day.isoformat(),
         "logged_at": datetime.datetime.now(datetime.UTC).isoformat(),
         "expected_solar_kwh": expected_solar,
+        "expected_solar_raw_kwh": expected_solar_raw,
         "actual_solar_kwh": actual_solar,
         "solar_err_pct": round((actual_solar - expected_solar) / expected_solar * 100.0, 1) if expected_solar else None,
         "expected_soc_1530": expected_soc_1530,
@@ -521,6 +553,7 @@ def evaluate(env, day, force=False, events=None):
         "ac_charge_action_expected": charge_action,
         "forecast_ok": forecast_ok,
         "forecast_parser_version": (p1 or {}).get("forecast_parser_version") or "",
+        "grading_version": lpc.GRADING_VERSION,
         "data_quality": quality,
         "soc_liveness": f"{liveness_status}: {liveness_detail}",
         "notes": "; ".join(notes),
