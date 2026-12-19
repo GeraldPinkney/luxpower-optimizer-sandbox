@@ -352,6 +352,9 @@ def evaluate(env, day, force=False, events=None):
     solar_start, solar_end = lpc.window_bounds(day, 0, 24, tz=local)
     p15_30 = datetime.datetime.combine(day, datetime.time(15, 30), tzinfo=local)
     peak_start, peak_end = lpc.window_bounds(day, PEAK_WINDOW[0], PEAK_WINDOW[1], tz=local)
+    offpeak_start, offpeak_end = lpc.window_bounds(
+        day, lpc.OFFPEAK_WINDOW[0], lpc.OFFPEAK_WINDOW[1], tz=local
+    )
 
     p1, p2, fallback_only_passes = _select_day_expectations(_history_rows(), day)
     tariffs = tariff_for(day)
@@ -362,12 +365,14 @@ def evaluate(env, day, force=False, events=None):
     exp_hist = fetch_history(env, ENTITY_EXPORT, peak_start, peak_end)
     exp_day_hist = fetch_history(env, ENTITY_EXPORT, solar_start, solar_end)
     imp_hist = fetch_history(env, ENTITY_IMPORT, peak_start, peak_end)
+    imp_off_hist = fetch_history(env, ENTITY_IMPORT, offpeak_start, offpeak_end)
 
     actual_solar, held_solar = integrate_kwh(solar_hist, solar_start, solar_end)
     actual_cons, held_cons = integrate_kwh(cons_hist, solar_start, solar_end)
     actual_export, held_export_peak = integrate_kwh(exp_hist, peak_start, peak_end)
     actual_export_day, held_export_day = integrate_kwh(exp_day_hist, solar_start, solar_end)
     actual_import_peak, held_import_peak = integrate_kwh(imp_hist, peak_start, peak_end)
+    offpeak_import, off_gap = integrate_kwh(imp_off_hist, offpeak_start, offpeak_end)
 
     actual_soc_1530 = value_at(soc_hist, p15_30)
     min_soc_evening = min_value_between(soc_hist, peak_start, day_end)
@@ -389,9 +394,28 @@ def evaluate(env, day, force=False, events=None):
     else:
         portal_faulted, fault_note = faulted_day(events, day_start, day_end)
     timeout_fallback_faulted = bool(fallback_only_passes)
+    energy_faulted, energy_notes = _energy_series_faults(
+        [
+            ("SOLAR", solar_hist),
+            ("CONSUMPTION", cons_hist),
+            ("EXPORT_PEAK", exp_hist),
+            ("EXPORT_DAY", exp_day_hist),
+            ("IMPORT_PEAK", imp_hist),
+            ("IMPORT_OFFPEAK", imp_off_hist),
+        ],
+        cons_hist=cons_hist,
+        held_cons_s=held_cons,
+        cons_start=solar_start,
+        cons_end=solar_end,
+    )
     quality = (
         "FAULTED"
-        if (liveness_quality != "MEASURED" or portal_faulted or timeout_fallback_faulted)
+        if (
+            liveness_quality != "MEASURED"
+            or portal_faulted
+            or timeout_fallback_faulted
+            or energy_faulted
+        )
         else "MEASURED"
     )
 
@@ -416,14 +440,13 @@ def evaluate(env, day, force=False, events=None):
     # Realised cash flow of the strategy itself: peak export revenue minus
     # off-peak energy bought in by the morning charge pass.
     charge_action = (p1 or {}).get("ac_charge_action", "")
-    offpeak_start, offpeak_end = lpc.window_bounds(
-        day, lpc.OFFPEAK_WINDOW[0], lpc.OFFPEAK_WINDOW[1], tz=local
-    )
-    imp_off_hist = fetch_history(env, ENTITY_IMPORT, offpeak_start, offpeak_end)
-    offpeak_import, off_gap = integrate_kwh(imp_off_hist, offpeak_start, offpeak_end)
-
-    actual_cash = round(
-        (actual_export * tariffs["export_peak_p"] - offpeak_import * tariffs["import_offpeak_p"]) / 100.0, 2
+    actual_cash = (
+        None
+        if (not exp_hist or not imp_off_hist)
+        else round(
+            (actual_export * tariffs["export_peak_p"] - offpeak_import * tariffs["import_offpeak_p"]) / 100.0,
+            2,
+        )
     )
 
     notes = []
@@ -449,6 +472,7 @@ def evaluate(env, day, force=False, events=None):
         notes.append(fault_note)
     if timeout_fallback_faulted:
         notes.append(TIMEOUT_FALLBACK_STATUS)
+    notes.extend(energy_notes)
 
     forecast_ok = None
     soc_err = None
@@ -478,7 +502,11 @@ def evaluate(env, day, force=False, events=None):
         ),
         "expected_savings_gbp": round(expected_savings, 2) if expected_savings is not None else None,
         "actual_cash_gbp": actual_cash,
-        "cash_err_gbp": round(actual_cash - expected_savings, 2) if expected_savings is not None else None,
+        "cash_err_gbp": (
+            round(actual_cash - expected_savings, 2)
+            if (actual_cash is not None and expected_savings is not None)
+            else None
+        ),
         "peak_import_kwh": actual_import_peak,
         "min_soc_evening": min_soc_evening,
         # Empty means UNKNOWN (no evening SoC samples), which is not the same
@@ -514,6 +542,34 @@ def as_bool(v):
 
 
 SOC_FROZEN_HOURS = 6.0
+HOME_CONSUMPTION_HOLD_FAULT_FRACTION = 0.50
+
+
+def _energy_series_faults(
+    required_series: list[tuple[str, list[Any]]],
+    *,
+    cons_hist: list[Any],
+    held_cons_s: float,
+    cons_start: datetime.datetime,
+    cons_end: datetime.datetime,
+) -> tuple[bool, list[str]]:
+    """Return `(faulted, notes)` for missing required HA energy series or held home consumption.
+
+    Only `home_consumption` is subject to held-duration faulting; healthy solar,
+    export, and import sensors legitimately sit at 0 W for long stretches.
+    """
+    notes: list[str] = []
+    for label, hist in required_series:
+        if not hist:
+            notes.append(f"EMPTY_{label}_SERIES")
+    if cons_hist:
+        start_utc = cons_start.astimezone(datetime.UTC) if cons_start.tzinfo else cons_start
+        end_utc = cons_end.astimezone(datetime.UTC) if cons_end.tzinfo else cons_end
+        window_s = (end_utc - start_utc).total_seconds()
+        if window_s > 0 and (held_cons_s / window_s) >= HOME_CONSUMPTION_HOLD_FAULT_FRACTION:
+            pct = int(round((held_cons_s / window_s) * 100.0))
+            notes.append(f"CONSUMPTION_HELD_{pct}pct")
+    return bool(notes), notes
 
 
 def soc_liveness(samples, start, end):

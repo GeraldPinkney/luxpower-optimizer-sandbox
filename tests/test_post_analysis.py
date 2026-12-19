@@ -405,14 +405,25 @@ def _seed_post_analysis_expectations(db_file, day):
 
 
 def _mock_pa_ha_history(day, soc_hm_vals):
-    local = datetime.datetime.now().astimezone().tzinfo
+    from luxpower import common as lpc
+
+    local = lpc.LONDON_TZ
 
     def at(hh, mm):
         return datetime.datetime.combine(day, datetime.time(hh, mm), tzinfo=local)
 
     soc_samples = [(at(hh, mm), val) for hh, mm, val in soc_hm_vals]
     solar_samples = [(at(10, 0), 2000.0), (at(12, 0), 0.0)]
-    cons_samples = [(at(8, 0), 1000.0), (at(12, 0), 0.0)]
+    # Dense 10-min consumption (1000 W over 08:00-12:00, 0 W otherwise = 4.0 kWh, 0s held).
+    start_day, end_day = lpc.window_bounds(day, 0, 24, tz=local)
+    cons_samples = []
+    cur = start_day.astimezone(datetime.UTC)
+    stop = end_day.astimezone(datetime.UTC)
+    load_start = at(8, 0).astimezone(datetime.UTC)
+    load_end = at(12, 0).astimezone(datetime.UTC)
+    while cur < stop:
+        cons_samples.append((cur, 1000.0 if load_start <= cur < load_end else 0.0))
+        cur += datetime.timedelta(minutes=10)
     export_samples = [(at(16, 0), 1000.0), (at(18, 0), 0.0)]
     import_samples = [(at(2, 0), 500.0), (at(4, 0), 0.0)]
 
@@ -801,7 +812,6 @@ def test_post_analysis_main_happy_fallback_and_error_paths(tmp_path, monkeypatch
 def test_post_analysis_excludes_api_timeout_fallback_and_grades_fallback_only_faulted(tmp_path, monkeypatch):
     from luxpower import db as ldb
     from luxpower import post_analysis as pa
-    from luxpower import trial_log as tl
 
     db_file = _init_temp_db(tmp_path)
     day = datetime.date(2026, 11, 21)
@@ -858,13 +868,8 @@ def test_post_analysis_excludes_api_timeout_fallback_and_grades_fallback_only_fa
     monkeypatch.setattr(pa.opt, "get_historical_load_profile", lambda env, now=None: {h: 0.5 for h in range(24)})
 
     def fake_fetch(env, entity, start, end):
-        if entity == tl.ENTITY_SOC:
-            d = start.astimezone(pa.lpc.LONDON_TZ).date()
-            return [
-                (datetime.datetime(d.year, d.month, d.day, 2, 0, tzinfo=datetime.UTC), 40.0),
-                (datetime.datetime(d.year, d.month, d.day, 15, 30, tzinfo=datetime.UTC), 59.0),
-            ]
-        return []
+        d = start.astimezone(pa.lpc.LONDON_TZ).date()
+        return _mock_pa_ha_history(d, [(2, 0, 40.0), (15, 30, 59.0)])(env, entity, start, end)
 
     monkeypatch.setattr(pa.lpc, "fetch_history", fake_fetch)
 
@@ -887,3 +892,99 @@ def test_post_analysis_excludes_api_timeout_fallback_and_grades_fallback_only_fa
     assert row_recovered["expected_solar_kwh"] == 5.5
     assert row_recovered["expected_soc_pct"] == 58.0
     assert row_recovered["delta_soc_pct"] == 1.0
+
+
+@pytest.mark.parametrize(
+    ("empty_attr", "expect_cash_none"),
+    [
+        ("ENTITY_SOLAR", False),
+        ("ENTITY_CONSUMPTION", False),
+        ("ENTITY_EXPORT", True),
+        ("ENTITY_IMPORT", True),
+    ],
+)
+def test_post_analysis_empty_energy_series_grades_faulted(
+    tmp_path, monkeypatch, empty_attr, expect_cash_none
+):
+    from luxpower import post_analysis as pa
+    from luxpower import trial_log as tl
+
+    db_file = _init_temp_db(tmp_path)
+    day = datetime.date(2026, 11, 23)
+    _seed_post_analysis_expectations(db_file, day)
+    monkeypatch.setattr(pa.opt, "get_historical_load_profile", lambda env, now=None: {h: 0.5 for h in range(24)})
+
+    base_fetch = _mock_pa_ha_history(day, [(2, 0, 25.0), (15, 30, 55.0), (18, 0, 35.0)])
+    empty_entity = getattr(tl, empty_attr)
+    monkeypatch.setattr(
+        pa.lpc,
+        "fetch_history",
+        lambda env, entity, start, end: [] if entity == empty_entity else base_fetch(env, entity, start, end),
+    )
+
+    row = pa.evaluate_day({"HA_URL": "http://ha.test", "HA_TOKEN": "tok"}, day, db_path=db_file, events=[])
+    assert row["data_quality"] == "FAULTED"
+    assert "EMPTY_" in row["notes"]
+    assert row["delta_soc_pct"] is None
+    assert row["realization_ratio"] is None
+    if expect_cash_none:
+        assert row["realized_gbp"] is None
+    else:
+        assert row["realized_gbp"] is not None
+
+    # Rendering HTML/SVG with realized_gbp=None must not fail.
+    html = pa.render_performance_page([row])
+    assert "FAULTED" in html
+
+
+def test_post_analysis_held_consumption_faults_while_held_solar_export_import_stay_measured(
+    tmp_path, monkeypatch
+):
+    from luxpower import post_analysis as pa
+    from luxpower import trial_log as tl
+
+    db_file = _init_temp_db(tmp_path)
+    day = datetime.date(2026, 11, 24)
+    _seed_post_analysis_expectations(db_file, day)
+    monkeypatch.setattr(pa.opt, "get_historical_load_profile", lambda env, now=None: {h: 0.5 for h in range(24)})
+
+    london = pa.lpc.LONDON_TZ
+
+    def at(hh, mm):
+        return datetime.datetime.combine(day, datetime.time(hh, mm), tzinfo=london)
+
+    base_fetch = _mock_pa_ha_history(day, [(2, 0, 25.0), (15, 30, 55.0), (18, 0, 35.0)])
+
+    # 1. Stuck home_consumption (1 sample over 24h) -> FAULTED.
+    stuck = [(at(0, 0), 0.0)]
+    monkeypatch.setattr(
+        pa.lpc,
+        "fetch_history",
+        lambda env, entity, start, end: stuck if entity == tl.ENTITY_CONSUMPTION else base_fetch(env, entity, start, end),
+    )
+    row_held = pa.evaluate_day({"HA_URL": "http://ha.test", "HA_TOKEN": "tok"}, day, db_path=db_file, events=[])
+    assert row_held["data_quality"] == "FAULTED"
+    assert "CONSUMPTION_HELD" in row_held["notes"]
+
+    # 2. Long-held 0 W solar/export/import with live dense consumption -> MEASURED.
+    start_day, end_day = pa.lpc.window_bounds(day, 0, 24, tz=london)
+    dense_cons = []
+    cur = start_day.astimezone(datetime.UTC)
+    stop = end_day.astimezone(datetime.UTC)
+    while cur < stop:
+        dense_cons.append((cur, 400.0))
+        cur += datetime.timedelta(minutes=10)
+
+    def healthy_long_held(env, entity, start, end):
+        if entity == tl.ENTITY_CONSUMPTION:
+            return dense_cons
+        if entity == tl.ENTITY_SOLAR:
+            return [(at(0, 0), 0.0), (at(9, 0), 1000.0), (at(15, 0), 0.0)]
+        if entity in (tl.ENTITY_EXPORT, tl.ENTITY_IMPORT):
+            return [(at(0, 0), 0.0)]
+        return base_fetch(env, entity, start, end)
+
+    monkeypatch.setattr(pa.lpc, "fetch_history", healthy_long_held)
+    row_ok = pa.evaluate_day({"HA_URL": "http://ha.test", "HA_TOKEN": "tok"}, day, db_path=db_file, events=[])
+    assert row_ok["data_quality"] == "MEASURED"
+    assert row_ok["realized_gbp"] == 0.0

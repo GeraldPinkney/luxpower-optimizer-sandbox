@@ -356,10 +356,9 @@ def test_evaluate_reads_expected_soc_1530_instead_of_virtual_soc(trial_csv, monk
         "forecast_parser_version": str(t.lpc.FORECAST_PARSER_VERSION),
     })
 
-    soc_samples = _seed_soc_series(day, [(2, 0, 41.0), (15, 30, 60.0), (18, 0, 45.0)])
     monkeypatch.setattr(
         t, "fetch_history",
-        lambda env, entity, start, end: soc_samples if entity == t.ENTITY_SOC else [],
+        _healthy_ha_series(day, [(2, 0, 41.0), (15, 30, 60.0), (18, 0, 45.0)]),
     )
 
     row = t.evaluate({}, day, events=[])
@@ -469,10 +468,9 @@ def test_read_expectations_prefers_scheduled_pass1_over_replay(trial_csv, monkey
     assert t.fnum(p1, "expected_soc_1530") == 61.0
     assert captured.err == ""
 
-    soc_samples = _seed_soc_series(day, [(2, 0, 41.0), (15, 30, 62.0), (18, 0, 45.0)])
     monkeypatch.setattr(
         t, "fetch_history",
-        lambda env, entity, start, end: soc_samples if entity == t.ENTITY_SOC else [],
+        _healthy_ha_series(day, [(2, 0, 41.0), (15, 30, 62.0), (18, 0, 45.0)]),
     )
     graded = t.evaluate({}, day, events=[])
     assert graded["expected_soc_1530"] == 61.0
@@ -588,6 +586,7 @@ def _mock_ha_series(day, soc_hm_vals):
 
     soc_samples = [(at(hh, mm), val) for hh, mm, val in soc_hm_vals]
     solar_samples = [(at(10, 0), 2000.0), (at(12, 0), 0.0)]
+    cons_samples = _dense_consumption_series(day, watts=400.0)
     export_samples = [(at(16, 0), 1000.0), (at(18, 0), 0.0)]
     import_samples = [(at(2, 0), 500.0), (at(4, 0), 0.0)]
 
@@ -596,6 +595,8 @@ def _mock_ha_series(day, soc_hm_vals):
             return soc_samples
         if entity == t.ENTITY_SOLAR:
             return solar_samples
+        if entity == t.ENTITY_CONSUMPTION:
+            return cons_samples
         if entity == t.ENTITY_EXPORT:
             return export_samples
         if entity == t.ENTITY_IMPORT:
@@ -735,6 +736,7 @@ def test_evaluate_builds_london_bst_windows_even_under_utc_host(trial_csv, monke
     _seed_day_expectations(day)
 
     captured_windows = {}
+    base_fetch = _healthy_ha_series(day)
 
     def fake_fetch(env, entity, start, end):
         captured_windows.setdefault(entity, []).append((start, end))
@@ -746,7 +748,7 @@ def test_evaluate_builds_london_bst_windows_even_under_utc_host(trial_csv, monke
                 (utc(2026, 7, 15, 14, 30), 46.0),
                 (utc(2026, 7, 15, 15, 30), 30.0),
             ]
-        return []
+        return base_fetch(env, entity, start, end)
 
     monkeypatch.setattr(t, "fetch_history", fake_fetch)
     row = t.evaluate({}, day, events=[])
@@ -858,4 +860,120 @@ def test_evaluate_keeps_infeasible_forecast_day_measured(trial_csv, monkeypatch)
     assert row["data_quality"] == "MEASURED"
     assert "API_TIMEOUT_FALLBACK" not in row["notes"]
     assert row["soc_err_pts"] == 1.0
+    assert row["forecast_ok"] is True
+
+
+# --- #58: empty required energy series and held home_consumption fault grading --
+
+def _dense_consumption_series(day, watts=500.0):
+    """Dense 10-minute home_consumption samples across the full London day (0s held)."""
+    start, end = t.lpc.window_bounds(day, 0, 24, tz=t.lpc.LONDON_TZ)
+    cur = start.astimezone(UTC)
+    stop = end.astimezone(UTC)
+    out = []
+    while cur < stop:
+        out.append((cur, watts))
+        cur += datetime.timedelta(minutes=10)
+    return out
+
+
+def _healthy_ha_series(day, soc_hm_vals=None, *, overrides=None):
+    """Healthy non-empty HA history for all entities (dense home_consumption)."""
+    local = t.lpc.LONDON_TZ
+    if soc_hm_vals is None:
+        soc_hm_vals = [(2, 0, 41.0), (15, 30, 46.0), (18, 0, 35.0)]
+
+    def at(hh, mm):
+        return datetime.datetime.combine(day, datetime.time(hh, mm), tzinfo=local)
+
+    data = {
+        t.ENTITY_SOC: [(at(hh, mm), val) for hh, mm, val in soc_hm_vals],
+        t.ENTITY_SOLAR: [(at(0, 0), 0.0), (at(10, 0), 2000.0), (at(12, 0), 0.0)],
+        t.ENTITY_CONSUMPTION: _dense_consumption_series(day, watts=400.0),
+        t.ENTITY_EXPORT: [(at(0, 0), 0.0), (at(16, 0), 1000.0), (at(18, 0), 0.0)],
+        t.ENTITY_IMPORT: [(at(2, 0), 500.0), (at(4, 0), 0.0)],
+    }
+    if overrides:
+        data.update(overrides)
+
+    def fetch(env, entity, start, end):
+        val = data.get(entity, [])
+        return val(start, end) if callable(val) else val
+
+    return fetch
+
+
+@pytest.mark.parametrize(
+    ("empty_entity", "expect_cash_none"),
+    [
+        (t.ENTITY_SOLAR, False),
+        (t.ENTITY_CONSUMPTION, False),
+        (t.ENTITY_EXPORT, True),
+        (t.ENTITY_IMPORT, True),
+    ],
+)
+def test_evaluate_empty_required_energy_series_grades_faulted(
+    trial_csv, monkeypatch, empty_entity, expect_cash_none
+):
+    day = datetime.date(2026, 11, 23)
+    _seed_day_expectations(day)
+    monkeypatch.setattr(t, "fetch_history", _healthy_ha_series(day, overrides={empty_entity: []}))
+
+    row = t.evaluate({}, day, events=[])
+    assert row["data_quality"] == "FAULTED"
+    assert "EMPTY_" in row["notes"]
+    assert row["soc_err_pts"] is None
+    assert row["forecast_ok"] is None
+    if expect_cash_none:
+        assert row["actual_cash_gbp"] is None
+        assert row["cash_err_gbp"] is None
+    else:
+        assert row["actual_cash_gbp"] is not None
+    ok, considered, _ = t.stage1_gate()
+    assert (ok, considered) == (0, 0)
+
+
+def test_evaluate_held_home_consumption_grades_faulted(trial_csv, monkeypatch):
+    day = datetime.date(2026, 11, 24)
+    _seed_day_expectations(day)
+    local = t.lpc.LONDON_TZ
+    # Single stuck 0 W sample for the entire 24h day -> 100% held >= threshold -> FAULTED.
+    stuck_cons = [(datetime.datetime.combine(day, datetime.time(0, 0), tzinfo=local), 0.0)]
+    monkeypatch.setattr(
+        t, "fetch_history",
+        _healthy_ha_series(day, overrides={t.ENTITY_CONSUMPTION: stuck_cons}),
+    )
+
+    row = t.evaluate({}, day, events=[])
+    assert row["data_quality"] == "FAULTED"
+    assert "CONSUMPTION_HELD" in row["notes"]
+    assert row["soc_err_pts"] is None
+    assert row["forecast_ok"] is None
+
+
+def test_evaluate_healthy_long_held_solar_export_import_stay_measured(trial_csv, monkeypatch):
+    """Overnight 0 W solar (~68% held) and 100% 0 W non-export/peak-import must stay MEASURED."""
+    day = datetime.date(2026, 11, 25)
+    _seed_day_expectations(day)
+    local = t.lpc.LONDON_TZ
+
+    def at(hh, mm):
+        return datetime.datetime.combine(day, datetime.time(hh, mm), tzinfo=local)
+
+    monkeypatch.setattr(
+        t, "fetch_history",
+        _healthy_ha_series(
+            day,
+            overrides={
+                t.ENTITY_SOLAR: [(at(0, 0), 0.0), (at(9, 0), 1000.0), (at(15, 0), 0.0)],
+                t.ENTITY_EXPORT: [(at(0, 0), 0.0)],  # 100% held 0 W on a non-export day
+                t.ENTITY_IMPORT: [(at(0, 0), 0.0)],  # 100% held 0 W when battery covers all load
+            },
+        ),
+    )
+
+    row = t.evaluate({}, day, events=[])
+    assert row["data_quality"] == "MEASURED"
+    assert row["actual_cash_gbp"] == 0.0
+    assert row["soc_err_pts"] == 1.6
     assert row["forecast_ok"] is True
