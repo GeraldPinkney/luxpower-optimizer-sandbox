@@ -412,7 +412,19 @@ def compute_solar_calibration_factor(
         if str(row.get("data_quality") or "MEASURED").strip().upper() == "FAULTED":
             continue
         try:
-            expected = float(row["expected_solar_kwh"])
+            raw_val = row.get("expected_solar_raw_kwh")
+            if raw_val not in (None, ""):
+                expected = float(raw_val)
+            else:
+                # Pre-v7 trial rows only stored calibrated expected_solar_kwh; undo the
+                # PASS_1 solar_calibration_factor when supplied so feedback regresses
+                # on raw forecast (converging to true bias r instead of sqrt(r), #55).
+                expected = float(row["expected_solar_kwh"])
+                prior_factor_val = row.get("solar_calibration_factor")
+                if prior_factor_val not in (None, ""):
+                    prior_factor = float(prior_factor_val)
+                    if prior_factor > 0:
+                        expected = expected / prior_factor
             actual = float(row["actual_solar_kwh"])
         except (KeyError, TypeError, ValueError):
             continue

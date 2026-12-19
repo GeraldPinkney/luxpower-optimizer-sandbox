@@ -50,7 +50,7 @@ def test_schema_v6_upgrades_v5_db_idempotently_and_preserves_rows(tmp_path):
     db_file = tmp_path / "v5_to_v6.db"
     _make_v5_db(db_file)
 
-    assert ldb.SCHEMA_VERSION == 6
+    assert ldb.SCHEMA_VERSION >= 6
     assert pathlib.Path(REPO_ROOT / "docs" / "db" / "schema_v6.sql").is_file()
 
     con = ldb.connect(str(db_file))

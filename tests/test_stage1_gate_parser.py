@@ -24,9 +24,10 @@ pytestmark = pytest.mark.usefixtures("isolated_state")
 CURRENT = str(lpc.FORECAST_PARSER_VERSION)
 
 
-def gate_row(day, version, err="2.0", quality="MEASURED"):
+def gate_row(day, version, err="2.0", quality="MEASURED", grading_version=lpc.GRADING_VERSION):
     return {"operating_day": day, "soc_err_pts": err,
-            "forecast_parser_version": version, "data_quality": quality}
+            "forecast_parser_version": version, "data_quality": quality,
+            "grading_version": grading_version}
 
 
 @pytest.fixture
@@ -165,3 +166,90 @@ def test_calibration_returns_store_error_on_v3_store_missing_view(tmp_path, monk
         con.close()
     monkeypatch.setenv("LUXPOWER_DB", str(db_path))
     assert opt.solar_calibration_factor() == (1.0, 0, "store_error")
+
+
+# --- #55: solar calibration regresses on raw forecast (converges to r, not sqrt(r)) --
+
+def test_solar_calibration_converges_to_true_bias_r_not_sqrt_r():
+    """Under constant true bias actual = 1.4 * raw, feedback must converge to 1.4, not sqrt(1.4)=1.183."""
+    from luxpower import planner
+
+    true_bias = 1.4
+    raw_kwh = 10.0
+    rows = []
+    factor = 1.0
+    for day_idx in range(1, 10):
+        calibrated_kwh = round(raw_kwh * factor, 2)
+        actual_kwh = round(raw_kwh * true_bias, 3)
+        rows.append({
+            "operating_day": f"2026-11-{day_idx:02d}",
+            "forecast_parser_version": CURRENT,
+            "data_quality": "MEASURED",
+            "expected_solar_kwh": calibrated_kwh,
+            "expected_solar_raw_kwh": round(calibrated_kwh / factor, 3),
+            "actual_solar_kwh": actual_kwh,
+            "notes": "",
+        })
+        factor, _, _ = planner.compute_solar_calibration_factor(
+            rows,
+            current_parser_version=lpc.FORECAST_PARSER_VERSION,
+            min_days=3,
+        )
+    assert factor == pytest.approx(true_bias, abs=0.01)
+
+
+def test_solar_calibration_reconstructs_raw_for_pre_v7_rows_from_history(trial_store):
+    """Pre-v7 trial rows with expected_solar_raw_kwh=NULL divide by PASS_1 solar_calibration_factor."""
+    # Day 1..3: raw=10.0, factor=1.2 -> calibrated=12.0, actual=14.4 -> true ratio = 14.4/10.0 = 1.44.
+    # Regressing on calibrated (12.0) would give 1.2 instead of 1.44!
+    for day_idx in (10, 11, 12):
+        day = f"2026-11-{day_idx:02d}"
+        ldb.write("history", {
+            "timestamp": f"{day}T02:00:00+00:00",
+            "execution_pass": "PASS_1_MORNING",
+            "physical_soc": 40.0,
+            "virtual_soc": 40.0,
+            "solar_forecast_today_kwh": 12.0,
+            "solar_calibration_factor": 1.2,
+            "status": "DRY_RUN_SUCCESS",
+            "forecast_parser_version": CURRENT,
+        })
+        ldb.write("trial", {
+            "operating_day": day,
+            "forecast_parser_version": CURRENT,
+            "expected_solar_kwh": 12.0,
+            "expected_solar_raw_kwh": None,
+            "actual_solar_kwh": 14.4,
+            "data_quality": "MEASURED",
+            "grading_version": 1,
+        })
+
+    factor, days, source = opt.solar_calibration_factor(min_days=3)
+    assert (days, source) == (3, "trial_log")
+    assert factor == pytest.approx(1.44, abs=0.01)
+
+
+# --- #121: GRADING_VERSION stamped and required by stage1_gate & preflight ----
+
+def test_stage1_gate_requires_current_grading_version_and_reports_excluded_and_span():
+    assert lpc.GRADING_VERSION == 2
+    rows = [
+        {"operating_day": "2026-11-10", "soc_err_pts": "2.0",
+         "forecast_parser_version": CURRENT, "data_quality": "MEASURED", "grading_version": 1},
+        {"operating_day": "2026-11-11", "soc_err_pts": "1.5",
+         "forecast_parser_version": CURRENT, "data_quality": "MEASURED", "grading_version": None},
+        {"operating_day": "2026-11-12", "soc_err_pts": "2.5",
+         "forecast_parser_version": CURRENT, "data_quality": "MEASURED", "grading_version": lpc.GRADING_VERSION},
+        {"operating_day": "2026-11-16", "soc_err_pts": "3.0",
+         "forecast_parser_version": CURRENT, "data_quality": "MEASURED", "grading_version": lpc.GRADING_VERSION},
+    ]
+    ok, considered, detail = tl.stage1_gate(rows=rows)
+    assert (ok, considered) == (2, 2)
+    joined = " | ".join(detail)
+    assert "2026-11-12..2026-11-16" in joined
+    assert "2 row(s) excluded" in joined
+
+    # Preflight _gate_summary shares the exact same qualifying filter.
+    from luxpower import preflight as pf
+    summary = pf._gate_summary(rows)
+    assert (summary["ok"], summary["considered"]) == (2, 2)

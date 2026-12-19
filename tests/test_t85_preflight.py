@@ -37,6 +37,7 @@ def good_state(**over):
         "trial_rows": [{
             "operating_day": "2026-11-28", "bank_epoch": NEW_EPOCH,
             "data_quality": "MEASURED", "forecast_parser_version": "3",
+            "grading_version": 2,
             "soc_err_pts": 1.4, "expected_export_effective_kwh": 2.67,
             "export_err_effective_pct": 4.1, "notes": "",
         }],

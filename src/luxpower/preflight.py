@@ -22,7 +22,7 @@ from luxpower import config as _cfg
 from luxpower import db as ldb
 from luxpower import job_runner as _jr
 from luxpower.fault_window import FAULT_DAY_HOURS
-from luxpower.trial_log import GATE_DAYS, SOC_FROZEN_HOURS, stage1_gate
+from luxpower.trial_log import GATE_DAYS, SOC_FROZEN_HOURS, qualifying_gate_rows, stage1_gate
 
 REPO_ROOT = _cfg.REPO_ROOT
 
@@ -422,13 +422,7 @@ def _read_jobs(
 
 def _gate_summary(trial_rows: list[dict]) -> dict:
     ok, considered, detail = stage1_gate(rows=trial_rows)
-    usable = [
-        r
-        for r in trial_rows
-        if r.get("soc_err_pts") not in (None, "")
-        and lpc.is_current_forecast_parser(r.get("forecast_parser_version"))
-        and (r.get("data_quality") or "MEASURED").strip().upper() != "FAULTED"
-    ][-GATE_DAYS:]
+    usable = qualifying_gate_rows(trial_rows)[-GATE_DAYS:]
     epochs_in_window = {
         str(r.get("bank_epoch") or "unassigned")
         for r in usable

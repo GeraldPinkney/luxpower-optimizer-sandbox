@@ -27,6 +27,7 @@ import websockets
 
 from luxpower import common as lpc
 from luxpower import config as _cfg
+from luxpower import db as ldb
 from luxpower import planner as _planner
 from luxpower.planner import (
     ANCHOR_SOURCE_PHYSICAL,
@@ -424,21 +425,42 @@ def get_hourly_solar_forecast(ha_env, day=None, return_detail=False):
 
 def solar_calibration_factor(min_days=SOLAR_FACTOR_MIN_DAYS, max_days=SOLAR_FACTOR_MAX_DAYS,
                              clamp=SOLAR_FACTOR_CLAMP):
-    """Scale factor from observed yield vs forecast, learned from the trial log.
+    """Scale factor from observed yield vs raw forecast, learned from the trial log.
 
     Returns (factor, n_days_used, source). Only rows written by the current
     parser version are trusted: version 1 rows recorded a stale curve, so their
-    ratio is meaningless as calibration data. Defaults to 1.0 until min_days
-    usable days exist, and clamps to `clamp` so one anomalous day cannot drive
-    the planner to something unsafe.
+    ratio is meaningless as calibration data. Prefers `expected_solar_raw_kwh`
+    (schema v7, #55); for pre-v7 rows where it is NULL, reconstructs raw solar
+    from PASS_1 `solar_calibration_factor` in `optimizer_history`. Defaults to
+    1.0 until min_days usable days exist, and clamps to `clamp` so one anomalous
+    day cannot drive the planner to something unsafe.
     """
     try:
-        rows = lpc.db_trial_rows()
+        rows = lpc.db_trial_grading_rows()
     except (OSError, RuntimeError, sqlite3.Error) as err:
         if not getattr(solar_calibration_factor, "_warned", False):
             print(f"WARNING: store read failed for calibration: {err}", file=sys.stderr)
             solar_calibration_factor._warned = True  # type: ignore[attr-defined]
         return 1.0, 0, "store_error"
+
+    if any(r.get("expected_solar_raw_kwh") in (None, "") for r in rows):
+        try:
+            cal_by_day = ldb.pass1_calibration_by_day()
+        except (OSError, RuntimeError, sqlite3.Error):
+            cal_by_day = {}
+        if cal_by_day:
+            enriched: list[dict[str, Any]] = []
+            for r in rows:
+                if r.get("expected_solar_raw_kwh") in (None, "") and r.get("solar_calibration_factor") in (None, ""):
+                    day_key = r.get("operating_day")
+                    prior = cal_by_day.get(day_key) if isinstance(day_key, str) else None
+                    if prior is not None:
+                        item = dict(r)
+                        item["solar_calibration_factor"] = prior
+                        enriched.append(item)
+                        continue
+                enriched.append(r)
+            rows = enriched
 
     return _planner.compute_solar_calibration_factor(
         rows,

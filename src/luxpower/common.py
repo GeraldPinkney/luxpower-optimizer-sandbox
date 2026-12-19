@@ -113,11 +113,23 @@ MAX_SAMPLE_GAP_S = 900      # longer constant stretches are flagged as held-by-a
 # and are neither calibration nor gate data.
 FORECAST_PARSER_VERSION = 3
 
+# Trial grading version stamped on every trial_log row (#121 / schema v7).
+# Rows graded under earlier rules (e.g. before P-71/P-74/#57/#58/#59/#85) are
+# backfilled to grading_version = 1 by migrate_v7 so the Stage 1 exit gate only
+# counts days evaluated under the current ruleset without mixing cohorts.
+GRADING_VERSION = 2
+
 
 def is_current_forecast_parser(value) -> bool:
     """True when *value* is the stamp the current planner writes ("3" or "3.0")."""
     text = str(value if value is not None else "").strip()
     return text in (str(FORECAST_PARSER_VERSION), f"{FORECAST_PARSER_VERSION}.0")
+
+
+def is_current_grading_version(value) -> bool:
+    """True when *value* is the current trial grading ruleset stamp ("2" or "2.0")."""
+    text = str(value if value is not None else "").strip()
+    return text in (str(GRADING_VERSION), f"{GRADING_VERSION}.0")
 
 
 LUX_ENV_FILE = _cfg.DEFAULT_LUX_ENV_FILE
@@ -472,6 +484,14 @@ def db_trial_rows():
     return _ldb.trial_rows()
 
 
+def db_trial_grading_rows():
+    return _ldb.trial_grading_rows()
+
+
+def db_trial_table_rows():
+    return _ldb.trial_table_rows()
+
+
 def db_virtual_state():
     return _ldb.virtual_state()
 
@@ -528,6 +548,7 @@ __all__ = [
     "FLUX_SCHEDULE",
     "FORECAST_GROUPS_FILENAME",
     "FORECAST_PARSER_VERSION",
+    "GRADING_VERSION",
     "HA_ENV_FILE",
     "HISTORY_CSV_FIELDS",
     "HISTORY_CSV_SCHEMA_VERSIONS",
@@ -561,7 +582,9 @@ __all__ = [
     "db_mirror_virtual_state",
     "db_mutes",
     "db_sync_state",
+    "db_trial_grading_rows",
     "db_trial_rows",
+    "db_trial_table_rows",
     "db_virtual_state",
     "default_operating_day",
     "fetch_history",
@@ -570,6 +593,7 @@ __all__ = [
     "ha_get",
     "integrate_kwh",
     "is_current_forecast_parser",
+    "is_current_grading_version",
     "load_ha_env",
     "load_portal_env",
     "local_date",

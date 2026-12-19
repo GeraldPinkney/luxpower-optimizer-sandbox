@@ -110,7 +110,7 @@ def upsert_history(con: sqlite3.Connection, record: dict[str, Any], epoch: str |
         "arbitrage_viable", "estimated_savings_gbp", "status", "soc_drift_percent",
         "calibration_event", "forecast_parser_version", "anchor_soc", "anchor_source",
         "solar_calibration_factor", "calibration_days", "feasible", "code_version",
-        "expected_soc_1530", "forced_discharge_reserve_soc",
+        "expected_soc_1530", "forced_discharge_reserve_soc", "load_profile_source",
     ]
     _upsert(con, "optimizer_history", cols, ("timestamp", "execution_pass"), (
         ts, _text(record.get("execution_pass")) or "UNKNOWN", day,
@@ -127,6 +127,7 @@ def upsert_history(con: sqlite3.Connection, record: dict[str, Any], epoch: str |
         coerce_int(record.get("calibration_days")), coerce_flag(record.get("feasible")),
         _text(record.get("code_version")), coerce_float(record.get("expected_soc_1530")),
         coerce_float(record.get("forced_discharge_reserve_soc")),
+        _text(record.get("load_profile_source")),
     ))
 
 
@@ -167,18 +168,21 @@ def upsert_trial(con: sqlite3.Connection, row: dict[str, Any], epoch: str | None
         raise ValueError("trial row without an operating_day")
     cols = [
         "operating_day", "logged_at", "inverter_sn", "bank_epoch", "expected_solar_kwh",
-        "actual_solar_kwh", "solar_err_pct", "expected_soc_1530", "actual_soc_1530",
-        "soc_err_pts", "expected_export_kwh", "expected_export_effective_kwh",
-        "actual_export_kwh_peak", "export_err_pct", "export_err_effective_pct",
-        "actual_export_total_kwh", "export_outside_peak_kwh", "expected_savings_gbp",
-        "actual_cash_gbp", "cash_err_gbp", "peak_import_kwh", "min_soc_evening",
-        "floor_breach", "ac_charge_action_expected", "forecast_ok",
-        "forecast_parser_version", "stage1_gate", "notes", "data_quality", "soc_liveness",
+        "expected_solar_raw_kwh", "actual_solar_kwh", "solar_err_pct", "expected_soc_1530",
+        "actual_soc_1530", "soc_err_pts", "expected_export_kwh",
+        "expected_export_effective_kwh", "actual_export_kwh_peak", "export_err_pct",
+        "export_err_effective_pct", "actual_export_total_kwh", "export_outside_peak_kwh",
+        "expected_savings_gbp", "actual_cash_gbp", "cash_err_gbp", "peak_import_kwh",
+        "min_soc_evening", "floor_breach", "ac_charge_action_expected", "forecast_ok",
+        "forecast_parser_version", "grading_version", "stage1_gate", "notes",
+        "data_quality", "soc_liveness",
     ]
     _upsert(con, "trial_log", cols, ("operating_day",), (
         day, _text(row.get("logged_at")), _text(row.get("inverter_sn")) or "2232005016",
         epoch or _epoch(row),
-        coerce_float(row.get("expected_solar_kwh")), coerce_float(row.get("actual_solar_kwh")),
+        coerce_float(row.get("expected_solar_kwh")),
+        coerce_float(row.get("expected_solar_raw_kwh")),
+        coerce_float(row.get("actual_solar_kwh")),
         coerce_float(row.get("solar_err_pct")), coerce_float(row.get("expected_soc_1530")),
         coerce_float(row.get("actual_soc_1530")), coerce_float(row.get("soc_err_pts")),
         coerce_float(row.get("expected_export_kwh")),
@@ -192,6 +196,7 @@ def upsert_trial(con: sqlite3.Connection, row: dict[str, Any], epoch: str | None
         coerce_float(row.get("peak_import_kwh")), coerce_float(row.get("min_soc_evening")),
         coerce_flag(row.get("floor_breach")), _text(row.get("ac_charge_action_expected")),
         coerce_flag(row.get("forecast_ok")), _text(row.get("forecast_parser_version")),
+        coerce_int(row.get("grading_version")),
         _text(row.get("stage1_gate")), _text(row.get("notes")), _text(row.get("data_quality")),
         _text(row.get("soc_liveness")),
     ))

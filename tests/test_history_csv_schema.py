@@ -29,9 +29,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 def test_the_gate_counts_a_day_once_the_schema_is_current():
     gate_rows = [
         {"operating_day": "2026-10-18", "soc_err_pts": "3.0",
-         "forecast_parser_version": str(lpc.FORECAST_PARSER_VERSION)},
+         "forecast_parser_version": str(lpc.FORECAST_PARSER_VERSION),
+         "grading_version": lpc.GRADING_VERSION},
         {"operating_day": "2026-10-17", "soc_err_pts": "62.0",
-         "forecast_parser_version": "1"},
+         "forecast_parser_version": "1", "grading_version": lpc.GRADING_VERSION},
     ]
     ok, considered, _ = tl.stage1_gate(rows=gate_rows)
     assert (ok, considered) == (1, 1), "a current-parser day can count towards the gate"

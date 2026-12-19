@@ -1,4 +1,4 @@
-"""SQLite schema version inspection and idempotent v2 -> v6 migrations."""
+"""SQLite schema version inspection and idempotent v2 -> v7 migrations."""
 
 from __future__ import annotations
 
@@ -16,7 +16,8 @@ PHASE2_SCHEMA_PATH = os.path.join(HERE, "docs", "db", "schema_phase2.sql")
 SCHEMA_V4_PATH = os.path.join(HERE, "docs", "db", "schema_v4.sql")
 SCHEMA_V5_PATH = os.path.join(HERE, "docs", "db", "schema_v5.sql")
 SCHEMA_V6_PATH = os.path.join(HERE, "docs", "db", "schema_v6.sql")
-SCHEMA_VERSION = 6
+SCHEMA_V7_PATH = os.path.join(HERE, "docs", "db", "schema_v7.sql")
+SCHEMA_VERSION = 7
 MIN_SCHEMA_VERSION = 2
 
 
@@ -141,6 +142,62 @@ def migrate_v6(
     return changed
 
 
+def migrate_v7(
+    con: sqlite3.Connection,
+    *,
+    schema_version_max: int | None = None,
+    schema_v7_path: str | None = None,
+) -> int:
+    """Bring the store to v7: raw solar forecast, grading_version, load_profile_source (#55, #121, #75).
+
+    Idempotent on purpose: each column is added only when absent, pre-v7 trial
+    rows are backfilled to `grading_version = 1` on upgrade, and `schema_v7.sql`
+    refreshes `v_trial_grading` without altering the frozen 26-column `v_trial_csv`.
+    """
+    max_ver = SCHEMA_VERSION if schema_version_max is None else schema_version_max
+    v7_path = SCHEMA_V7_PATH if schema_v7_path is None else schema_v7_path
+    cur_ver = schema_version(con)
+    if cur_ver > max_ver:
+        raise RuntimeError(f"database is schema v{cur_ver}, code is at v{max_ver}")
+    if not os.path.exists(v7_path):
+        raise RuntimeError(f"missing schema file: {v7_path}")
+
+    migrations = (
+        ("trial_log", "expected_solar_raw_kwh", "REAL"),
+        ("trial_log", "grading_version", "INTEGER"),
+        ("optimizer_history", "load_profile_source", "TEXT"),
+    )
+    changed = 0
+    added_grading_version = False
+    cols_by_table: dict[str, set[str]] = {}
+    for table, col, col_type in migrations:
+        if table not in cols_by_table:
+            cols_by_table[table] = {row[1] for row in con.execute(f"pragma table_info({table})")}
+        if col not in cols_by_table[table]:
+            con.execute(f"alter table {table} add column {col} {col_type}")
+            cols_by_table[table].add(col)
+            changed = 1
+            if table == "trial_log" and col == "grading_version":
+                added_grading_version = True
+
+    if cur_ver < 7 or added_grading_version:
+        con.execute("update trial_log set grading_version = 1 where grading_version is null")
+
+    con.executescript(Path(v7_path).read_text(encoding="utf-8"))
+
+    if cur_ver < 7:
+        con.execute("pragma user_version = 7")
+        with contextlib.suppress(sqlite3.Error):
+            con.execute(
+                "insert or ignore into schema_migration (version, applied_at, description)"
+                " values (7, ?, 'trial_log.expected_solar_raw_kwh, grading_version, optimizer_history.load_profile_source')",
+                (dt.datetime.now(dt.UTC).isoformat(),),
+            )
+        changed = 1
+    con.commit()
+    return changed
+
+
 def ensure_schema(
     con: sqlite3.Connection,
     *,
@@ -150,8 +207,9 @@ def ensure_schema(
     schema_v4_path: str | None = None,
     schema_v5_path: str | None = None,
     schema_v6_path: str | None = None,
+    schema_v7_path: str | None = None,
 ) -> None:
-    """Apply the schema files, base first, then the v4, v5, and v6 migrations.
+    """Apply the schema files, base first, then the v4, v5, v6, and v7 migrations.
 
     All schema scripts are idempotent (IF NOT EXISTS), so re-running upgrades an
     older store to the current version without touching existing rows.
@@ -167,3 +225,4 @@ def ensure_schema(
     if os.path.exists(v5_path):
         con.executescript(Path(v5_path).read_text(encoding="utf-8"))
     migrate_v6(con, schema_version_max=schema_version_max, schema_v6_path=schema_v6_path)
+    migrate_v7(con, schema_version_max=schema_version_max, schema_v7_path=schema_v7_path)

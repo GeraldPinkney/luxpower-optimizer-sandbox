@@ -1078,3 +1078,43 @@ def test_evaluate_1530_checkpoint_stale_or_bms_down_in_soc_history_grades_faulte
 
     ok, considered, _ = t.stage1_gate()
     assert (ok, considered) == (0, 0)
+
+
+def test_evaluate_stamps_grading_version_and_expected_solar_raw_kwh(trial_csv, monkeypatch):
+    from luxpower import db as ldb
+
+    day = datetime.date(2026, 11, 29)
+    local = t.lpc.LONDON_TZ
+    ldb.write("history", {
+        "timestamp": datetime.datetime.combine(day, datetime.time(2, 0), tzinfo=local).isoformat(),
+        "execution_pass": "PASS_1_MORNING",
+        "physical_soc": 40.0,
+        "virtual_soc": 40.0,
+        "expected_soc_1530": 55.0,
+        "solar_forecast_today_kwh": 12.0,  # raw=10.0 * factor=1.2
+        "solar_calibration_factor": 1.2,
+        "target_cutoff_soc": 40.0,
+        "ac_charge_action": "DISABLED",
+        "exportable_surplus_kwh": 0.0,
+        "export_target_watts": 0,
+        "arbitrage_viable": True,
+        "estimated_savings_gbp": 0.5,
+        "status": "DRY_RUN_SUCCESS",
+        "forecast_parser_version": str(t.lpc.FORECAST_PARSER_VERSION),
+    })
+    monkeypatch.setattr(
+        t, "fetch_history",
+        _healthy_ha_series(day, [(2, 0, 40.0), (15, 30, 56.0), (18, 0, 35.0)]),
+    )
+    row = t.evaluate({}, day, events=[])
+    stored = t.read_logged_row(day)
+    grading = ldb.trial_grading_rows()
+
+    assert row["grading_version"] == t.lpc.GRADING_VERSION == 2
+    assert row["expected_solar_kwh"] == 12.0
+    assert row["expected_solar_raw_kwh"] == pytest.approx(10.0, abs=0.001)
+    assert stored is not None
+    assert stored["grading_version"] == 2
+    assert stored["expected_solar_raw_kwh"] == pytest.approx(10.0, abs=0.001)
+    assert grading and grading[-1]["grading_version"] == 2
+    assert grading[-1]["expected_solar_raw_kwh"] == pytest.approx(10.0, abs=0.001)

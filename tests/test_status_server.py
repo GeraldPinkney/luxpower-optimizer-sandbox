@@ -75,8 +75,9 @@ def _seed_store(tmp_path, now_utc: dt.datetime, *, sync_age_min: int = 2) -> str
         )
         con.execute(
             "INSERT INTO trial_log (operating_day, bank_epoch, data_quality, forecast_parser_version,"
-            " soc_err_pts, expected_export_kwh, expected_export_effective_kwh, export_err_effective_pct)"
-            " VALUES ('2026-11-28', 'e2', 'MEASURED', '3', 1.2, 3.1, 2.8, 4.0)"
+            " grading_version, soc_err_pts, expected_export_kwh, expected_export_effective_kwh,"
+            " export_err_effective_pct)"
+            " VALUES ('2026-11-28', 'e2', 'MEASURED', '3', 2, 1.2, 3.1, 2.8, 4.0)"
         )
         con.commit()
     finally:

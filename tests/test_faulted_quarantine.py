@@ -29,10 +29,12 @@ def series(values, step_h=6):
 def gate_rows():
     return [
         {"operating_day": "2026-10-16", "soc_err_pts": "2.0",
-         "forecast_parser_version": CUR, "data_quality": "FAULTED",
+         "forecast_parser_version": CUR, "grading_version": tl.lpc.GRADING_VERSION,
+         "data_quality": "FAULTED",
          "soc_liveness": "FROZEN: single value 71.0% held for 24.0h (5 sample(s))"},
         {"operating_day": "2026-10-15", "soc_err_pts": "3.0",
-         "forecast_parser_version": CUR, "data_quality": "MEASURED"},
+         "forecast_parser_version": CUR, "grading_version": tl.lpc.GRADING_VERSION,
+         "data_quality": "MEASURED"},
     ]
 
 
@@ -108,9 +110,9 @@ def test_a_trial_of_only_faulted_days_counts_nothing():
 
 
 def test_a_legacy_row_without_the_column_still_counts():
-    # legacy rows (no data_quality column at all) keep counting
+    # rows without data_quality default to MEASURED (still require current grading_version)
     legacy = [{"operating_day": "2026-10-17", "soc_err_pts": "4.0",
-               "forecast_parser_version": CUR}]
+               "forecast_parser_version": CUR, "grading_version": tl.lpc.GRADING_VERSION}]
     ok, considered, _ = tl.stage1_gate(rows=legacy)
     assert (ok, considered) == (1, 1), "a legacy row without the column still counts"
 

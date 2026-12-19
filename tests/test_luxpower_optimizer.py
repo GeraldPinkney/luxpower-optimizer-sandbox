@@ -464,7 +464,7 @@ def test_optimizer_backup_save_write_calibration_and_load_profile_paths(tmp_path
     monkeypatch.undo()
 
     # 4. solar_calibration_factor DB read failure returns (1.0, 0, "store_error")
-    monkeypatch.setattr(lpo.lpc, "db_trial_rows", lambda: (_ for _ in ()).throw(RuntimeError("db corrupt")))
+    monkeypatch.setattr(lpo.lpc, "db_trial_grading_rows", lambda: (_ for _ in ()).throw(RuntimeError("db corrupt")))
     if hasattr(lpo.solar_calibration_factor, "_warned"):
         delattr(lpo.solar_calibration_factor, "_warned")
     assert lpo.solar_calibration_factor() == (1.0, 0, "store_error")
