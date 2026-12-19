@@ -90,12 +90,12 @@ def test_recorded_estimate_matches_the_corrected_factor_and_decisions_are_untouc
     this test fails - which is the functionality miss these tests exist to catch.
     """
     rec = _fixture("pass1_execute_typical")["record"]
-    # 42 % -> 58 % at 0.94 charge efficiency = 1.6 kWh of battery = 1.7 kWh of off-peak
-    # grid energy, in 0.1 kWh search steps. That is the charge the estimate is priced on.
+    # 42 % -> 45.8 % at 0.94 charge efficiency = 0.376 kWh of battery = 0.4 kWh of off-peak
+    # grid energy (#54/#101), in 0.1 kWh search steps. That is the charge the estimate is priced on.
     assert rec["anchor_soc"] == 42.0
-    assert rec["target_cutoff_soc"] == 58.0
-    assert lpo.arbitrage_savings_gbp(1.7, G_EXPORT_PEAK, G_IMPORT_OFFPEAK) == 0.18
-    assert rec["estimated_savings_gbp"] == 0.18, "recorded 0.24 before #234; 0.7275x"
+    assert rec["target_cutoff_soc"] == 45.8
+    assert lpo.arbitrage_savings_gbp(0.4, G_EXPORT_PEAK, G_IMPORT_OFFPEAK) == 0.04
+    assert rec["estimated_savings_gbp"] == 0.04, "0.4 kWh off-peak charge priced at ETA_RTL"
     assert rec["exportable_surplus_kwh"] == 0.0, "PASS_1 never plans an export"
 
 

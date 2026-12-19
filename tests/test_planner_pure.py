@@ -235,6 +235,126 @@ def test_plan_pass1_and_pass2_return_structured_outcomes_and_warnings() -> None:
     assert any(w.startswith("CALIBRATION LOOP TRIGGERED:") for w in p2.warnings)
 
 
+# --- 5b. #54 + #70 + #101: PASS_1 loop physics --------------------------------
+
+def _pass1_ctx(**overrides: object) -> dict:
+    ctx: dict = {
+        "mode": "PASS_1_MORNING",
+        "dry_run": True,
+        "operating_day": datetime.date(2026, 11, 17),
+        "timestamp": "2026-11-17T02:00:35+00:00",
+        "code_version": "testsha",
+        "physical_soc": 40.0,
+        "virtual_state": {"virtual_soc_1530": 50.0},
+        "previous_virtual_end_of_day": 40.0,
+        "import_offpeak_p": 14.608,
+        "export_peak_p": 29.005,
+        "load_profile": {h: 0.3 for h in range(24)},
+        "solar_forecast": {h: 0.0 for h in range(24)},
+        "forecast_detail": {"entries": {}},
+        "raw_forecast_kwh": 0.0,
+        "solar_factor": 1.0,
+        "calibration_days": 0,
+        "calibration_source": "insufficient_days",
+        "total_solar_today": 0.0,
+        "min_buffer_kwh": 2.0,
+        "forced_discharge_reserve": 50.0,
+    }
+    ctx.update(overrides)
+    return ctx
+
+
+def test_pass1_skips_offpeak_load_debit_when_charging_and_debits_when_disabled() -> None:
+    """#54: hours 2-4 use grid pass-through when target_charge > 0, battery when 0."""
+    # Heavy 02:00-05:00 load (1.0 kWh/h = 3.0 kWh -> 3.26 kWh DC) and light 05:00-02:00 load (0.1 kWh/h = 2.1 kWh -> 2.28 kWh DC).
+    load = {h: (1.0 if h in (2, 3, 4) else 0.1) for h in range(24)}
+    solar = {h: 0.0 for h in range(24)}
+
+    # Start at 50% (5.0 kWh):
+    # - At target_charge=0.0 (DISABLED): 5.0 - 3.26 - 2.28 = -0.54 kWh (< 2.0) -> NOT feasible at 0.0.
+    # - At target_charge=0.1 (ENABLED, pass-through on h=2..4): 5.094 - 2.28 = 2.81 kWh (>= 2.0) -> feasible at 0.1!
+    req = planner.required_grid_charge_for(50.0, solar, load, 1.0, 2.0)
+    assert req == pytest.approx(0.1)
+
+    # Start at 80% (8.0 kWh): even with h=2..4 debited from battery, 8.0 - 3.26 - 2.28 = 2.46 >= 2.0 -> 0.0 (DISABLED).
+    req_disabled = planner.required_grid_charge_for(80.0, solar, load, 1.0, 2.0)
+    assert req_disabled == 0.0
+
+    # And plan_pass1 with ac_action == DISABLED debits h=2..4 in expected_soc_1530 instead of assuming 80% at 05:00.
+    p1 = planner.plan_pass1(
+        _pass1_ctx(physical_soc=80.0, load_profile=load, solar_forecast=solar),
+        forecast_parser_version=3,
+        allowlist=opt.WRITE_ALLOWLIST,
+    )
+    assert p1.record["ac_charge_action"] == "DISABLED"
+    # 02:00-15:59 drain = (3*1.0 + 11*0.1) / 0.92 = 4.4565 kWh -> 8.0 - 4.4565 = 3.5435 kWh -> 35.4%
+    assert p1.record["expected_soc_1530"] == pytest.approx(35.4, abs=0.2)
+
+
+def test_pass1_caps_offpeak_ac_charge_at_inverter_power_limit() -> None:
+    """#70: 3h * 3.0 kW = 9.0 kWh AC ceiling on simulated charge; infeasible command stays 100%."""
+    # Zero solar, load=0.35 kWh/h for 21h (05:00-02:00) -> 7.35 / 0.92 = 7.989 kWh DC drain.
+    # From start_soc=5.0% (0.50 kWh), even 9.0 kWh AC (+8.46 kWh DC -> 8.96 kWh) leaves 0.97 kWh (< 2.0 kWh) -> infeasible.
+    # Uncapped 10.0 kWh AC would have falsely yielded 9.90 kWh -> 1.91 (or with 0.34 kWh/h -> 2.14 >= 2.0, falsely feasible!).
+    load = {h: 0.34 for h in range(24)}  # 21 * 0.34 / 0.92 = 7.761 kWh DC drain
+    solar = {h: 0.0 for h in range(24)}
+    # At 9.0 kWh AC: 0.50 + 8.46 = 8.96 kWh -> 8.96 - 7.761 = 1.199 kWh (< 2.0) -> infeasible!
+    # At 10.0 kWh AC (uncapped bug): 0.50 + 9.40 = 9.90 kWh -> 9.90 - 7.761 = 2.139 kWh (>= 2.0) -> falsely feasible.
+    assert planner.required_grid_charge_for(5.0, solar, load, 1.0, 2.0) is None
+
+    p1 = planner.plan_pass1(
+        _pass1_ctx(physical_soc=5.0, load_profile=load, solar_forecast=solar),
+        forecast_parser_version=3,
+        allowlist=opt.WRITE_ALLOWLIST,
+    )
+    assert p1.record["feasible"] is False
+    # Decision 2: fail-safe inverter command stays 100.0% so LXP 3.6K isn't cut off early.
+    assert p1.record["target_cutoff_soc"] == 100.0
+    # Decision 1: simulated savings and 15:30 SoC use the achievable 9.0 kWh AC (89.6% at 05:00), not 10.11 kWh / 100%.
+    assert p1.record["estimated_savings_gbp"] == planner.arbitrage_savings_gbp(9.0, 29.005, 14.608)
+    expected_from_89_6 = planner.simulate_morning_to_1530(89.6, solar, load, 1.0, 2.0)
+    assert p1.record["expected_soc_1530"] == expected_from_89_6
+
+
+def test_pass1_covers_overnight_22_to_02_and_avoids_wasteful_charge_after_midday_saturation() -> None:
+    """#101: PASS_1 sizes through 02:00 next day and avoids pointless 100% charge after midday saturation."""
+    # Part A: Low-solar day where 22:00-02:00 load makes a 02:00-22:00 plan run short.
+    # 05:00-21:59 = 17h at 0.25 kWh/h -> 4.62 kWh DC; 22:00-01:59 = 4h at 0.5 kWh/h -> 2.17 kWh DC.
+    # Total 05:00-02:00 DC drain = 6.7935 kWh. Start at 40% (4.0 kWh), need 2.0 + 6.7935 = 8.7935 kWh -> +4.7935 DC = 5.1 kWh AC.
+    # (Old 02:00-22:00 horizon only needed ~3.6 kWh AC.)
+    load_overnight = {h: (0.5 if h in (22, 23, 0, 1) else 0.25) for h in range(24)}
+    solar_zero = {h: 0.0 for h in range(24)}
+    req = planner.required_grid_charge_for(40.0, solar_zero, load_overnight, 1.0, 2.0)
+    assert req == pytest.approx(5.1)
+
+    # Part B: Sunny day that saturates to 100% midday, but 16:00-02:00 load exceeds 8.0 kWh usable above 20%.
+    solar_sunny = {h: (2.5 if 9 <= h <= 15 else 0.0) for h in range(24)}
+    load_heavy_evening = {h: 0.35 for h in range(24)}
+    for h, v in {6: 0.7, 7: 0.9, 8: 0.8, 17: 1.4, 18: 1.6, 19: 1.4, 20: 1.1, 21: 0.9}.items():
+        load_heavy_evening[h] = v
+    # Start at 42%: needs only ~0.8 kWh AC to avoid morning dip (h=5..8 drain = 2.75/0.92 = 2.989 -> needs 4.989 kWh = +0.789 DC = 0.9 kWh AC),
+    # then midday solar fills battery to 100%, and 16:00-02:00 drains > 8.0 kWh regardless of extra 02:00 charge.
+    p1_sat = planner.plan_pass1(
+        _pass1_ctx(physical_soc=42.0, load_profile=load_heavy_evening, solar_forecast=solar_sunny, total_solar_today=17.5),
+        forecast_parser_version=3,
+        allowlist=opt.WRITE_ALLOWLIST,
+    )
+    assert p1_sat.record["feasible"] is False
+    assert p1_sat.record["status"] == "INFEASIBLE_FORECAST_DRY_RUN"
+    assert p1_sat.record["target_cutoff_soc"] < 60.0, "must NOT command wasteful 100% charge after midday saturation"
+    assert p1_sat.record["target_cutoff_soc"] == pytest.approx(50.5, abs=0.2)
+
+    # Part C: High start_soc (70%) on the same post-saturation day needs 0.0 kWh AC (DISABLED), not 100%!
+    p1_high = planner.plan_pass1(
+        _pass1_ctx(physical_soc=70.0, load_profile=load_heavy_evening, solar_forecast=solar_sunny, total_solar_today=17.5),
+        forecast_parser_version=3,
+        allowlist=opt.WRITE_ALLOWLIST,
+    )
+    assert p1_high.record["feasible"] is False
+    assert p1_high.record["ac_charge_action"] == "DISABLED"
+    assert p1_high.record["target_cutoff_soc"] == 70.0
+
+
 # --- 6. Backward compatibility & untouched WRITE_ALLOWLIST --------------------
 
 def test_optimizer_re_exports_planner_symbols_and_keeps_write_allowlist() -> None:

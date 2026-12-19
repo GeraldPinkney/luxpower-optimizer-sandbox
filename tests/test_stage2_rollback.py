@@ -188,7 +188,7 @@ def test_clean_drill_apply_readback_revert_and_verify():
     assert report.error is None
     assert report.revert_error is None
     assert inverter.write_calls == [
-        ("HOLD_AC_CHARGE_SOC_LIMIT", 58),
+        ("HOLD_AC_CHARGE_SOC_LIMIT", 46),
         ("HOLD_AC_CHARGE_SOC_LIMIT", 100),
     ]
     assert inverter.state == initial
@@ -315,7 +315,7 @@ def test_post_write_mismatch_triggers_auto_revert_even_when_auto_revert_false():
     )
 
     assert report.post_write_diff == {
-        "HOLD_AC_CHARGE_SOC_LIMIT": {"expected": 58, "actual": 100}
+        "HOLD_AC_CHARGE_SOC_LIMIT": {"expected": 46, "actual": 100}
     }
     assert report.reverted is True
     assert report.post_revert_diff == {}
@@ -346,7 +346,7 @@ def test_collateral_change_during_write_is_detected_and_marked_unclean_if_not_re
 
     assert report.post_write_diff == {
         "FUNC_FEED_IN_GRID_EN": {"expected": True, "actual": False},
-        "HOLD_AC_CHARGE_SOC_LIMIT": {"expected": 58, "actual": 61},
+        "HOLD_AC_CHARGE_SOC_LIMIT": {"expected": 46, "actual": 61},
     }
     assert report.reverted is True
     # Collateral key was not part of changeset revert targets, so post_revert_diff catches it.
@@ -375,7 +375,7 @@ def test_dirty_post_revert_state_marks_verified_clean_false():
     assert report.post_write_diff == {}
     assert report.reverted is True
     assert report.post_revert_diff == {
-        "HOLD_AC_CHARGE_SOC_LIMIT": {"expected": 100, "actual": 58}
+        "HOLD_AC_CHARGE_SOC_LIMIT": {"expected": 100, "actual": 46}
     }
     assert report.verified_clean is False
 

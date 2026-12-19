@@ -47,7 +47,7 @@ def test_pass1_typical_against_wmanage_snapshot_emits_exact_soc_limit_diff():
         {
             "param": "HOLD_AC_CHARGE_SOC_LIMIT",
             "current_value": 100,
-            "target_value": 58,
+            "target_value": 46,
             "category": "ac_charge_soc_limit",
             "changed": True,
         }
@@ -71,11 +71,15 @@ def test_pass1_calibrated_rounds_fractional_target_soc():
         {
             "param": "HOLD_AC_CHARGE_SOC_LIMIT",
             "current_value": 100,
-            "target_value": 57,
+            "target_value": 45,
             "category": "ac_charge_soc_limit",
             "changed": True,
         }
     ]
+
+    # Verify fractional rounding explicitly (45.8 -> 46 on pass1_dry_run_typical).
+    frac_result = s2.dry_run_plan(golden["pass1_dry_run_typical"]["plan"], snapshot)
+    assert frac_result["changes"][0]["target_value"] == 46
 
 
 def test_pass1_execute_plan_still_forces_dry_run_true():
@@ -142,7 +146,7 @@ def test_pass1_full_ac_charge_diff_covers_enable_window_and_soc():
         {
             "param": "HOLD_AC_CHARGE_SOC_LIMIT",
             "current_value": 100,
-            "target_value": 58,
+            "target_value": 46,
             "category": "ac_charge_soc_limit",
             "changed": True,
         },

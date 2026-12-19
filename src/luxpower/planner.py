@@ -66,7 +66,7 @@ DRIFT_THRESHOLD_PCT: float = 5.0  # SoC drift (%) that triggers the calibration 
 CHARGE_SEARCH_STEP_KWH: float = 0.1  # grid-charge search granularity
 DEFAULT_HOUR_FALLBACK_LOAD_KWH: float = 0.5  # scalar fallback when a partial load profile omits hour h
 SIM_DAY_START_HOUR: int = 2  # trajectory simulation window start (02:00)
-SIM_DAY_END_HOUR: int = 22  # exclusive
+SIM_DAY_END_HOUR: int = 26  # exclusive: 02:00 next day (hours h % 24 cover 02:00->02:00, #101)
 SIM_MORNING_END_HOUR: int = 16  # exclusive: morning plan -> 15:30 checkpoint
 EXPORT_SPREAD_HOURS: float = 3.0  # hours an exportable surplus is assumed to spread over
 MIN_EXPORTABLE_KWH: float = 0.5  # below this, exporting is not worth attempting
@@ -442,46 +442,139 @@ def compute_solar_calibration_factor(
     return round(factor, 3), len(ratios), "trial_log"
 
 
+def max_offpeak_ac_charge_kwh(
+    offpeak_window: tuple[int, int] = OFFPEAK_WINDOW,
+) -> float:
+    """Maximum AC energy (kWh) the inverter can draw across `offpeak_window` (#70)."""
+    hours = (offpeak_window[1] - offpeak_window[0]) % 24
+    return hours * (INVERTER_MAX_POWER_W / 1000.0)
+
+
+def _charge_candidates(max_ac_kwh: float) -> list[float]:
+    steps = int(round(max_ac_kwh / CHARGE_SEARCH_STEP_KWH)) + 1
+    return [round(x * CHARGE_SEARCH_STEP_KWH, 6) for x in range(0, steps)]
+
+
+def _evaluate_pass1_trajectory(
+    start_soc: float,
+    target_charge: float,
+    solar_forecast: Mapping[int, float],
+    load_profile: Mapping[int, float],
+    solar_factor: float,
+    min_buffer_kwh: float,
+    offpeak_window: tuple[int, int] = OFFPEAK_WINDOW,
+) -> tuple[float, float]:
+    """Return `(total_deficit_kwh, min_e_bat_kwh)` over the 02:00->02:00 operating day.
+
+    #54: When `target_charge > 0.0`, AC charging is active across `offpeak_window`
+    so grid pass-through supplies house load (hours 2-4 are not debited from the
+    battery). When `target_charge == 0.0` (AC charge DISABLED), the battery serves
+    house load from `SIM_DAY_START_HOUR` (02:00).
+    #101: Horizon runs through `SIM_DAY_END_HOUR` (26 -> 02:00 next day, `h % 24`).
+    """
+    e_bat = (start_soc / 100.0) * BATTERY_CAPACITY_KWH + (target_charge * ETA_CHARGE)
+    e_bat = min(BATTERY_CAPACITY_KWH, e_bat)
+
+    min_e = e_bat
+    total_deficit = max(0.0, min_buffer_kwh - e_bat)
+    start_h = offpeak_window[1] if target_charge > 0.0 else SIM_DAY_START_HOUR
+    for raw_h in range(start_h, SIM_DAY_END_HOUR):
+        h = raw_h % 24
+        solar_kwh = solar_forecast.get(h, 0.0) * solar_factor
+        load_kwh = load_profile.get(h, DEFAULT_HOUR_FALLBACK_LOAD_KWH)
+        net = solar_kwh - load_kwh
+        e_bat = (
+            min(BATTERY_CAPACITY_KWH, e_bat + (net * ETA_CHARGE))
+            if net >= 0
+            else e_bat + (net / ETA_DISCHARGE)
+        )
+        if e_bat < min_e:
+            min_e = e_bat
+        if e_bat < min_buffer_kwh:
+            total_deficit += min_buffer_kwh - e_bat
+    return total_deficit, min_e
+
+
 def required_grid_charge_for(
     start_soc: float,
     solar_forecast: Mapping[int, float],
     load_profile: Mapping[int, float],
     solar_factor: float,
     min_buffer_kwh: float,
+    *,
+    offpeak_window: tuple[int, int] = OFFPEAK_WINDOW,
 ) -> float | None:
-    """Smallest off-peak grid charge (kWh) that keeps the reserve intact all day.
+    """Smallest off-peak AC grid charge (kWh) that keeps the reserve intact all day.
 
-    Scans charge targets in CHARGE_SEARCH_STEP_KWH steps over the 02:00-22:00
-    window and returns the first that never lets the battery fall below
-    min_buffer_kwh. Returns None when no target survives - the battery cannot be
-    carried through the day from this start SoC with this forecast, which the
-    caller must treat as a fail-safe rather than as "charge nothing".
-
-    The scan is linear on purpose: the trajectory is monotonic in the charge
-    target, so the first feasible value is the answer and a bisection would be
-    faster but less obviously correct.
+    Scans charge targets in `CHARGE_SEARCH_STEP_KWH` steps up to the inverter's
+    AC charge limit (`max_offpeak_ac_charge_kwh`, #70) across the `02:00->02:00`
+    operating day (#101). Skips debiting off-peak house load when AC charging is
+    active (`target_charge > 0.0`) and debits it when `target_charge == 0.0` (#54).
+    Returns None when no achievable target preserves `min_buffer_kwh`.
     """
-    steps = int(BATTERY_CAPACITY_KWH / CHARGE_SEARCH_STEP_KWH) + 1
-    for target_charge in [x * CHARGE_SEARCH_STEP_KWH for x in range(0, steps)]:
-        e_bat = (start_soc / 100.0) * BATTERY_CAPACITY_KWH + (target_charge * ETA_CHARGE)
-        e_bat = min(BATTERY_CAPACITY_KWH, e_bat)
-
-        valid = True
-        for h in range(SIM_DAY_START_HOUR, SIM_DAY_END_HOUR):
-            solar_kwh = solar_forecast.get(h, 0.0) * solar_factor
-            load_kwh = load_profile.get(h, DEFAULT_HOUR_FALLBACK_LOAD_KWH)
-            net = solar_kwh - load_kwh
-            e_bat = (
-                min(BATTERY_CAPACITY_KWH, e_bat + (net * ETA_CHARGE))
-                if net >= 0
-                else e_bat + (net / ETA_DISCHARGE)
-            )
-            if e_bat < min_buffer_kwh:
-                valid = False
-                break
-        if valid:
+    max_ac_kwh = max_offpeak_ac_charge_kwh(offpeak_window)
+    for target_charge in _charge_candidates(max_ac_kwh):
+        deficit, min_e = _evaluate_pass1_trajectory(
+            start_soc,
+            target_charge,
+            solar_forecast,
+            load_profile,
+            solar_factor,
+            min_buffer_kwh,
+            offpeak_window=offpeak_window,
+        )
+        if deficit == 0.0 and min_e >= min_buffer_kwh:
             return target_charge
     return None
+
+
+def best_infeasible_grid_charge_for(
+    start_soc: float,
+    solar_forecast: Mapping[int, float],
+    load_profile: Mapping[int, float],
+    solar_factor: float,
+    min_buffer_kwh: float,
+    *,
+    offpeak_window: tuple[int, int] = OFFPEAK_WINDOW,
+) -> tuple[float, bool]:
+    """Smallest achievable AC charge minimizing reserve shortfall on an infeasible day (#101, #70).
+
+    Returns `(charge_kwh, hit_full_or_power_cap)`. When midday solar saturates the
+    battery to 100% before an unavoidable evening/overnight shortfall, returns the
+    smallest off-peak charge that eliminates avoidable morning deficits without
+    wasting overnight grid import (`hit_full_or_power_cap = False`). When every
+    additional kWh helps up to full charge or the 3 kW AC cap, returns
+    `min(charge_to_100, max_ac_kwh)` with `hit_full_or_power_cap = True`.
+    """
+    charge_to_100 = max(
+        0.0,
+        (BATTERY_CAPACITY_KWH - (start_soc / 100.0) * BATTERY_CAPACITY_KWH) / ETA_CHARGE,
+    )
+    max_ac_kwh = max_offpeak_ac_charge_kwh(offpeak_window)
+    max_achievable_ac = min(charge_to_100, max_ac_kwh)
+
+    candidates = [c for c in _charge_candidates(max_ac_kwh) if c < max_achievable_ac - 1e-9]
+    candidates.append(max_achievable_ac)
+
+    best_charge = candidates[0]
+    best_score: tuple[float, float] | None = None
+    for target_charge in candidates:
+        deficit, min_e = _evaluate_pass1_trajectory(
+            start_soc,
+            target_charge,
+            solar_forecast,
+            load_profile,
+            solar_factor,
+            min_buffer_kwh,
+            offpeak_window=offpeak_window,
+        )
+        score = (round(deficit, 9), -round(min_e, 9))
+        if best_score is None or score < best_score:
+            best_score = score
+            best_charge = target_charge
+
+    hit_cap = abs(best_charge - max_achievable_ac) <= 1e-9
+    return best_charge, hit_cap
 
 
 def simulate_morning_to_1530(
@@ -490,10 +583,12 @@ def simulate_morning_to_1530(
     load_profile: Mapping[int, float],
     solar_factor: float,
     min_buffer_kwh: float,
+    *,
+    start_hour: int = 5,
 ) -> float:
-    """Simulate the virtual battery trajectory from 05:00 to the 15:30 checkpoint."""
+    """Simulate the virtual battery trajectory from `start_hour` to the 15:30 checkpoint."""
     v_bat = (target_cutoff_soc / 100.0) * BATTERY_CAPACITY_KWH
-    for h in range(5, SIM_MORNING_END_HOUR):
+    for h in range(start_hour, SIM_MORNING_END_HOUR):
         solar_kwh = solar_forecast.get(h, 0.0) * solar_factor
         load_kwh = load_profile.get(h, DEFAULT_HOUR_FALLBACK_LOAD_KWH)
         net = solar_kwh - load_kwh
@@ -572,40 +667,72 @@ def plan_pass1(
     # drift metric measured compounded state error instead of forecast skill.
     start_soc = physical_soc
     required_grid_charge = required_grid_charge_for(
-        start_soc, solar_forecast, load_profile, solar_factor, min_buffer_kwh
+        start_soc,
+        solar_forecast,
+        load_profile,
+        solar_factor,
+        min_buffer_kwh,
+        offpeak_window=offpeak_window,
     )
     feasible = required_grid_charge is not None
     warnings: list[str] = []
 
     if required_grid_charge is not None:
-        target_cutoff_soc = min(
+        sim_start_soc = min(
             100.0,
             round(
                 start_soc + (required_grid_charge * ETA_CHARGE / BATTERY_CAPACITY_KWH) * 100.0,
                 1,
             ),
         )
+        target_cutoff_soc = sim_start_soc
         ac_action = "ENABLED" if target_cutoff_soc > start_soc else "DISABLED"
         pass_status = "DRY_RUN_SUCCESS" if dry_run else "EXECUTED_SUCCESS"
     else:
-        # No charge level kept the reserve intact through the day, so the forecast
-        # cannot support any plan. Required_grid_charge must not stay 0.0 here:
-        # that silently planned to do nothing, which in live mode means no
-        # off-peak charge and peak-rate evening import.
-        required_grid_charge = max(
-            0.0,
-            (BATTERY_CAPACITY_KWH - (start_soc / 100.0) * BATTERY_CAPACITY_KWH) / ETA_CHARGE,
+        # No achievable off-peak charge kept the reserve intact through 02:00.
+        # Pick the smallest achievable charge minimizing shortfall (#101) under the
+        # 3 kW AC charge ceiling (#70): post-saturation shortfalls avoid wasteful
+        # 100% overnight grid import, while genuinely low-solar days keep the 100%
+        # fail-safe inverter command while simulating from the achievable 05:00 SoC.
+        required_grid_charge, hit_full_or_power_cap = best_infeasible_grid_charge_for(
+            start_soc,
+            solar_forecast,
+            load_profile,
+            solar_factor,
+            min_buffer_kwh,
+            offpeak_window=offpeak_window,
         )
-        target_cutoff_soc = 100.0
-        ac_action = "ENABLED"
+        sim_start_soc = min(
+            100.0,
+            round(
+                start_soc + (required_grid_charge * ETA_CHARGE / BATTERY_CAPACITY_KWH) * 100.0,
+                1,
+            ),
+        )
+        if hit_full_or_power_cap:
+            target_cutoff_soc = 100.0
+            ac_action = "ENABLED"
+            warnings.append(
+                f"INFEASIBLE FORECAST: no charge target kept {min_buffer_kwh} kWh reserve. "
+                f"Requesting full charge to {target_cutoff_soc}%."
+            )
+        else:
+            target_cutoff_soc = sim_start_soc
+            ac_action = "ENABLED" if target_cutoff_soc > start_soc else "DISABLED"
+            warnings.append(
+                f"INFEASIBLE FORECAST: unavoidable post-saturation shortfall below "
+                f"{min_buffer_kwh} kWh reserve; capping off-peak charge at {target_cutoff_soc}%."
+            )
         pass_status = "INFEASIBLE_FORECAST_DRY_RUN" if dry_run else "INFEASIBLE_FORECAST"
-        warnings.append(
-            f"INFEASIBLE FORECAST: no charge target kept {min_buffer_kwh} kWh reserve. "
-            f"Requesting full charge to {target_cutoff_soc}%."
-        )
 
+    morning_start_hour = offpeak_window[1] if ac_action == "ENABLED" else offpeak_window[0]
     virtual_soc_1530 = simulate_morning_to_1530(
-        target_cutoff_soc, solar_forecast, load_profile, solar_factor, min_buffer_kwh
+        sim_start_soc,
+        solar_forecast,
+        load_profile,
+        solar_factor,
+        min_buffer_kwh,
+        start_hour=morning_start_hour,
     )
 
     next_virtual_state: dict[str, Any] = {
@@ -623,7 +750,7 @@ def plan_pass1(
         "timestamp": timestamp,
         "execution_pass": mode,
         "physical_soc": physical_soc,
-        "virtual_soc": target_cutoff_soc if dry_run else physical_soc,
+        "virtual_soc": sim_start_soc if dry_run else physical_soc,
         "solar_forecast_today_kwh": ctx["total_solar_today"],
         "target_cutoff_soc": target_cutoff_soc,
         "ac_charge_action": ac_action,

@@ -3,4 +3,4 @@
 # Never update without explicit owner approval (see .agents/rules/golden-fixture.md).
 #
 # Historical MD5 of tests/fixtures/planner_golden.json: 0ae7450c65493499b040254dc86d6725
-d60b653a1326b4d9a942687253c6f9527dc8413bdda603f6df730fb77b862b9a  tests/fixtures/planner_golden.json
+c4a15f1a843823f2c762461839ab691c47393489d2a8634932e17309904e7a89  tests/fixtures/planner_golden.json
