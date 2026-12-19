@@ -299,15 +299,23 @@ def integrate_kwh(samples, start, end):
     return round(total_wh / 1000.0, 3), round(held_s, 1)
 
 
-def value_at(samples, when):
-    """Last value at or before `when` (None if nothing precedes it)."""
-    hit = None
+def value_at(samples, when, max_age=None):
+    """Last value at or before `when` (None if nothing precedes it or age exceeds `max_age`)."""
+    when_k = _to_utc(when)
+    hit_ts = None
+    hit_val = None
     for ts, val in samples:
-        if ts <= when:
-            hit = val
+        ts_k = _to_utc(ts)
+        if ts_k <= when_k:
+            hit_ts = ts_k
+            hit_val = val
         else:
             break
-    return hit
+    if hit_ts is None:
+        return None
+    if max_age is not None and (when_k - hit_ts) > max_age:
+        return None
+    return hit_val
 
 
 def min_value_between(samples, start, end):

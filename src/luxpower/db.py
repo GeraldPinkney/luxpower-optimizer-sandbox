@@ -198,6 +198,10 @@ def post_analysis_rows(db_path: str | None = None) -> list[dict[str, Any]]:
     return _queries.post_analysis_rows(db_path, min_schema_version=MIN_SCHEMA_VERSION)
 
 
+def soc_history_rows(operating_day: Any = None, path: str | None = None) -> list[dict[str, Any]]:
+    return _queries.soc_history_rows(operating_day, path=path, min_schema_version=MIN_SCHEMA_VERSION)
+
+
 # Explicit exports (keeps Path available for tests/test_schema_relax.py)
 __all__ = [
     "AUDIT_KNOWN", "DAY_GLOB", "DEFAULT_DB", "HERE", "MIN_SCHEMA_VERSION", "PARITY", "PHASE2",
@@ -209,7 +213,7 @@ __all__ = [
     "insert_job_run", "migrate_v4", "migrate_v5", "migrate_v6", "mirror", "mutes", "operating_day",
     "parity", "parse_ts", "phase2_available", "phase2_rows", "phase2_rows_safe",
     "post_analysis_rows", "prune_job_runs", "recent_job_runs", "record_job_run",
-    "replace_heartbeat", "replace_mutes", "reserve_by_day", "schema_version", "sync_state",
+    "replace_heartbeat", "replace_mutes", "reserve_by_day", "schema_version", "soc_history_rows", "sync_state",
     "trial_grading_rows", "trial_rows", "upsert_heartbeat", "upsert_history", "upsert_mute",
     "upsert_phase2_row", "upsert_post_analysis", "upsert_soc_history_rows",
     "upsert_solar_forecast_rows", "upsert_solar_yield_rows", "upsert_sync_state", "upsert_trial",

@@ -988,3 +988,53 @@ def test_post_analysis_held_consumption_faults_while_held_solar_export_import_st
     row_ok = pa.evaluate_day({"HA_URL": "http://ha.test", "HA_TOKEN": "tok"}, day, db_path=db_file, events=[])
     assert row_ok["data_quality"] == "MEASURED"
     assert row_ok["realized_gbp"] == 0.0
+
+
+def test_post_analysis_1530_checkpoint_freshness_via_soc_history(tmp_path, monkeypatch):
+    from luxpower import db as ldb
+    from luxpower import post_analysis as pa
+
+    db_file = _init_temp_db(tmp_path)
+    monkeypatch.setattr(pa.opt, "get_historical_load_profile", lambda env, now=None: {h: 0.5 for h in range(24)})
+    london = pa.lpc.LONDON_TZ
+
+    def seed_polls(day, polls):
+        rows = []
+        for hh, mm, soc, quality, is_held in polls:
+            ts = datetime.datetime.combine(day, datetime.time(hh, mm), tzinfo=london).astimezone(datetime.UTC)
+            rows.append({
+                "timestamp": ts.isoformat(timespec="seconds"),
+                "sample_source": "ha_sync",
+                "operating_day": day.isoformat(),
+                "inverter_sn": "2232005016",
+                "physical_soc": soc,
+                "is_held": is_held,
+                "data_quality": quality,
+            })
+        ldb.write("soc_history", rows, path=db_file)
+
+    # 1. Healthy 100% plateau: HA last changed at 13:00, fresh OK soc_history poll at 15:28 -> MEASURED.
+    day_ok = datetime.date(2026, 11, 26)
+    _seed_post_analysis_expectations(db_file, day_ok)
+    seed_polls(day_ok, [(13, 0, 100.0, "OK", 0), (15, 28, 100.0, "OK", 0)])
+    monkeypatch.setattr(
+        pa.lpc, "fetch_history",
+        _mock_pa_ha_history(day_ok, [(2, 0, 41.0), (13, 0, 100.0), (17, 0, 60.0)]),
+    )
+    row_ok = pa.evaluate_day({"HA_URL": "http://ha.test", "HA_TOKEN": "tok"}, day_ok, db_path=db_file, events=[])
+    assert row_ok["data_quality"] == "MEASURED"
+    assert "SOC_1530" not in row_ok["notes"]
+
+    # 2. Telemetry dies at 14:00 (no OK poll within 30 min of 15:30) -> FAULTED.
+    day_stale = datetime.date(2026, 11, 27)
+    _seed_post_analysis_expectations(db_file, day_stale)
+    seed_polls(day_stale, [(2, 0, 41.0, "OK", 0), (14, 0, 88.0, "OK", 0)])
+    monkeypatch.setattr(
+        pa.lpc, "fetch_history",
+        _mock_pa_ha_history(day_stale, [(2, 0, 41.0), (13, 0, 80.0), (14, 0, 88.0)]),
+    )
+    row_stale = pa.evaluate_day({"HA_URL": "http://ha.test", "HA_TOKEN": "tok"}, day_stale, db_path=db_file, events=[])
+    assert row_stale["data_quality"] == "FAULTED"
+    assert "SOC_1530_" in row_stale["notes"]
+    assert row_stale["delta_soc_pct"] is None
+    assert row_stale["realization_ratio"] is None

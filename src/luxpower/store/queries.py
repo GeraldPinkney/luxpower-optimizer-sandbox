@@ -303,6 +303,39 @@ def post_analysis_rows(
     return _query(run, db_path, min_schema_version=min_schema_version)
 
 
+def soc_history_rows(
+    operating_day: Any = None,
+    path: str | None = None,
+    *,
+    min_schema_version: int | None = None,
+) -> list[dict[str, Any]]:
+    """Return `soc_history` rows (optionally filtered to one operating day), ordered by timestamp."""
+    target = _conn.db_path(path)
+    if not os.path.isfile(target):
+        return []
+    day_text = (
+        operating_day.isoformat()
+        if isinstance(operating_day, dt.date)
+        else (str(operating_day).strip() if operating_day is not None else None)
+    )
+
+    def run(con: sqlite3.Connection) -> list[dict[str, Any]]:
+        has_table = con.execute(
+            "select 1 from sqlite_master where type='table' and name='soc_history'"
+        ).fetchone()
+        if not has_table:
+            return []
+        if day_text is not None:
+            return _conn._rows(
+                con,
+                "select * from soc_history where operating_day = ? order by timestamp asc",
+                (day_text,),
+            )
+        return _conn._rows(con, "select * from soc_history order by timestamp asc")
+
+    return _query(run, path, min_schema_version=min_schema_version)
+
+
 def recent_job_runs(
     path: str | None = None,
     *,
