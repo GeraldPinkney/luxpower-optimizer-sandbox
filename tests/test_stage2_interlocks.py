@@ -70,7 +70,7 @@ def test_valid_pass1_and_pass2_plans_and_changesets_pass_all_interlocks():
 
     p1 = fresh_plan("pass1_dry_run_typical")
     cs1 = s2.build_change_set(p1, snapshot)
-    res1 = s2i.check_interlocks(p1, cs1, active_events=closed_only_events(), now=SAFE_NOW)
+    res1 = s2i.check_interlocks(p1, cs1, active_events=closed_only_events(), now=SAFE_NOW, snapshot=snapshot)
     assert res1.allowed is True
     assert res1.reasons == []
     assert all(res1.checks.values())
@@ -79,12 +79,12 @@ def test_valid_pass1_and_pass2_plans_and_changesets_pass_all_interlocks():
     p2["exportable_surplus_kwh"] = 2.4
     p2["forced_discharge_reserve_soc"] = 55.0
     cs2 = s2.build_change_set(p2, snapshot)
-    res2 = s2i.check_interlocks(p2, cs2, active_events=[], now=SAFE_NOW)
+    res2 = s2i.check_interlocks(p2, cs2, active_events=[], now=SAFE_NOW, snapshot=snapshot)
     assert res2.allowed is True
     assert res2.reasons == []
 
     # Dict representation from dry_run_plan() is accepted as well.
-    res2_dict = s2i.enforce_interlocks(p2, cs2.to_dict(), active_events=[], now=SAFE_NOW)
+    res2_dict = s2i.enforce_interlocks(p2, cs2.to_dict(), active_events=[], now=SAFE_NOW, snapshot=snapshot)
     assert res2_dict.allowed is True
 
 
@@ -96,7 +96,7 @@ def test_all_golden_scenarios_pass_when_stamped_fresh_and_outside_windows():
     for name in golden:
         plan = fresh_plan(name)
         cs = s2.build_change_set(plan, snapshot)
-        res = s2i.check_interlocks(plan, cs, active_events=[], now=SAFE_NOW)
+        res = s2i.check_interlocks(plan, cs, active_events=[], now=SAFE_NOW, snapshot=snapshot)
         assert res.allowed is True, f"{name}: {res.reasons}"
 
 
@@ -126,7 +126,7 @@ def test_allowlist_explicitly_refuses_hold_ac_charge_start_battery_soc():
         noop=False,
     )
 
-    res = s2i.check_interlocks(plan, tampered, active_events=[], now=SAFE_NOW)
+    res = s2i.check_interlocks(plan, tampered, active_events=[], now=SAFE_NOW, snapshot=snapshot)
     assert res.allowed is False
     assert res.checks["allowlist"] is False
     assert any("HOLD_AC_CHARGE_START_BATTERY_SOC" in r and "0-127" in r for r in res.reasons)
@@ -141,6 +141,7 @@ def test_allowlist_explicitly_refuses_hold_ac_charge_start_battery_soc():
     ],
 )
 def test_allowlist_refuses_unapproved_parameters(bad_param, bad_cat):
+    snapshot = load_fixture("wmanage_remote_read_0_127.json")
     plan = fresh_plan("pass1_dry_run_typical")
     bad_cs = {
         "dry_run": True,
@@ -158,7 +159,7 @@ def test_allowlist_refuses_unapproved_parameters(bad_param, bad_cat):
         "unchanged": [],
     }
 
-    res = s2i.check_interlocks(plan, bad_cs, active_events=[], now=SAFE_NOW)
+    res = s2i.check_interlocks(plan, bad_cs, active_events=[], now=SAFE_NOW, snapshot=snapshot)
     assert res.allowed is False
     assert res.checks["allowlist"] is False
     assert any(bad_param in r for r in res.reasons)
@@ -171,14 +172,16 @@ def test_allowlist_refuses_unapproved_category_in_plan_and_restricted_override()
 
     plan_extra = copy.deepcopy(plan)
     plan_extra["allowlist"] = [*plan_extra["allowlist"], "grid_export_power"]
-    res_extra = s2i.check_interlocks(plan_extra, cs, active_events=[], now=SAFE_NOW)
+    res_extra = s2i.check_interlocks(plan_extra, cs, active_events=[], now=SAFE_NOW, snapshot=snapshot)
     assert res_extra.allowed is False
     assert res_extra.checks["allowlist"] is False
     assert any("grid_export_power" in r for r in res_extra.reasons)
 
     plan_restricted = copy.deepcopy(plan)
     plan_restricted["allowlist"] = ["ac_charge_enable", "ac_charge_window"]
-    res_restricted = s2i.check_interlocks(plan_restricted, cs, active_events=[], now=SAFE_NOW)
+    res_restricted = s2i.check_interlocks(
+        plan_restricted, cs, active_events=[], now=SAFE_NOW, snapshot=snapshot
+    )
     assert res_restricted.allowed is False
     assert res_restricted.checks["allowlist"] is False
     assert any("HOLD_AC_CHARGE_SOC_LIMIT" in r for r in res_restricted.reasons)
@@ -191,13 +194,13 @@ def test_stale_plan_passes_at_max_age_boundary_and_supports_timestamp_key():
     plan = fresh_plan("pass1_dry_run_typical", age_minutes=120.0)
     cs = s2.build_change_set(plan, snapshot)
 
-    res_exact = s2i.check_interlocks(plan, cs, active_events=[], now=SAFE_NOW)
+    res_exact = s2i.check_interlocks(plan, cs, active_events=[], now=SAFE_NOW, snapshot=snapshot)
     assert res_exact.allowed is True
 
     # Fallback to 'timestamp' when 'generated_at' is absent.
     plan_ts = copy.deepcopy(plan)
     plan_ts["timestamp"] = plan_ts.pop("generated_at")
-    res_ts = s2i.check_interlocks(plan_ts, cs, active_events=[], now=SAFE_NOW)
+    res_ts = s2i.check_interlocks(plan_ts, cs, active_events=[], now=SAFE_NOW, snapshot=snapshot)
     assert res_ts.allowed is True
 
 
@@ -206,14 +209,14 @@ def test_stale_plan_refuses_aged_plan_and_custom_max_age():
     plan_old = fresh_plan("pass1_dry_run_typical", age_minutes=121.0)
     cs = s2.build_change_set(plan_old, snapshot)
 
-    res = s2i.check_interlocks(plan_old, cs, active_events=[], now=SAFE_NOW)
+    res = s2i.check_interlocks(plan_old, cs, active_events=[], now=SAFE_NOW, snapshot=snapshot)
     assert res.allowed is False
     assert res.checks["plan_freshness"] is False
     assert any("stale plan" in r and "121.0 min" in r for r in res.reasons)
 
     plan_45m = fresh_plan("pass1_dry_run_typical", age_minutes=45.0)
     res_custom = s2i.check_interlocks(
-        plan_45m, cs, active_events=[], now=SAFE_NOW, max_plan_age_minutes=30
+        plan_45m, cs, active_events=[], now=SAFE_NOW, max_plan_age_minutes=30, snapshot=snapshot
     )
     assert res_custom.allowed is False
     assert res_custom.checks["plan_freshness"] is False
@@ -226,7 +229,7 @@ def test_stale_plan_refuses_missing_timestamp_placeholder_and_wrong_operating_da
     # Raw golden plan still has '<variable>' placeholders -> must be rejected.
     raw_plan = golden["pass1_dry_run_typical"]["plan"]
     raw_cs = s2.build_change_set(raw_plan, snapshot)
-    res_raw = s2i.check_interlocks(raw_plan, raw_cs, active_events=[], now=SAFE_NOW)
+    res_raw = s2i.check_interlocks(raw_plan, raw_cs, active_events=[], now=SAFE_NOW, snapshot=snapshot)
     assert res_raw.allowed is False
     assert res_raw.checks["plan_freshness"] is False
 
@@ -234,7 +237,7 @@ def test_stale_plan_refuses_missing_timestamp_placeholder_and_wrong_operating_da
     plan_no_ts = fresh_plan("pass1_dry_run_typical")
     plan_no_ts.pop("generated_at")
     cs_no_ts = s2.build_change_set(plan_no_ts, snapshot)
-    res_no_ts = s2i.check_interlocks(plan_no_ts, cs_no_ts, active_events=[], now=SAFE_NOW)
+    res_no_ts = s2i.check_interlocks(plan_no_ts, cs_no_ts, active_events=[], now=SAFE_NOW, snapshot=snapshot)
     assert res_no_ts.allowed is False
     assert any("missing generated_at/timestamp" in r for r in res_no_ts.reasons)
 
@@ -242,7 +245,7 @@ def test_stale_plan_refuses_missing_timestamp_placeholder_and_wrong_operating_da
     plan_wrong_day = fresh_plan("pass1_dry_run_typical")
     plan_wrong_day["operating_day"] = "2026-11-15"
     cs_wrong_day = s2.build_change_set(plan_wrong_day, snapshot)
-    res_day = s2i.check_interlocks(plan_wrong_day, cs_wrong_day, active_events=[], now=SAFE_NOW)
+    res_day = s2i.check_interlocks(plan_wrong_day, cs_wrong_day, active_events=[], now=SAFE_NOW, snapshot=snapshot)
     assert res_day.allowed is False
     assert res_day.checks["plan_freshness"] is False
     assert any("operating_day" in r for r in res_day.reasons)
@@ -255,13 +258,13 @@ def test_operating_day_uses_0200_london_boundary():
     assert plan_prev_op_day["operating_day"] == "2026-11-15"
     cs = s2.build_change_set(plan_prev_op_day, snapshot)
 
-    res_ok = s2i.check_interlocks(plan_prev_op_day, cs, active_events=[], now=at_0130)
+    res_ok = s2i.check_interlocks(plan_prev_op_day, cs, active_events=[], now=at_0130, snapshot=snapshot)
     assert res_ok.allowed is True
 
     plan_calendar_day = copy.deepcopy(plan_prev_op_day)
     plan_calendar_day["operating_day"] = "2026-11-16"
     cs_bad = s2.build_change_set(plan_calendar_day, snapshot)
-    res_bad = s2i.check_interlocks(plan_calendar_day, cs_bad, active_events=[], now=at_0130)
+    res_bad = s2i.check_interlocks(plan_calendar_day, cs_bad, active_events=[], now=at_0130, snapshot=snapshot)
     assert res_bad.allowed is False
     assert res_bad.checks["plan_freshness"] is False
 
@@ -290,7 +293,7 @@ def test_planner_0130_run_plan_matches_store_and_passes_interlock(isolated_state
 
     snapshot = load_fixture("wmanage_remote_read_0_127.json")
     cs = s2.build_change_set(plan, snapshot)
-    res = s2i.check_interlocks(plan, cs, active_events=[], now=check_at)
+    res = s2i.check_interlocks(plan, cs, active_events=[], now=check_at, snapshot=snapshot)
     assert res.allowed is True, res.reasons
     assert res.checks["plan_freshness"] is True
     assert not any("stale plan: operating_day" in r for r in res.reasons)
@@ -299,7 +302,7 @@ def test_planner_0130_run_plan_matches_store_and_passes_interlock(isolated_state
         plan_off = copy.deepcopy(plan)
         plan_off["operating_day"] = wrong_day
         cs_off = s2.build_change_set(plan_off, snapshot)
-        res_off = s2i.check_interlocks(plan_off, cs_off, active_events=[], now=check_at)
+        res_off = s2i.check_interlocks(plan_off, cs_off, active_events=[], now=check_at, snapshot=snapshot)
         assert res_off.allowed is False
         assert res_off.checks["plan_freshness"] is False
         assert any("stale plan: operating_day" in r for r in res_off.reasons)
@@ -314,20 +317,22 @@ def test_active_fault_rejects_wmanage_event_list_fixture_and_normalized_events()
     event_payload = load_fixture("wmanage_event_list.json")
 
     # Raw wmanage_event_list.json contains OPEN W000 and unrecovered W005.
-    res_raw = s2i.check_interlocks(plan, cs, active_events=event_payload, now=SAFE_NOW)
+    res_raw = s2i.check_interlocks(plan, cs, active_events=event_payload, now=SAFE_NOW, snapshot=snapshot)
     assert res_raw.allowed is False
     assert res_raw.checks["active_faults"] is False
     assert any("W000" in r and "W005" in r for r in res_raw.reasons)
 
     # Normalized watch.active_events() list is also rejected.
     normalized = lpw.active_events(event_payload["rows"])
-    res_norm = s2i.check_interlocks(plan, cs, active_events=normalized, now=SAFE_NOW)
+    res_norm = s2i.check_interlocks(plan, cs, active_events=normalized, now=SAFE_NOW, snapshot=snapshot)
     assert res_norm.allowed is False
     assert res_norm.checks["active_faults"] is False
     assert any("W000" in r for r in res_norm.reasons)
 
     # Only the CLOSE event (W004) passes.
-    res_closed = s2i.check_interlocks(plan, cs, active_events=closed_only_events(), now=SAFE_NOW)
+    res_closed = s2i.check_interlocks(
+        plan, cs, active_events=closed_only_events(), now=SAFE_NOW, snapshot=snapshot
+    )
     assert res_closed.allowed is True
     assert res_closed.checks["active_faults"] is True
 
@@ -337,11 +342,11 @@ def test_active_fault_fails_closed_when_events_omitted_or_failed():
     plan = fresh_plan("pass1_dry_run_typical")
     cs = s2.build_change_set(plan, snapshot)
 
-    res_none = s2i.check_interlocks(plan, cs, active_events=None, now=SAFE_NOW)
+    res_none = s2i.check_interlocks(plan, cs, active_events=None, now=SAFE_NOW, snapshot=snapshot)
     assert res_none.allowed is False
     assert res_none.checks["active_faults"] is False
 
-    res_fail = s2i.check_interlocks(plan, cs, active_events={"success": False}, now=SAFE_NOW)
+    res_fail = s2i.check_interlocks(plan, cs, active_events={"success": False}, now=SAFE_NOW, snapshot=snapshot)
     assert res_fail.allowed is False
     assert res_fail.checks["active_faults"] is False
 
@@ -355,7 +360,7 @@ def test_forced_discharge_floor_allows_25_and_refuses_below_25():
     plan_25["forced_discharge_reserve_soc"] = lpo.FORCED_DISCHARGE_MIN_SOC_PERCENT
     cs_25 = s2.build_change_set(plan_25, snapshot)
 
-    res_25 = s2i.check_interlocks(plan_25, cs_25, active_events=[], now=SAFE_NOW)
+    res_25 = s2i.check_interlocks(plan_25, cs_25, active_events=[], now=SAFE_NOW, snapshot=snapshot)
     assert res_25.allowed is True
     assert res_25.checks["forced_discharge_floor"] is True
 
@@ -378,7 +383,7 @@ def test_forced_discharge_floor_allows_25_and_refuses_below_25():
             ],
             "unchanged": [],
         }
-        res_low = s2i.check_interlocks(plan_low, cs_low, active_events=[], now=SAFE_NOW)
+        res_low = s2i.check_interlocks(plan_low, cs_low, active_events=[], now=SAFE_NOW, snapshot=snapshot)
         assert res_low.allowed is False
         assert res_low.checks["forced_discharge_floor"] is False
         assert any("25%" in r and "10%" in r for r in res_low.reasons)
@@ -406,7 +411,7 @@ def test_window_block_enforces_ac_charge_and_forced_discharge_boundaries(when, e
     plan = fresh_plan("pass1_dry_run_typical", now=when, age_minutes=5.0)
     cs = s2.build_change_set(plan, snapshot)
 
-    res = s2i.check_interlocks(plan, cs, active_events=[], now=when)
+    res = s2i.check_interlocks(plan, cs, active_events=[], now=when, snapshot=snapshot)
     assert res.allowed is expected_allowed
     assert res.checks["window_block"] is expected_allowed
 
@@ -420,7 +425,7 @@ def test_window_block_converts_utc_to_europe_london_during_bst():
     plan["forced_discharge_reserve_soc"] = 50.0
     cs = s2.build_change_set(plan, snapshot)
 
-    res = s2i.check_interlocks(plan, cs, active_events=[], now=bst_utc)
+    res = s2i.check_interlocks(plan, cs, active_events=[], now=bst_utc, snapshot=snapshot)
     assert res.allowed is False
     assert res.checks["window_block"] is False
     assert any("forced-discharge window 16:00-19:00" in r for r in res.reasons)
@@ -433,7 +438,7 @@ def test_window_block_honors_custom_plan_and_snapshot_windows():
     plan["charge_window"] = {"start": "10:00", "end": "12:00"}
     cs = s2.build_change_set(plan, snapshot)
 
-    res_plan_win = s2i.check_interlocks(plan, cs, active_events=[], now=when)
+    res_plan_win = s2i.check_interlocks(plan, cs, active_events=[], now=when, snapshot=snapshot)
     assert res_plan_win.allowed is False
     assert res_plan_win.checks["window_block"] is False
     assert any("10:00-12:00" in r for r in res_plan_win.reasons)
@@ -491,8 +496,9 @@ def test_enforce_interlocks_raises_interlock_error_with_all_reasons():
         "unchanged": [],
     }
 
+    snapshot = load_fixture("wmanage_remote_read_0_127.json")
     with pytest.raises(s2i.InterlockError) as exc_info:
-        s2i.enforce_interlocks(bad_plan, bad_cs, active_events=event_payload, now=bad_now)
+        s2i.enforce_interlocks(bad_plan, bad_cs, active_events=event_payload, now=bad_now, snapshot=snapshot)
 
     err = exc_info.value
     assert err.result is not None
@@ -697,3 +703,133 @@ def test_check_interlocks_argument_validation():
 
     with pytest.raises(ValueError, match="max_plan_age_minutes must be >= 0"):
         s2i.check_interlocks({}, {}, active_events=[], now=SAFE_NOW, max_plan_age_minutes=-1)
+
+
+# --- #65 & #52: Mandatory fail-closed snapshot & effective 25% FD floor -----------
+
+def test_window_block_fails_closed_when_snapshot_omitted_or_invalid():
+    snapshot = load_fixture("wmanage_remote_read_0_127.json")
+    plan = fresh_plan("pass1_dry_run_typical")
+    cs = s2.build_change_set(plan, snapshot)
+
+    res_none = s2i.check_interlocks(plan, cs, active_events=[], now=SAFE_NOW, snapshot=None)
+    assert res_none.allowed is False
+    assert res_none.checks["window_block"] is False
+    assert any("no snapshot supplied" in r for r in res_none.reasons)
+
+    res_fail = s2i.check_interlocks(plan, cs, active_events=[], now=SAFE_NOW, snapshot={"success": False})
+    assert res_fail.allowed is False
+    assert res_fail.checks["window_block"] is False
+    assert any("snapshot" in r.lower() for r in res_fail.reasons)
+
+    res_bad_type = s2i.check_interlocks(
+        plan, cs, active_events=[], now=SAFE_NOW, snapshot="not-a-mapping"  # type: ignore[arg-type]
+    )
+    assert res_bad_type.allowed is False
+    assert res_bad_type.checks["window_block"] is False
+    assert any("snapshot" in r.lower() for r in res_bad_type.reasons)
+
+
+def test_forced_discharge_floor_checks_effective_device_limit_when_limit_not_in_entries():
+    """#52: FUNC_FORCED_DISCHG_EN=True without HOLD_FORCED_DISCHG_SOC_LIMIT write checks snapshot."""
+    base_snap = load_fixture("wmanage_remote_read_0_127.json")
+    plan = fresh_plan("pass2_execute")
+    plan["exportable_surplus_kwh"] = 2.0
+    plan["forced_discharge_reserve_soc"] = 30.0
+    # Allowlist permits enabling FD without writing HOLD_FORCED_DISCHG_SOC_LIMIT.
+    plan["allowlist"] = ["forced_discharge_enable", "forced_discharge_window"]
+    cs_enable_only = {
+        "dry_run": True,
+        "mode": "PASS_2_EVENING",
+        "operating_day": plan["operating_day"],
+        "changes": [
+            {
+                "param": "FUNC_FORCED_DISCHG_EN",
+                "current_value": False,
+                "target_value": True,
+                "category": "forced_discharge_enable",
+                "changed": True,
+            }
+        ],
+        "unchanged": [],
+    }
+
+    # 1. Snapshot has HOLD_FORCED_DISCHG_SOC_LIMIT=10 (< 25%) -> refused even though plan reserve is 30%.
+    snap_low = copy.deepcopy(base_snap)
+    snap_low["FUNC_FORCED_DISCHG_EN"] = False
+    snap_low["HOLD_FORCED_DISCHG_SOC_LIMIT"] = 10
+    res_low = s2i.check_interlocks(plan, cs_enable_only, active_events=[], now=SAFE_NOW, snapshot=snap_low)
+    assert res_low.allowed is False
+    assert res_low.checks["forced_discharge_floor"] is False
+    assert any("HOLD_FORCED_DISCHG_SOC_LIMIT" in r and "25%" in r for r in res_low.reasons)
+
+    # 2. Snapshot omits HOLD_FORCED_DISCHG_SOC_LIMIT (only has EOD=10) -> fail closed.
+    snap_missing = copy.deepcopy(snap_low)
+    snap_missing.pop("HOLD_FORCED_DISCHG_SOC_LIMIT")
+    assert snap_missing["HOLD_DISCHG_CUT_OFF_SOC_EOD"] == 10
+    res_missing = s2i.check_interlocks(plan, cs_enable_only, active_events=[], now=SAFE_NOW, snapshot=snap_missing)
+    assert res_missing.allowed is False
+    assert res_missing.checks["forced_discharge_floor"] is False
+    assert any("HOLD_FORCED_DISCHG_SOC_LIMIT" in r for r in res_missing.reasons)
+
+    # 3. Snapshot has HOLD_FORCED_DISCHG_SOC_LIMIT=25 -> allowed.
+    snap_ok = copy.deepcopy(snap_low)
+    snap_ok["HOLD_FORCED_DISCHG_SOC_LIMIT"] = 25
+    res_ok = s2i.check_interlocks(plan, cs_enable_only, active_events=[], now=SAFE_NOW, snapshot=snap_ok)
+    assert res_ok.allowed is True, res_ok.reasons
+    assert res_ok.checks["forced_discharge_floor"] is True
+
+    # 4. Snapshot omitted (None) while enabling FD without limit entry -> both window & floor fail closed.
+    res_no_snap = s2i.check_interlocks(plan, cs_enable_only, active_events=[], now=SAFE_NOW, snapshot=None)
+    assert res_no_snap.allowed is False
+    assert res_no_snap.checks["window_block"] is False
+    assert res_no_snap.checks["forced_discharge_floor"] is False
+
+
+def test_forced_discharge_floor_checks_active_snapshot_fd_and_allows_when_disabled():
+    """#52: active snapshot FUNC_FORCED_DISCHG_EN=True requires >=25% unless disabled by entries."""
+    base_snap = load_fixture("wmanage_remote_read_0_127.json")
+    plan_p1 = fresh_plan("pass1_dry_run_typical")
+    cs_p1 = s2.build_change_set(plan_p1, base_snap)
+
+    # Snapshot has FD already active with unsafe 15% limit, and Pass 1 does not disable FD -> refused.
+    snap_active_low = copy.deepcopy(base_snap)
+    snap_active_low["FUNC_FORCED_DISCHG_EN"] = True
+    snap_active_low["HOLD_FORCED_DISCHG_SOC_LIMIT"] = 15
+    res_active_low = s2i.check_interlocks(
+        plan_p1, cs_p1, active_events=[], now=SAFE_NOW, snapshot=snap_active_low
+    )
+    assert res_active_low.allowed is False
+    assert res_active_low.checks["forced_discharge_floor"] is False
+
+    # When snapshot has FD disabled, low/missing HOLD_FORCED_DISCHG_SOC_LIMIT does not falsely block Pass 1.
+    snap_off_low = copy.deepcopy(snap_active_low)
+    snap_off_low["FUNC_FORCED_DISCHG_EN"] = False
+    res_off_low = s2i.check_interlocks(
+        plan_p1, cs_p1, active_events=[], now=SAFE_NOW, snapshot=snap_off_low
+    )
+    assert res_off_low.allowed is True, res_off_low.reasons
+
+    # When entries explicitly disable FD (FUNC_FORCED_DISCHG_EN=False), snapshot FD=True + 15% is allowed.
+    plan_p2_disable = fresh_plan("pass2_execute")
+    plan_p2_disable["allowlist"] = ["forced_discharge_enable"]
+    plan_p2_disable.pop("forced_discharge_reserve_soc", None)
+    cs_disable = {
+        "dry_run": True,
+        "mode": "PASS_2_EVENING",
+        "operating_day": plan_p2_disable["operating_day"],
+        "changes": [
+            {
+                "param": "FUNC_FORCED_DISCHG_EN",
+                "current_value": True,
+                "target_value": False,
+                "category": "forced_discharge_enable",
+                "changed": True,
+            }
+        ],
+        "unchanged": [],
+    }
+    res_disable = s2i.check_interlocks(
+        plan_p2_disable, cs_disable, active_events=[], now=SAFE_NOW, snapshot=snap_active_low
+    )
+    assert res_disable.allowed is True, res_disable.reasons
