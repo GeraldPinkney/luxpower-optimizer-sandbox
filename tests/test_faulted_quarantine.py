@@ -178,10 +178,23 @@ def test_a_measured_soc_still_scores(monkeypatch):
     local = tl.lpc.LONDON_TZ
     samples = [(datetime.datetime.combine(day, datetime.time(hh, mm), tzinfo=local), val)
                for hh, mm, val in ((2, 0, 41.0), (15, 30, 60.0), (18, 0, 45.0))]
-    monkeypatch.setattr(
-        tl, "fetch_history",
-        lambda env, entity, start, end: samples if entity == tl.ENTITY_SOC else [],
-    )
+    day_start, day_end = tl.lpc.window_bounds(day, 0, 24, tz=local)
+    cons_samples = []
+    cur = day_start.astimezone(datetime.UTC)
+    stop = day_end.astimezone(datetime.UTC)
+    while cur < stop:
+        cons_samples.append((cur, 400.0))
+        cur += datetime.timedelta(minutes=10)
+    zero_series = [(day_start, 0.0)]
+
+    def fake_fetch(env, entity, start, end):
+        if entity == tl.ENTITY_SOC:
+            return samples
+        if entity == tl.ENTITY_CONSUMPTION:
+            return cons_samples
+        return zero_series
+
+    monkeypatch.setattr(tl, "fetch_history", fake_fetch)
 
     row = tl.evaluate({}, day, events=[])
     assert row["data_quality"] == "MEASURED"

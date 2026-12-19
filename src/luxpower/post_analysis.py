@@ -174,7 +174,7 @@ def evaluate_day(env, day, db_path=None, events=None):
     imp_off_hist = lpc.fetch_history(env, tl.ENTITY_IMPORT, offpeak_start, offpeak_end)
 
     actual_solar, _ = lpc.integrate_kwh(solar_hist, solar_start, solar_end)
-    actual_load, _ = lpc.integrate_kwh(cons_hist, solar_start, solar_end)
+    actual_load, held_load = lpc.integrate_kwh(cons_hist, solar_start, solar_end)
     actual_soc = lpc.value_at(soc_hist, p15_30)
     actual_export, _ = lpc.integrate_kwh(exp_hist, peak_start, peak_end)
     offpeak_import, _ = lpc.integrate_kwh(imp_off_hist, offpeak_start, offpeak_end)
@@ -195,9 +195,26 @@ def evaluate_day(env, day, db_path=None, events=None):
     else:
         portal_faulted, fault_note = fw.faulted_day(events, day_start, day_end)
     timeout_fallback_faulted = bool(fallback_only_passes)
+    energy_faulted, energy_notes = tl._energy_series_faults(
+        [
+            ("SOLAR", solar_hist),
+            ("CONSUMPTION", cons_hist),
+            ("EXPORT_PEAK", exp_hist),
+            ("IMPORT_OFFPEAK", imp_off_hist),
+        ],
+        cons_hist=cons_hist,
+        held_cons_s=held_load,
+        cons_start=solar_start,
+        cons_end=solar_end,
+    )
     data_quality = (
         "FAULTED"
-        if (liveness_quality != "MEASURED" or portal_faulted or timeout_fallback_faulted)
+        if (
+            liveness_quality != "MEASURED"
+            or portal_faulted
+            or timeout_fallback_faulted
+            or energy_faulted
+        )
         else "MEASURED"
     )
 
@@ -208,10 +225,15 @@ def evaluate_day(env, day, db_path=None, events=None):
         notes.append(fault_note)
     if timeout_fallback_faulted:
         notes.append(tl.TIMEOUT_FALLBACK_STATUS)
+    notes.extend(energy_notes)
 
-    realized_gbp = round(
-        (actual_export * tariffs["export_peak_p"] - offpeak_import * tariffs["import_offpeak_p"]) / 100.0,
-        2,
+    realized_gbp = (
+        None
+        if (not exp_hist or not imp_off_hist)
+        else round(
+            (actual_export * tariffs["export_peak_p"] - offpeak_import * tariffs["import_offpeak_p"]) / 100.0,
+            2,
+        )
     )
 
     metrics = compute_metrics(
