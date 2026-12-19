@@ -8,21 +8,21 @@
         "arbitrage_viable": true,
         "calibration_days": 4,
         "code_version": "<variable>",
-        "estimated_savings_gbp": 0.3,
+        "estimated_savings_gbp": 0.17,
         "execution_pass": "PASS_1_MORNING",
         "expected_soc_1530": 100.0,
         "export_target_watts": 0,
         "exportable_surplus_kwh": 0.0,
-        "feasible": true,
+        "feasible": false,
         "forced_discharge_reserve_soc": 75.0,
         "forecast_parser_version": 3,
         "physical_soc": 30.0,
         "solar_calibration_factor": 1.25,
         "solar_forecast_today_kwh": 16.88,
-        "status": "DRY_RUN_SUCCESS",
-        "target_cutoff_soc": 57.3,
+        "status": "INFEASIBLE_FORECAST_DRY_RUN",
+        "target_cutoff_soc": 45.0,
         "timestamp": "<variable>",
-        "virtual_soc": 57.3
+        "virtual_soc": 45.0
       }
     ],
     "ha_publishes": [
@@ -32,10 +32,10 @@
           "friendly_name": "LuxPower Optimizer Target Cutoff SoC",
           "physical_soc": 30.0,
           "unit_of_measurement": "%",
-          "virtual_soc": 57.3
+          "virtual_soc": 45.0
         },
         "entity": "sensor.luxpower_optimizer_target_soc",
-        "state": 57.3
+        "state": 45.0
       },
       {
         "attrs": {
@@ -46,7 +46,7 @@
           "mode": "PASS_1_MORNING"
         },
         "entity": "sensor.luxpower_optimizer_status",
-        "state": "DRY_RUN_SUCCESS"
+        "state": "INFEASIBLE_FORECAST_DRY_RUN"
       },
       {
         "attrs": {
@@ -55,7 +55,7 @@
           "unit_of_measurement": "\u00a3"
         },
         "entity": "sensor.luxpower_optimizer_estimated_savings",
-        "state": 0.3
+        "state": 0.17
       }
     ],
     "plan": {
@@ -78,7 +78,7 @@
       "expected_soc_1530": 100.0,
       "export_window": null,
       "exportable_surplus_kwh": null,
-      "feasible": true,
+      "feasible": false,
       "forced_discharge_reserve_soc": 75.0,
       "forecast_entries": [
         {
@@ -97,8 +97,8 @@
       "solar_calibration_source": "trial_log",
       "solar_forecast_kwh_calibrated": 16.88,
       "solar_forecast_kwh_raw": 13.5,
-      "status": "DRY_RUN_SUCCESS",
-      "target_cutoff_soc": 57.3
+      "status": "INFEASIBLE_FORECAST_DRY_RUN",
+      "target_cutoff_soc": 45.0
     },
     "plan_count": 1,
     "record": {
@@ -108,29 +108,31 @@
       "arbitrage_viable": true,
       "calibration_days": 4,
       "code_version": "<variable>",
-      "estimated_savings_gbp": 0.3,
+      "estimated_savings_gbp": 0.17,
       "execution_pass": "PASS_1_MORNING",
       "expected_soc_1530": 100.0,
       "export_target_watts": 0,
       "exportable_surplus_kwh": 0.0,
-      "feasible": true,
+      "feasible": false,
       "forced_discharge_reserve_soc": 75.0,
       "forecast_parser_version": 3,
       "physical_soc": 30.0,
       "solar_calibration_factor": 1.25,
       "solar_forecast_today_kwh": 16.88,
-      "status": "DRY_RUN_SUCCESS",
-      "target_cutoff_soc": 57.3,
+      "status": "INFEASIBLE_FORECAST_DRY_RUN",
+      "target_cutoff_soc": 45.0,
       "timestamp": "<variable>",
-      "virtual_soc": 57.3
+      "virtual_soc": 45.0
     },
     "saved_state": {
       "last_update": "<variable>",
       "pass": "PASS_1_MORNING",
-      "target_cutoff_soc": 57.3,
+      "target_cutoff_soc": 45.0,
       "virtual_soc_1530": 100.0
     },
-    "stderr_markers": []
+    "stderr_markers": [
+      "INFEASIBLE FORECAST"
+    ]
   },
   "pass1_dry_run_typical": {
     "csv_rows": [
@@ -141,21 +143,21 @@
         "arbitrage_viable": true,
         "calibration_days": 0,
         "code_version": "<variable>",
-        "estimated_savings_gbp": 0.18,
+        "estimated_savings_gbp": 0.04,
         "execution_pass": "PASS_1_MORNING",
         "expected_soc_1530": 100.0,
         "export_target_watts": 0,
         "exportable_surplus_kwh": 0.0,
-        "feasible": true,
+        "feasible": false,
         "forced_discharge_reserve_soc": 75.0,
         "forecast_parser_version": 3,
         "physical_soc": 42.0,
         "solar_calibration_factor": 1.0,
         "solar_forecast_today_kwh": 13.5,
-        "status": "DRY_RUN_SUCCESS",
-        "target_cutoff_soc": 58.0,
+        "status": "INFEASIBLE_FORECAST_DRY_RUN",
+        "target_cutoff_soc": 45.8,
         "timestamp": "<variable>",
-        "virtual_soc": 58.0
+        "virtual_soc": 45.8
       }
     ],
     "ha_publishes": [
@@ -165,10 +167,10 @@
           "friendly_name": "LuxPower Optimizer Target Cutoff SoC",
           "physical_soc": 42.0,
           "unit_of_measurement": "%",
-          "virtual_soc": 58.0
+          "virtual_soc": 45.8
         },
         "entity": "sensor.luxpower_optimizer_target_soc",
-        "state": 58.0
+        "state": 45.8
       },
       {
         "attrs": {
@@ -179,7 +181,7 @@
           "mode": "PASS_1_MORNING"
         },
         "entity": "sensor.luxpower_optimizer_status",
-        "state": "DRY_RUN_SUCCESS"
+        "state": "INFEASIBLE_FORECAST_DRY_RUN"
       },
       {
         "attrs": {
@@ -188,7 +190,7 @@
           "unit_of_measurement": "\u00a3"
         },
         "entity": "sensor.luxpower_optimizer_estimated_savings",
-        "state": 0.18
+        "state": 0.04
       }
     ],
     "plan": {
@@ -211,7 +213,7 @@
       "expected_soc_1530": 100.0,
       "export_window": null,
       "exportable_surplus_kwh": null,
-      "feasible": true,
+      "feasible": false,
       "forced_discharge_reserve_soc": 75.0,
       "forecast_entries": [
         {
@@ -230,8 +232,8 @@
       "solar_calibration_source": "insufficient_days",
       "solar_forecast_kwh_calibrated": 13.5,
       "solar_forecast_kwh_raw": 13.5,
-      "status": "DRY_RUN_SUCCESS",
-      "target_cutoff_soc": 58.0
+      "status": "INFEASIBLE_FORECAST_DRY_RUN",
+      "target_cutoff_soc": 45.8
     },
     "plan_count": 1,
     "record": {
@@ -241,29 +243,31 @@
       "arbitrage_viable": true,
       "calibration_days": 0,
       "code_version": "<variable>",
-      "estimated_savings_gbp": 0.18,
+      "estimated_savings_gbp": 0.04,
       "execution_pass": "PASS_1_MORNING",
       "expected_soc_1530": 100.0,
       "export_target_watts": 0,
       "exportable_surplus_kwh": 0.0,
-      "feasible": true,
+      "feasible": false,
       "forced_discharge_reserve_soc": 75.0,
       "forecast_parser_version": 3,
       "physical_soc": 42.0,
       "solar_calibration_factor": 1.0,
       "solar_forecast_today_kwh": 13.5,
-      "status": "DRY_RUN_SUCCESS",
-      "target_cutoff_soc": 58.0,
+      "status": "INFEASIBLE_FORECAST_DRY_RUN",
+      "target_cutoff_soc": 45.8,
       "timestamp": "<variable>",
-      "virtual_soc": 58.0
+      "virtual_soc": 45.8
     },
     "saved_state": {
       "last_update": "<variable>",
       "pass": "PASS_1_MORNING",
-      "target_cutoff_soc": 58.0,
+      "target_cutoff_soc": 45.8,
       "virtual_soc_1530": 100.0
     },
-    "stderr_markers": []
+    "stderr_markers": [
+      "INFEASIBLE FORECAST"
+    ]
   },
   "pass1_execute_typical": {
     "csv_rows": [
@@ -274,19 +278,19 @@
         "arbitrage_viable": true,
         "calibration_days": 0,
         "code_version": "<variable>",
-        "estimated_savings_gbp": 0.18,
+        "estimated_savings_gbp": 0.04,
         "execution_pass": "PASS_1_MORNING",
         "expected_soc_1530": 100.0,
         "export_target_watts": 0,
         "exportable_surplus_kwh": 0.0,
-        "feasible": true,
+        "feasible": false,
         "forced_discharge_reserve_soc": 75.0,
         "forecast_parser_version": 3,
         "physical_soc": 42.0,
         "solar_calibration_factor": 1.0,
         "solar_forecast_today_kwh": 13.5,
-        "status": "EXECUTED_SUCCESS",
-        "target_cutoff_soc": 58.0,
+        "status": "INFEASIBLE_FORECAST",
+        "target_cutoff_soc": 45.8,
         "timestamp": "<variable>",
         "virtual_soc": 42.0
       }
@@ -301,7 +305,7 @@
           "virtual_soc": 42.0
         },
         "entity": "sensor.luxpower_optimizer_target_soc",
-        "state": 58.0
+        "state": 45.8
       },
       {
         "attrs": {
@@ -312,7 +316,7 @@
           "mode": "PASS_1_MORNING"
         },
         "entity": "sensor.luxpower_optimizer_status",
-        "state": "EXECUTED_SUCCESS"
+        "state": "INFEASIBLE_FORECAST"
       },
       {
         "attrs": {
@@ -321,7 +325,7 @@
           "unit_of_measurement": "\u00a3"
         },
         "entity": "sensor.luxpower_optimizer_estimated_savings",
-        "state": 0.18
+        "state": 0.04
       }
     ],
     "plan": {
@@ -344,7 +348,7 @@
       "expected_soc_1530": 100.0,
       "export_window": null,
       "exportable_surplus_kwh": null,
-      "feasible": true,
+      "feasible": false,
       "forced_discharge_reserve_soc": 75.0,
       "forecast_entries": [
         {
@@ -363,8 +367,8 @@
       "solar_calibration_source": "insufficient_days",
       "solar_forecast_kwh_calibrated": 13.5,
       "solar_forecast_kwh_raw": 13.5,
-      "status": "EXECUTED_SUCCESS",
-      "target_cutoff_soc": 58.0
+      "status": "INFEASIBLE_FORECAST",
+      "target_cutoff_soc": 45.8
     },
     "plan_count": 1,
     "record": {
@@ -374,29 +378,31 @@
       "arbitrage_viable": true,
       "calibration_days": 0,
       "code_version": "<variable>",
-      "estimated_savings_gbp": 0.18,
+      "estimated_savings_gbp": 0.04,
       "execution_pass": "PASS_1_MORNING",
       "expected_soc_1530": 100.0,
       "export_target_watts": 0,
       "exportable_surplus_kwh": 0.0,
-      "feasible": true,
+      "feasible": false,
       "forced_discharge_reserve_soc": 75.0,
       "forecast_parser_version": 3,
       "physical_soc": 42.0,
       "solar_calibration_factor": 1.0,
       "solar_forecast_today_kwh": 13.5,
-      "status": "EXECUTED_SUCCESS",
-      "target_cutoff_soc": 58.0,
+      "status": "INFEASIBLE_FORECAST",
+      "target_cutoff_soc": 45.8,
       "timestamp": "<variable>",
       "virtual_soc": 42.0
     },
     "saved_state": {
       "last_update": "<variable>",
       "pass": "PASS_1_MORNING",
-      "target_cutoff_soc": 58.0,
+      "target_cutoff_soc": 45.8,
       "virtual_soc_1530": 100.0
     },
-    "stderr_markers": []
+    "stderr_markers": [
+      "INFEASIBLE FORECAST"
+    ]
   },
   "pass1_infeasible_low_solar": {
     "csv_rows": [
@@ -542,21 +548,21 @@
         "arbitrage_viable": true,
         "calibration_days": 0,
         "code_version": "<variable>",
-        "estimated_savings_gbp": 0.18,
+        "estimated_savings_gbp": 0.04,
         "execution_pass": "PASS_1_MORNING",
         "expected_soc_1530": 100.0,
         "export_target_watts": 0,
         "exportable_surplus_kwh": 0.0,
-        "feasible": true,
+        "feasible": false,
         "forced_discharge_reserve_soc": 75.0,
         "forecast_parser_version": 3,
         "physical_soc": 42.0,
         "solar_calibration_factor": 1.0,
         "solar_forecast_today_kwh": 13.5,
-        "status": "DRY_RUN_SUCCESS",
-        "target_cutoff_soc": 58.0,
+        "status": "INFEASIBLE_FORECAST_DRY_RUN",
+        "target_cutoff_soc": 45.8,
         "timestamp": "<variable>",
-        "virtual_soc": 58.0
+        "virtual_soc": 45.8
       }
     ],
     "ha_publishes": [
@@ -566,10 +572,10 @@
           "friendly_name": "LuxPower Optimizer Target Cutoff SoC",
           "physical_soc": 42.0,
           "unit_of_measurement": "%",
-          "virtual_soc": 58.0
+          "virtual_soc": 45.8
         },
         "entity": "sensor.luxpower_optimizer_target_soc",
-        "state": 58.0
+        "state": 45.8
       },
       {
         "attrs": {
@@ -580,7 +586,7 @@
           "mode": "PASS_1_MORNING"
         },
         "entity": "sensor.luxpower_optimizer_status",
-        "state": "DRY_RUN_SUCCESS"
+        "state": "INFEASIBLE_FORECAST_DRY_RUN"
       },
       {
         "attrs": {
@@ -589,7 +595,7 @@
           "unit_of_measurement": "\u00a3"
         },
         "entity": "sensor.luxpower_optimizer_estimated_savings",
-        "state": 0.18
+        "state": 0.04
       }
     ],
     "plan": {
@@ -612,7 +618,7 @@
       "expected_soc_1530": 100.0,
       "export_window": null,
       "exportable_surplus_kwh": null,
-      "feasible": true,
+      "feasible": false,
       "forced_discharge_reserve_soc": 75.0,
       "forecast_entries": [
         {
@@ -631,8 +637,8 @@
       "solar_calibration_source": "insufficient_days",
       "solar_forecast_kwh_calibrated": 13.5,
       "solar_forecast_kwh_raw": 13.5,
-      "status": "DRY_RUN_SUCCESS",
-      "target_cutoff_soc": 58.0
+      "status": "INFEASIBLE_FORECAST_DRY_RUN",
+      "target_cutoff_soc": 45.8
     },
     "plan_count": 1,
     "record": {
@@ -642,29 +648,31 @@
       "arbitrage_viable": true,
       "calibration_days": 0,
       "code_version": "<variable>",
-      "estimated_savings_gbp": 0.18,
+      "estimated_savings_gbp": 0.04,
       "execution_pass": "PASS_1_MORNING",
       "expected_soc_1530": 100.0,
       "export_target_watts": 0,
       "exportable_surplus_kwh": 0.0,
-      "feasible": true,
+      "feasible": false,
       "forced_discharge_reserve_soc": 75.0,
       "forecast_parser_version": 3,
       "physical_soc": 42.0,
       "solar_calibration_factor": 1.0,
       "solar_forecast_today_kwh": 13.5,
-      "status": "DRY_RUN_SUCCESS",
-      "target_cutoff_soc": 58.0,
+      "status": "INFEASIBLE_FORECAST_DRY_RUN",
+      "target_cutoff_soc": 45.8,
       "timestamp": "<variable>",
-      "virtual_soc": 58.0
+      "virtual_soc": 45.8
     },
     "saved_state": {
       "last_update": "<variable>",
       "pass": "PASS_1_MORNING",
-      "target_cutoff_soc": 58.0,
+      "target_cutoff_soc": 45.8,
       "virtual_soc_1530": 100.0
     },
-    "stderr_markers": []
+    "stderr_markers": [
+      "INFEASIBLE FORECAST"
+    ]
   },
   "pass2_dry_run_calibration_event": {
     "csv_rows": [

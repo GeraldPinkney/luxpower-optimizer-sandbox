@@ -337,15 +337,16 @@ def test_target_cutoff_soc_accounts_for_charge_efficiency(monkeypatch):
 
 
 def test_full_capacity_charge_step_is_reachable(monkeypatch):
-    # start_soc=6.0% (0.60 kWh), zero solar, load=0.366 kWh/h for 20h -> 7.9565 kWh drawn.
-    # At 9.9 kWh AC: 0.60 + 9.9 * 0.94 = 9.906 kWh -> 1.9495 kWh EOD (< 2.0 kWh floor).
-    # At 10.0 kWh AC: min(10.0, 0.60 + 10.0 * 0.94) = 10.0 kWh -> 2.0435 kWh EOD (>= 2.0).
-    load = {h: 0.366 for h in range(24)}
+    # #70/#54/#101: max off-peak AC charge is 3h * 3.0 kW = 9.0 kWh AC (+8.46 kWh DC).
+    # start_soc=15.4% (1.54 kWh), zero solar, load=0.348 kWh/h for 21h (05:00-02:00) -> 7.9435 kWh drawn.
+    # At 8.9 kWh AC: 1.54 + 8.9 * 0.94 = 9.906 kWh -> 1.9625 kWh EOD (< 2.0 kWh floor).
+    # At 9.0 kWh AC (top inverter step): min(10.0, 1.54 + 9.0 * 0.94) = 10.0 kWh -> 2.0565 kWh EOD (>= 2.0).
+    load = {h: 0.348 for h in range(24)}
     min_buffer_kwh = (lpo.MIN_BUFFER_PERCENT / 100.0) * lpo.BATTERY_CAPACITY_KWH
-    req = lpo.required_grid_charge_for(6.0, {}, load, 1.0, min_buffer_kwh)
-    assert req == pytest.approx(10.0)
+    req = lpo.required_grid_charge_for(15.4, {}, load, 1.0, min_buffer_kwh)
+    assert req == pytest.approx(9.0)
 
-    monkeypatch.setattr(lpo, "fetch_physical_soc", lambda env: 6.0)
+    monkeypatch.setattr(lpo, "fetch_physical_soc", lambda env: 15.4)
     monkeypatch.setattr(lpo, "fetch_forecast_entries", lambda env: [("e1", {})])
     monkeypatch.setattr(lpo, "get_historical_load_profile", lambda env, days=7: dict(load))
     monkeypatch.setattr(lpo, "solar_calibration_factor", lambda *a, **k: (1.0, 0, "insufficient_days"))

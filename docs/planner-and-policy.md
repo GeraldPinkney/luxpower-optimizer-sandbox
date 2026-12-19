@@ -18,12 +18,20 @@ sensors.
 
 - **Pass 1 (`PASS_1_MORNING`, 02:00 local):** Anchors on the observed physical SoC
   (`sensor.luxpower_battery_soc`), scans off-peak grid-charge targets in
-  `CHARGE_SEARCH_STEP_KWH` (`0.1 kWh`) steps over `02:00`–`22:00` to find the smallest
-  charge that keeps battery energy above `MIN_BUFFER_PERCENT` (`20.0%`), and simulates
-  the virtual battery trajectory from `05:00` to the `15:30` checkpoint
-  (`expected_soc_1530`). If no charge target preserves the reserve floor, Pass 1 marks
-  the plan infeasible (`INFEASIBLE_FORECAST` / `INFEASIBLE_FORECAST_DRY_RUN`) and
-  requests a full `100.0%` charge rather than planning zero charge.
+  `CHARGE_SEARCH_STEP_KWH` (`0.1 kWh`) steps up to the inverter's AC window limit
+  (`3 h × INVERTER_MAX_POWER_W = 9.0 kWh` AC) over the full `02:00`–`02:00` operating day
+  to find the smallest charge that keeps battery energy above `MIN_BUFFER_PERCENT`
+  (`20.0%`). During active AC charging (`target_charge > 0`), off-peak `02:00`–`05:00`
+  house load is supplied via grid pass-through; when AC charging is disabled
+  (`target_charge == 0`), the battery serves `02:00`–`05:00` load. Pass 1 then simulates
+  the virtual battery trajectory to the `15:30` checkpoint (`expected_soc_1530`, from
+  `05:00` when charging is enabled or `02:00` when disabled). If no achievable target
+  preserves the reserve floor through `02:00`, Pass 1 marks the plan infeasible
+  (`INFEASIBLE_FORECAST` / `INFEASIBLE_FORECAST_DRY_RUN`): on low-solar days it requests
+  a fail-safe `100.0%` charge (simulating from the achievable `9.0 kWh` AC cap), whereas
+  on sunny days with an unavoidable post-saturation overnight shortfall it caps off-peak
+  charging at the smallest target that eliminates avoidable morning deficits rather than
+  importing redundant overnight grid energy.
 - **Pass 2 (`PASS_2_EVENING`, 15:30 local):** Compares `virtual_soc_1530` from the
   morning twin against the live physical SoC (`sensor.luxpower_battery_soc`), computes
   the evening reserve floor and exportable surplus for the peak window (`16:00`–`19:00`),
