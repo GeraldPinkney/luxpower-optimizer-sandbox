@@ -383,11 +383,32 @@ def _check_active_faults(
     return [f"active portal fault/event(s) present: {', '.join(labels)}"]
 
 
+def _resolve_snapshot(
+    snapshot: Mapping[str, Any] | None,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Unwrap a WManage device snapshot once, failing closed on missing or invalid payloads."""
+    if snapshot is None:
+        return None, "window check: no snapshot supplied"
+    try:
+        return s2._unwrap_snapshot(snapshot), None
+    except (s2.Stage2ExecutorError, TypeError, ValueError) as exc:
+        return None, f"window check: invalid snapshot ({exc})"
+
+
 def _check_forced_discharge_floor(
     plan: Mapping[str, Any],
     entries: Sequence[s2.ParameterChange],
+    snapshot_params: Mapping[str, Any] | None = None,
 ) -> list[str]:
-    """Enforce the 25% forced-discharge SoC floor (hardware EOD is 10%)."""
+    """Enforce the 25% forced-discharge SoC floor (hardware EOD is 10%).
+
+    Validates explicit ``HOLD_FORCED_DISCHG_SOC_LIMIT`` entries, any plan
+    ``forced_discharge_reserve_soc``, and — whenever forced discharge is enabled
+    by ``entries`` or remains enabled in ``snapshot_params`` without an explicit
+    ``HOLD_FORCED_DISCHG_SOC_LIMIT`` write — the device's effective
+    ``HOLD_FORCED_DISCHG_SOC_LIMIT`` from ``snapshot_params`` (failing closed if
+    absent or if the snapshot is unavailable).
+    """
     reasons: list[str] = []
     floor = FORCED_DISCHARGE_MIN_SOC_PERCENT
 
@@ -410,12 +431,43 @@ def _check_forced_discharge_floor(
                 f"safety floor violation: {label}={numeric:g}% exceeds 100%"
             )
 
+    entry_limit_present = False
     for entry in entries:
         if entry.param == "HOLD_FORCED_DISCHG_SOC_LIMIT" or entry.category == "forced_discharge_soc_limit":
             _validate_soc(entry.param, entry.target_value)
+            if entry.param == "HOLD_FORCED_DISCHG_SOC_LIMIT":
+                entry_limit_present = True
 
     if "forced_discharge_reserve_soc" in plan and plan.get("forced_discharge_reserve_soc") is not None:
         _validate_soc("plan.forced_discharge_reserve_soc", plan.get("forced_discharge_reserve_soc"))
+
+    target_params = {entry.param: entry.target_value for entry in entries}
+    if "FUNC_FORCED_DISCHG_EN" in target_params:
+        fd_enabled = _is_truthy(target_params["FUNC_FORCED_DISCHG_EN"])
+    else:
+        fd_enabled = bool(
+            snapshot_params is not None and _is_truthy(snapshot_params.get("FUNC_FORCED_DISCHG_EN"))
+        )
+
+    if fd_enabled and not entry_limit_present:
+        if snapshot_params is None:
+            reasons.append(
+                "safety floor violation: forced discharge enabled without "
+                "HOLD_FORCED_DISCHG_SOC_LIMIT entry and no valid snapshot"
+            )
+        elif (
+            "HOLD_FORCED_DISCHG_SOC_LIMIT" not in snapshot_params
+            or snapshot_params.get("HOLD_FORCED_DISCHG_SOC_LIMIT") is None
+        ):
+            reasons.append(
+                "safety floor violation: effective HOLD_FORCED_DISCHG_SOC_LIMIT "
+                "missing from both changeset and snapshot"
+            )
+        else:
+            _validate_soc(
+                "snapshot.HOLD_FORCED_DISCHG_SOC_LIMIT",
+                snapshot_params["HOLD_FORCED_DISCHG_SOC_LIMIT"],
+            )
 
     return reasons
 
@@ -504,10 +556,17 @@ def _check_window_block(
     entries: Sequence[s2.ParameterChange],
     now_london: datetime.datetime,
     snapshot: Mapping[str, Any] | None,
+    *,
+    snapshot_params: Mapping[str, Any] | None = None,
+    snapshot_error: str | None = None,
 ) -> list[str]:
     """Refuse writes when ``now_london`` falls inside an active AC charge or forced-discharge window."""
     reasons: list[str] = []
-    snapshot_params = s2._unwrap_snapshot(snapshot) if snapshot is not None else {}
+    if snapshot_params is None and snapshot_error is None:
+        snapshot_params, snapshot_error = _resolve_snapshot(snapshot)
+    if snapshot_error is not None:
+        reasons.append(snapshot_error)
+    params = dict(snapshot_params) if snapshot_params is not None else {}
     target_params = {entry.param: entry.target_value for entry in entries}
 
     ac_windows: list[tuple[int, int]] = []
@@ -524,10 +583,10 @@ def _check_window_block(
     ):
         _add_unique_window(
             ac_windows,
-            _window_from_param_map({**snapshot_params, **target_params}, _AC_WINDOW_PARAMS),
+            _window_from_param_map({**params, **target_params}, _AC_WINDOW_PARAMS),
         )
-    if snapshot_params and _is_truthy(snapshot_params.get("FUNC_AC_CHARGE")):
-        _add_unique_window(ac_windows, _window_from_param_map(snapshot_params, _AC_WINDOW_PARAMS))
+    if params and _is_truthy(params.get("FUNC_AC_CHARGE")):
+        _add_unique_window(ac_windows, _window_from_param_map(params, _AC_WINDOW_PARAMS))
 
     fd_windows: list[tuple[int, int]] = []
     _add_unique_window(fd_windows, (lpc.PEAK_WINDOW[0] * 60, lpc.PEAK_WINDOW[1] * 60))
@@ -543,10 +602,10 @@ def _check_window_block(
     ):
         _add_unique_window(
             fd_windows,
-            _window_from_param_map({**snapshot_params, **target_params}, _FD_WINDOW_PARAMS),
+            _window_from_param_map({**params, **target_params}, _FD_WINDOW_PARAMS),
         )
-    if snapshot_params and _is_truthy(snapshot_params.get("FUNC_FORCED_DISCHG_EN")):
-        _add_unique_window(fd_windows, _window_from_param_map(snapshot_params, _FD_WINDOW_PARAMS))
+    if params and _is_truthy(params.get("FUNC_FORCED_DISCHG_EN")):
+        _add_unique_window(fd_windows, _window_from_param_map(params, _FD_WINDOW_PARAMS))
 
     now_minutes = now_london.hour * 60 + now_london.minute
     now_label = now_london.strftime("%H:%M %Z")
@@ -596,12 +655,20 @@ def check_interlocks(
 
     now_london = _resolve_now(now)
     entries, changeset_operating_day = _extract_changeset(changeset)
+    snapshot_params, snapshot_error = _resolve_snapshot(snapshot)
 
     allowlist_reasons = _check_allowlist(plan, entries)
     freshness_reasons = _check_plan_freshness(plan, changeset_operating_day, now_london, max_age)
     fault_reasons = _check_active_faults(active_events)
-    floor_reasons = _check_forced_discharge_floor(plan, entries)
-    window_reasons = _check_window_block(plan, entries, now_london, snapshot)
+    floor_reasons = _check_forced_discharge_floor(plan, entries, snapshot_params=snapshot_params)
+    window_reasons = _check_window_block(
+        plan,
+        entries,
+        now_london,
+        snapshot,
+        snapshot_params=snapshot_params,
+        snapshot_error=snapshot_error,
+    )
 
     reasons = [
         *allowlist_reasons,
