@@ -207,6 +207,9 @@ def evaluate_day(env, day, db_path=None, events=None):
         cons_start=solar_start,
         cons_end=solar_end,
     )
+    checkpoint_faulted, checkpoint_note = tl._check_soc_checkpoint_freshness(
+        day, p15_30, db_path=db_path
+    )
     data_quality = (
         "FAULTED"
         if (
@@ -214,6 +217,7 @@ def evaluate_day(env, day, db_path=None, events=None):
             or portal_faulted
             or timeout_fallback_faulted
             or energy_faulted
+            or checkpoint_faulted
         )
         else "MEASURED"
     )
@@ -225,6 +229,8 @@ def evaluate_day(env, day, db_path=None, events=None):
         notes.append(fault_note)
     if timeout_fallback_faulted:
         notes.append(tl.TIMEOUT_FALLBACK_STATUS)
+    if checkpoint_note:
+        notes.append(checkpoint_note)
     notes.extend(energy_notes)
 
     realized_gbp = (

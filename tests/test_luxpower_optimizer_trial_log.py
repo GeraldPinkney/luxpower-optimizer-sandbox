@@ -977,3 +977,104 @@ def test_evaluate_healthy_long_held_solar_export_import_stay_measured(trial_csv,
     assert row["actual_cash_gbp"] == 0.0
     assert row["soc_err_pts"] == 1.6
     assert row["forecast_ok"] is True
+
+
+# --- #85: 15:30 SoC checkpoint freshness via SQLite soc_history & value_at max_age -
+
+def test_value_at_optional_max_age_and_dst_safety():
+    when = utc(2026, 10, 15, 15, 30)
+    samples = [(utc(2026, 10, 15, 14, 0), 40.0), (utc(2026, 10, 15, 15, 0), 55.0)]
+    # Default max_age=None preserves existing unbounded behavior.
+    assert t.value_at(samples, when) == 55.0
+    # Exact 30-min boundary passes; 29-min cap rejects 30-min-old sample.
+    assert t.value_at(samples, when, max_age=datetime.timedelta(minutes=30)) == 55.0
+    assert t.value_at(samples, when, max_age=datetime.timedelta(minutes=29)) is None
+
+    # Spring-forward DST safety (2026-03-29): 00:45 GMT -> 02:10 BST is 25 true minutes (not 85!).
+    london = t.lpc.LONDON_TZ
+    dst_samples = [(datetime.datetime(2026, 3, 29, 0, 45, tzinfo=london), 62.0)]
+    dst_when = datetime.datetime(2026, 3, 29, 2, 10, tzinfo=london)
+    assert t.value_at(dst_samples, dst_when, max_age=datetime.timedelta(minutes=30)) == 62.0
+
+
+def _seed_soc_history_polls(day, polls, db_path=None):
+    """Seed SQLite soc_history rows: polls = [(hh, mm, soc, data_quality, is_held), ...]."""
+    from luxpower import db as ldb
+
+    local = t.lpc.LONDON_TZ
+    rows = []
+    for hh, mm, soc, quality, is_held in polls:
+        ts = datetime.datetime.combine(day, datetime.time(hh, mm), tzinfo=local).astimezone(UTC)
+        rows.append({
+            "timestamp": ts.isoformat(timespec="seconds"),
+            "sample_source": "ha_sync",
+            "operating_day": day.isoformat(),
+            "inverter_sn": "2232005016",
+            "physical_soc": soc,
+            "is_held": is_held,
+            "data_quality": quality,
+        })
+    ldb.write("soc_history", rows, path=db_path)
+
+
+def test_evaluate_1530_checkpoint_healthy_100pct_plateau_stays_measured(trial_csv, monkeypatch):
+    """Sunny day holding 100% SoC from 13:00-16:00 (last HA change at 13:00) stays MEASURED with fresh soc_history."""
+    day = datetime.date(2026, 11, 26)
+    _seed_day_expectations(day)
+    # Seed 2-min OK polls around 15:30 confirming BMS is live on the 100% plateau.
+    _seed_soc_history_polls(day, [
+        (13, 0, 100.0, "OK", 0),
+        (15, 26, 100.0, "OK", 0),
+        (15, 28, 100.0, "OK", 0),
+        (15, 30, 100.0, "OK", 0),
+    ])
+    # HA change-only recorder has last change at 13:00 (150 min before 15:30).
+    monkeypatch.setattr(
+        t, "fetch_history",
+        _healthy_ha_series(day, [(2, 0, 41.0), (13, 0, 100.0), (17, 0, 60.0)]),
+    )
+    row = t.evaluate({}, day, events=[])
+    assert row["data_quality"] == "MEASURED"
+    assert row["actual_soc_1530"] == 100.0
+    assert "SOC_1530" not in row["notes"]
+
+
+def test_evaluate_1530_checkpoint_stale_or_bms_down_in_soc_history_grades_faulted(trial_csv, monkeypatch):
+    # Case 1: telemetry dies at 14:00 (90 min before 15:30) after normal morning.
+    day1 = datetime.date(2026, 11, 27)
+    _seed_day_expectations(day1)
+    _seed_soc_history_polls(day1, [
+        (2, 0, 41.0, "OK", 0),
+        (13, 0, 80.0, "OK", 0),
+        (14, 0, 88.0, "OK", 0),
+    ])
+    monkeypatch.setattr(
+        t, "fetch_history",
+        _healthy_ha_series(day1, [(2, 0, 41.0), (13, 0, 80.0), (14, 0, 88.0)]),
+    )
+    row1 = t.evaluate({}, day1, events=[])
+    assert row1["data_quality"] == "FAULTED"
+    assert "SOC_1530_" in row1["notes"]
+    assert row1["soc_err_pts"] is None
+    assert row1["forecast_ok"] is None
+
+    # Case 2: soc_history polls at 15:28 are BMS_DOWN / is_held=1.
+    day2 = datetime.date(2026, 11, 28)
+    _seed_day_expectations(day2)
+    _seed_soc_history_polls(day2, [
+        (2, 0, 41.0, "OK", 0),
+        (14, 0, 88.0, "OK", 0),
+        (15, 28, 88.0, "BMS_DOWN", 1),
+    ])
+    monkeypatch.setattr(
+        t, "fetch_history",
+        _healthy_ha_series(day2, [(2, 0, 41.0), (14, 0, 88.0), (18, 0, 40.0)]),
+    )
+    row2 = t.evaluate({}, day2, events=[])
+    assert row2["data_quality"] == "FAULTED"
+    assert "SOC_1530_" in row2["notes"]
+    assert row2["soc_err_pts"] is None
+    assert row2["forecast_ok"] is None
+
+    ok, considered, _ = t.stage1_gate()
+    assert (ok, considered) == (0, 0)

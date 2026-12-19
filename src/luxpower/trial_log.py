@@ -408,6 +408,7 @@ def evaluate(env, day, force=False, events=None):
         cons_start=solar_start,
         cons_end=solar_end,
     )
+    checkpoint_faulted, checkpoint_note = _check_soc_checkpoint_freshness(day, p15_30)
     quality = (
         "FAULTED"
         if (
@@ -415,6 +416,7 @@ def evaluate(env, day, force=False, events=None):
             or portal_faulted
             or timeout_fallback_faulted
             or energy_faulted
+            or checkpoint_faulted
         )
         else "MEASURED"
     )
@@ -472,6 +474,8 @@ def evaluate(env, day, force=False, events=None):
         notes.append(fault_note)
     if timeout_fallback_faulted:
         notes.append(TIMEOUT_FALLBACK_STATUS)
+    if checkpoint_note:
+        notes.append(checkpoint_note)
     notes.extend(energy_notes)
 
     forecast_ok = None
@@ -542,7 +546,53 @@ def as_bool(v):
 
 
 SOC_FROZEN_HOURS = 6.0
+SOC_CHECKPOINT_MAX_AGE = datetime.timedelta(minutes=30)
 HOME_CONSUMPTION_HOLD_FAULT_FRACTION = 0.50
+
+
+def _check_soc_checkpoint_freshness(
+    day: datetime.date,
+    checkpoint_dt: datetime.datetime,
+    *,
+    db_path: str | None = None,
+    max_age: datetime.timedelta = SOC_CHECKPOINT_MAX_AGE,
+) -> tuple[bool, str]:
+    """Verify a fresh OK `soc_history` poll within `max_age` of `checkpoint_dt`.
+
+    Home Assistant's recorder only logs state changes, so a sunny 100%-SoC plateau
+    has no recent HA transition even when telemetry is completely healthy. SQLite's
+    `soc_history` records every 2-minute poll with BMS health (`data_quality`,
+    `is_held`), letting us distinguish a live plateau from dead telemetry.
+
+    When `soc_history` has no rows for `day` (legacy days predating `soc_history`
+    or unseeded offline tests), returns `(False, "")` to remain backward-compatible.
+    """
+    rows = ldb.soc_history_rows(day, path=db_path)
+    if not rows:
+        return False, ""
+
+    ok_samples: list[tuple[datetime.datetime, float]] = []
+    any_fresh_unhealthy = False
+    checkpoint_utc = checkpoint_dt.astimezone(datetime.UTC)
+    for r in rows:
+        ts_utc = _parse_row_timestamp_utc(r)
+        if ts_utc is None:
+            continue
+        quality = str(r.get("data_quality") or "").strip().upper()
+        is_held = r.get("is_held")
+        if quality == "OK" and is_held != 1:
+            soc_val = fnum(r, "physical_soc")
+            if soc_val is not None:
+                ok_samples.append((ts_utc, soc_val))
+        elif ts_utc <= checkpoint_utc and (checkpoint_utc - ts_utc) <= max_age:
+            any_fresh_unhealthy = True
+
+    ok_samples.sort(key=lambda item: item[0])
+    if lpc.value_at(ok_samples, checkpoint_utc, max_age=max_age) is not None:
+        return False, ""
+    if any_fresh_unhealthy:
+        return True, "SOC_1530_UNHEALTHY"
+    return True, "SOC_1530_STALE"
 
 
 def _energy_series_faults(
