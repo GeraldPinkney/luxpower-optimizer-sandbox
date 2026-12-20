@@ -236,7 +236,7 @@ if __name__ == "__main__":
     if not os.path.exists(target) and not args.create:
         print(f"refusing: no store at {target} (pass --create to make one)", file=sys.stderr)
         raise SystemExit(2)
-    _con = connect(target)
+    _con = connect_readonly(target) if args.action == "version" else connect(target)
     try:
         print(f"{target}: schema v{schema_version(_con)}")
         if args.action == "migrate":

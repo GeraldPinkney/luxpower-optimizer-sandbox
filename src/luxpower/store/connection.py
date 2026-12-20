@@ -48,7 +48,7 @@ def connect(path: str | None = None, *, timeout: float = 10.0) -> sqlite3.Connec
     """
     con = sqlite3.connect(db_path(path), timeout=timeout)
     try:
-        con.execute("pragma busy_timeout = 5000")
+        con.execute(f"pragma busy_timeout = {max(0, int(timeout * 1000))}")
         con.execute("pragma foreign_keys = ON")
         con.execute("pragma synchronous = NORMAL")
     except sqlite3.Error:
@@ -71,6 +71,7 @@ def connect_readonly(
     uri = f"{Path(target).as_uri()}?mode=ro"
     con = sqlite3.connect(uri, uri=True, timeout=timeout)
     try:
+        con.execute(f"pragma busy_timeout = {max(0, int(timeout * 1000))}")
         if row_factory is not None:
             con.row_factory = row_factory
     except BaseException:

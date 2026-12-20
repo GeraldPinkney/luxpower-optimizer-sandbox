@@ -21,12 +21,12 @@ def _query(
     min_schema_version: int | None = None,
 ) -> Any:
     min_ver = _mig.MIN_SCHEMA_VERSION if min_schema_version is None else min_schema_version
-    con = _conn.connect(path)
+    con = _conn.connect_readonly(path, row_factory=None)
     try:
         if _mig.schema_version(con) < min_ver:
             raise RuntimeError(
                 f"database {_conn.db_path(path)} is schema v{_mig.schema_version(con)}, "
-                f"expected at least v{min_ver}; run `python3 luxpower_db.py migrate`"
+                f"expected at least v{min_ver}; run `python3 -m luxpower.db migrate`"
             )
         return fn(con)
     finally:
@@ -110,7 +110,11 @@ def history_table_rows(
 
 
 def reserve_by_day(path: str | None = None, *, min_schema_version: int | None = None) -> dict[str, Any]:
-    """operating_day -> forced_discharge_reserve_soc for the PASS_2 row, straight from the table."""
+    """operating_day -> forced_discharge_reserve_soc for the latest PASS_2 row per day.
+
+    Days whose latest PASS_2_EVENING row has NULL reserve are omitted so an earlier
+    non-NULL value on the same day is never resurrected (#80).
+    """
 
     def run(con: sqlite3.Connection) -> dict[str, Any]:
         have = {row[1] for row in con.execute("pragma table_info(optimizer_history)")}
@@ -119,9 +123,10 @@ def reserve_by_day(path: str | None = None, *, min_schema_version: int | None = 
         rows = con.execute(
             "select operating_day, forced_discharge_reserve_soc from optimizer_history"
             " where execution_pass = 'PASS_2_EVENING'"
-            " order by timestamp asc"
+            " order by timestamp asc, run_id asc"
         ).fetchall()
-        return {day: val for day, val in rows if val is not None}
+        latest = {day: val for day, val in rows}
+        return {day: val for day, val in latest.items() if val is not None}
 
     return _query(run, path, min_schema_version=min_schema_version)
 
@@ -351,7 +356,11 @@ def post_analysis_rows(
     """Return all post_analysis rows ordered by day ASC."""
 
     def run(con: sqlite3.Connection) -> list[dict[str, Any]]:
-        _writers._ensure_post_analysis_table(con)
+        has_table = con.execute(
+            "select 1 from sqlite_master where type='table' and name='post_analysis'"
+        ).fetchone()
+        if not has_table:
+            return []
         return _conn._rows(con, "select * from post_analysis order by day asc")
 
     return _query(run, db_path, min_schema_version=min_schema_version)

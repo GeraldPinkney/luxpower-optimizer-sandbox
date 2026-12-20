@@ -108,7 +108,7 @@ def import_audit(
             if _writers.parse_ts(rec.get("at")) is None:
                 problems.append(f"audit: unusable at {rec.get('at')!r}")
                 continue
-            _writers.insert_audit(con, rec, raw=text)
+            _writers.insert_audit(con, rec, raw=text, dedupe_raw=True)
             keys.append(text)
     return read, keys
 

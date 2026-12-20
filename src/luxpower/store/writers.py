@@ -333,12 +333,23 @@ AUDIT_KNOWN = {
 }
 
 
-def insert_audit(con: sqlite3.Connection, rec: dict[str, Any], raw: str | None = None) -> int:
-    """Audit rows are never upserted or deduplicated by key: an append is a record."""
+def insert_audit(
+    con: sqlite3.Connection,
+    rec: dict[str, Any],
+    raw: str | None = None,
+    *,
+    dedupe_raw: bool = False,
+) -> int:
+    """Append a write_audit row.
+
+    Live appends never deduplicate (`dedupe_raw=False`); legacy flat-file ETL
+    re-imports opt into `dedupe_raw=True` for idempotency (#79).
+    """
     text = raw if raw is not None else json.dumps(rec)
-    exists = con.execute("select 1 from write_audit where raw_json = ?", (text,)).fetchone()
-    if exists:
-        return 0
+    if dedupe_raw:
+        exists = con.execute("select 1 from write_audit where raw_json = ?", (text,)).fetchone()
+        if exists:
+            return 0
     con.execute(
         "insert into write_audit (timestamp, inverter_sn, action, parameter, value_written,"
         " value_before, value_after, read_back, http_status, response_json, success_flag,"
@@ -651,9 +662,19 @@ def upsert_post_analysis(row: dict[str, Any], db_path: str | None = None) -> Non
         _text(row.get("data_quality")) or "MEASURED",
         updated_at,
     )
-    con = _conn.connect(db_path)
+    target = _conn.db_path(db_path)
+    if not os.path.exists(target):
+        raise FileNotFoundError(
+            f"database {target} does not exist; run `python3 -m luxpower.db migrate --create`"
+        )
+    con = _conn.connect(target)
     try:
-        _ensure_post_analysis_table(con)
+        version = _mig.schema_version(con)
+        if version < 5:
+            raise RuntimeError(
+                f"database {target} is schema v{version}, expected at least v5 for post_analysis; "
+                "run `python3 -m luxpower.db migrate`"
+            )
         _upsert(con, "post_analysis", cols, ("day",), values)
         con.commit()
     finally:
@@ -701,16 +722,22 @@ def mirror(
     if fn is None:
         _conn.warn_once(f"db mirror: unknown kind {kind!r}")
         return False
+    target = _conn.db_path(path)
+    if not os.path.exists(target):
+        _conn.warn_once(
+            f"db mirror: {target} does not exist; run `python3 -m luxpower.db migrate --create`"
+        )
+        return False
     try:
-        con = _conn.connect(path)
+        con = _conn.connect(target)
     except sqlite3.Error as exc:
-        _conn.warn_once(f"db mirror: cannot open {_conn.db_path(path)}: {exc}")
+        _conn.warn_once(f"db mirror: cannot open {target}: {exc}")
         return False
     try:
         version = _mig.schema_version(con)
         if version < 2:
             _conn.warn_once(
-                f"db mirror: {_conn.db_path(path)} is schema v{version}, expected v{expected_ver}; "
+                f"db mirror: {target} is schema v{version}, expected v{expected_ver}; "
                 "mirroring skipped until it is migrated"
             )
             return False
@@ -724,7 +751,11 @@ def mirror(
                 _conn.warn_once(f"db mirror: {kind} needs schema v{expected_ver}; run the migration")
                 return False
         if kind == "audit":
-            insert_audit(con, payload, raw)
+            inserted = insert_audit(con, payload, raw)
+            if not inserted:
+                con.rollback()
+                _conn.warn_once("db mirror (audit): insert_audit inserted 0 rows")
+                return False
         else:
             fn(con, payload)
         con.commit()

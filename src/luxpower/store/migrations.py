@@ -214,6 +214,10 @@ def ensure_schema(
     All schema scripts are idempotent (IF NOT EXISTS), so re-running upgrades an
     older store to the current version without touching existing rows.
     """
+    max_ver = SCHEMA_VERSION if schema_version_max is None else schema_version_max
+    cur_ver = schema_version(con)
+    if cur_ver > max_ver:
+        raise RuntimeError(f"database is schema v{cur_ver}, code is at v{max_ver}")
     base_path = SCHEMA_PATH if schema_path is None else schema_path
     p2_path = PHASE2_SCHEMA_PATH if phase2_schema_path is None else phase2_schema_path
     v5_path = SCHEMA_V5_PATH if schema_v5_path is None else schema_v5_path
