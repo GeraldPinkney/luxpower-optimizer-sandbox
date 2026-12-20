@@ -253,7 +253,15 @@ publish_mqtt_sensor = lpc.publish_mqtt_sensor
 update_ha_sensor = lpc.update_ha_sensor
 
 
-def get_historical_load_profile(ha_env, days=28, recent_days=7, recent_weight=0.60, now=None, tz=None):
+def get_historical_load_profile(
+    ha_env,
+    days=28,
+    recent_days=7,
+    recent_weight=0.60,
+    now=None,
+    tz=None,
+    return_detail=False,
+):
     """Rolling per-hour household energy (kWh) from measured consumption power.
 
     Time-weighted integration, not the median of instantaneous watts: a 3 kW
@@ -265,6 +273,10 @@ def get_historical_load_profile(ha_env, days=28, recent_days=7, recent_weight=0.
 
     Samples above MAX_PLAUSIBLE_LOAD_W are treated as sensor glitches and dropped;
     nothing else is discarded, because dropping real load biases the profile low.
+
+    When ``return_detail=True`` (#75), returns ``(profile, load_profile_source)``
+    where ``load_profile_source`` is one of ``"ha_history"``,
+    ``"ha_partial_default"``, or ``"static_default"``.
     """
     if now is None:
         now = datetime.datetime.now(datetime.UTC)
@@ -274,12 +286,16 @@ def get_historical_load_profile(ha_env, days=28, recent_days=7, recent_weight=0.
         samples = lpc.fetch_history(ha_env, "sensor.luxpower_home_consumption", start, now)
     except Exception as e:
         print(f"Warning: HA History API query failed ({e}). Falling back to default profile.", file=sys.stderr)
-        return dict(DEFAULT_HOURLY_LOAD_KWH)
+        lpc.log_event("WARNING", "load_profile_fallback", source="static_default", reason="ha_error", error=str(e))
+        fallback = dict(DEFAULT_HOURLY_LOAD_KWH)
+        return (fallback, "static_default") if return_detail else fallback
 
     samples = [(ts, v) for ts, v in samples if v <= MAX_PLAUSIBLE_LOAD_W]
     if not samples:
         print("Warning: no consumption history available; using default profile.", file=sys.stderr)
-        return dict(DEFAULT_HOURLY_LOAD_KWH)
+        lpc.log_event("WARNING", "load_profile_fallback", source="static_default", reason="no_samples")
+        fallback = dict(DEFAULT_HOURLY_LOAD_KWH)
+        return (fallback, "static_default") if return_detail else fallback
 
     today = now.astimezone(local_tz).date()
     per_hour: dict[int, list[tuple[int, float]]] = {h: [] for h in range(24)}
@@ -299,6 +315,7 @@ def get_historical_load_profile(ha_env, days=28, recent_days=7, recent_weight=0.
             per_hour[h].append((day_offset, kwh))
 
     profile = {}
+    fallback_hours: list[int] = []
     for h in range(24):
         vals = per_hour[h]
         recent_vals = [kwh for offset, kwh in vals if offset <= recent_days]
@@ -313,7 +330,23 @@ def get_historical_load_profile(ha_env, days=28, recent_days=7, recent_weight=0.
             profile[h] = round(baseline_med, 3)
         else:
             profile[h] = DEFAULT_HOURLY_LOAD_KWH[h]
-    return profile
+            fallback_hours.append(h)
+
+    if len(fallback_hours) == 24:
+        source = "static_default"
+    elif fallback_hours:
+        source = "ha_partial_default"
+    else:
+        source = "ha_history"
+
+    if source != "ha_history":
+        lpc.log_event(
+            "WARNING",
+            "load_profile_fallback",
+            source=source,
+            missing_hours=len(fallback_hours),
+        )
+    return (profile, source) if return_detail else profile
 
 
 async def _forecast_entries(ha_env):
@@ -565,6 +598,14 @@ def _run_pass2(ctx):
     )
     for warning in outcome.warnings:
         print(warning, file=sys.stderr)
+    if str(outcome.record.get("status", "")).endswith("DEGRADED_NO_TWIN"):
+        lpc.log_event(
+            "WARNING",
+            "pass2_degraded_no_twin",
+            operating_day=str(ctx["operating_day"]),
+            status=outcome.record["status"],
+            last_update=ctx["virtual_state"].get("last_update"),
+        )
     return outcome.plan, outcome.record, outcome.next_virtual_state
 
 
@@ -576,13 +617,16 @@ def _persist_and_publish(ha_env, mode, dry_run, plan, record, virtual_state=None
     # resolves virtual_battery_state.run_id against the committed run.
     if virtual_state is not None:
         save_virtual_state(virtual_state)
-    update_ha_sensor(ha_env, "sensor.luxpower_optimizer_target_soc", record["target_cutoff_soc"], {
-        "friendly_name": "LuxPower Optimizer Target Cutoff SoC",
-        "unit_of_measurement": "%",
-        "device_class": "battery",
-        "virtual_soc": record["virtual_soc"],
-        "physical_soc": record["physical_soc"],
-    })
+    # #73: Publish target_soc only when target_cutoff_soc is set (PASS_1), so the
+    # owner-facing "Target Cutoff SoC" sensor keeps one meaning all day.
+    if record.get("target_cutoff_soc") is not None:
+        update_ha_sensor(ha_env, "sensor.luxpower_optimizer_target_soc", record["target_cutoff_soc"], {
+            "friendly_name": "LuxPower Optimizer Target Cutoff SoC",
+            "unit_of_measurement": "%",
+            "device_class": "battery",
+            "virtual_soc": record["virtual_soc"],
+            "physical_soc": record["physical_soc"],
+        })
     update_ha_sensor(ha_env, "sensor.luxpower_optimizer_status", record["status"], {
         "friendly_name": "LuxPower Optimizer Status",
         "mode": mode,
@@ -596,6 +640,19 @@ def _persist_and_publish(ha_env, mode, dry_run, plan, record, virtual_state=None
         "unit_of_measurement": "£",
         "device_class": "monetary",
     })
+
+
+def _fetch_load_profile_for_run(ha_env):
+    """Fetch load profile + provenance (#75), tolerating narrow test monkeypatches."""
+    try:
+        res = get_historical_load_profile(ha_env, return_detail=True)
+    except TypeError as exc:
+        if "return_detail" not in str(exc):
+            raise
+        return get_historical_load_profile(ha_env), "ha_history"
+    if isinstance(res, tuple) and len(res) == 2:
+        return res[0], str(res[1])
+    return res, "ha_history"
 
 
 def _run_post_pass_charts_hook():
@@ -642,7 +699,7 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True, now=None):
         return _record_soc_fallback(ha_env, mode, timestamp, e)
 
     tariffs = get_live_tariffs()
-    load_profile = get_historical_load_profile(ha_env)
+    load_profile, load_profile_source = _fetch_load_profile_for_run(ha_env)
     solar_forecast, forecast_detail = get_hourly_solar_forecast(ha_env, return_detail=True)
     raw_forecast_kwh = round(sum(solar_forecast.values()), 2)
     solar_factor, calibration_days, calibration_source = solar_calibration_factor()
@@ -660,6 +717,7 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True, now=None):
         "import_offpeak_p": tariffs["import_offpeak_p"],
         "export_peak_p": tariffs["export_peak_p"],
         "load_profile": load_profile,
+        "load_profile_source": load_profile_source,
         "solar_forecast": solar_forecast,
         "forecast_detail": forecast_detail,
         "raw_forecast_kwh": raw_forecast_kwh,

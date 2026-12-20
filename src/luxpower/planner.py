@@ -145,6 +145,52 @@ def _local_date(ts_iso: str) -> datetime.date:
     return datetime.datetime.fromisoformat(ts_iso).date()
 
 
+def _operating_day_from_iso(ts_iso: Any) -> datetime.date | None:
+    """Pure operating-day derivation for a timestamp string (02:00 Europe/London boundary, #56)."""
+    if not isinstance(ts_iso, str) or not ts_iso.strip():
+        return None
+    try:
+        parsed = datetime.datetime.fromisoformat(ts_iso.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        parsed = parsed.replace(tzinfo=LONDON_TZ)
+    local = parsed.astimezone(LONDON_TZ)
+    if local.hour < SIM_DAY_START_HOUR:
+        return (local - datetime.timedelta(days=1)).date()
+    return local.date()
+
+
+def watts_interval_hours(stamps: Sequence[str]) -> dict[str, float]:
+    """Derive per-stamp interval widths (hours) for sorted ``watts`` timestamps (#119).
+
+    Uses consecutive timestamp deltas converted to UTC (PEP 495 DST-safe), capped at
+    ``1.0 h`` so multi-hour gaps do not inflate power readings. Single-stamp inputs
+    default to ``1.0 h``, and the final stamp reuses the preceding interval width.
+    """
+    if not stamps:
+        return {}
+    parsed: list[tuple[str, datetime.datetime]] = []
+    for ts in stamps:
+        dt = datetime.datetime.fromisoformat(ts.strip().replace("Z", "+00:00"))
+        if dt.tzinfo is not None and dt.utcoffset() is not None:
+            dt = dt.astimezone(datetime.UTC)
+        parsed.append((ts, dt))
+    parsed.sort(key=lambda item: item[1])
+    if len(parsed) == 1:
+        return {parsed[0][0]: 1.0}
+
+    widths: dict[str, float] = {}
+    last_dt = 1.0
+    for idx in range(len(parsed) - 1):
+        delta_h = (parsed[idx + 1][1] - parsed[idx][1]).total_seconds() / 3600.0
+        dt_h = min(delta_h, 1.0) if delta_h > 0.0 else 1.0
+        widths[parsed[idx][0]] = dt_h
+        last_dt = dt_h
+    widths[parsed[-1][0]] = last_dt
+    return widths
+
+
 def _median(values: Sequence[float | None]) -> float | None:
     """Median without pulling in statistics."""
     vals = sorted(v for v in values if v is not None and not math.isnan(v))
@@ -352,14 +398,20 @@ def parse_forecast_entries(
         watts = resp.get("watts", {}) or {}
         stamps = sorted(set(list(wh.keys()) + list(watts.keys())))
         dates = sorted({_local_date(ts).isoformat() for ts in stamps})
+        day_watts_stamps = [ts for ts in watts if _local_date(ts) == day]
+        watts_dt = watts_interval_hours(day_watts_stamps)
         used = 0
         total_kwh = 0.0
         for ts in stamps:
             if _local_date(ts) != day:
                 continue
-            # wh_period is integrated Wh for the hour; watts is average power (W),
-            # which over a one-hour bucket is numerically the same energy figure.
-            raw_wh = float(wh[ts]) if ts in wh else float(watts.get(ts, 0.0))
+            # wh_period is integrated Wh for the bucket; when falling back to watts
+            # (instantaneous/average W), multiply by derived interval width (#119).
+            raw_wh = (
+                float(wh[ts])
+                if ts in wh
+                else float(watts.get(ts, 0.0)) * watts_dt.get(ts, 1.0)
+            )
             kwh = raw_wh / 1000.0
             h = _local_hour(ts)
             hourly[h] = hourly.get(h, 0.0) + kwh
@@ -577,6 +629,42 @@ def best_infeasible_grid_charge_for(
     return best_charge, hit_cap
 
 
+def simulate_morning_to_1530_with_deficit(
+    target_cutoff_soc: float,
+    solar_forecast: Mapping[int, float],
+    load_profile: Mapping[int, float],
+    solar_factor: float,
+    min_buffer_kwh: float,
+    *,
+    start_hour: int = 5,
+) -> tuple[float, float]:
+    """Simulate virtual battery trajectory from `start_hour` to 15:30 (#98, #71).
+
+    Integrates full hours ``start_hour..14`` and half-weight hour ``15`` (15:00->15:30).
+    Clamps battery energy at the physical ``0.0 kWh`` floor rather than ``min_buffer_kwh``
+    so infeasible days do not artificially pin at 20.0%, and returns ``(soc_1530, deficit_kwh)``
+    where ``deficit_kwh`` is accumulated DC shortfall below ``0.0 kWh`` (3 dp).
+    """
+    _ = min_buffer_kwh  # retained in signature for backward compatibility
+    v_bat = (target_cutoff_soc / 100.0) * BATTERY_CAPACITY_KWH
+    deficit_kwh = 0.0
+    for h in range(start_hour, SIM_MORNING_END_HOUR):
+        weight = 0.5 if h == SIM_MORNING_END_HOUR - 1 else 1.0
+        solar_kwh = solar_forecast.get(h, 0.0) * solar_factor * weight
+        load_kwh = load_profile.get(h, DEFAULT_HOUR_FALLBACK_LOAD_KWH) * weight
+        net = solar_kwh - load_kwh
+        if net >= 0:
+            v_bat = min(BATTERY_CAPACITY_KWH, v_bat + (net * ETA_CHARGE))
+        else:
+            next_bat = v_bat + (net / ETA_DISCHARGE)
+            if next_bat < 0.0:
+                deficit_kwh += -next_bat
+                v_bat = 0.0
+            else:
+                v_bat = next_bat
+    return round((v_bat / BATTERY_CAPACITY_KWH) * 100.0, 1), round(deficit_kwh, 3)
+
+
 def simulate_morning_to_1530(
     target_cutoff_soc: float,
     solar_forecast: Mapping[int, float],
@@ -587,25 +675,24 @@ def simulate_morning_to_1530(
     start_hour: int = 5,
 ) -> float:
     """Simulate the virtual battery trajectory from `start_hour` to the 15:30 checkpoint."""
-    v_bat = (target_cutoff_soc / 100.0) * BATTERY_CAPACITY_KWH
-    for h in range(start_hour, SIM_MORNING_END_HOUR):
-        solar_kwh = solar_forecast.get(h, 0.0) * solar_factor
-        load_kwh = load_profile.get(h, DEFAULT_HOUR_FALLBACK_LOAD_KWH)
-        net = solar_kwh - load_kwh
-        if net >= 0:
-            v_bat = min(BATTERY_CAPACITY_KWH, v_bat + (net * ETA_CHARGE))
-        else:
-            v_bat = max(min_buffer_kwh, v_bat + (net / ETA_DISCHARGE))
-    return round((v_bat / BATTERY_CAPACITY_KWH) * 100.0, 1)
+    soc_1530, _ = simulate_morning_to_1530_with_deficit(
+        target_cutoff_soc,
+        solar_forecast,
+        load_profile,
+        solar_factor,
+        min_buffer_kwh,
+        start_hour=start_hour,
+    )
+    return soc_1530
 
 
 def build_plan_artifact(
     ctx: Mapping[str, Any],
     *,
     anchor_soc: float,
-    target_cutoff_soc: float,
+    target_cutoff_soc: float | None,
     charge_window: dict[str, str] | None,
-    expected_soc_1530: float,
+    expected_soc_1530: float | None,
     exportable_surplus_kwh: float | None,
     export_window: dict[str, str] | None,
     feasible: bool,
@@ -615,6 +702,7 @@ def build_plan_artifact(
 ) -> dict[str, Any]:
     """Construct the machine-readable plan artifact shared across Pass 1 and Pass 2."""
     op_day = ctx["operating_day"]
+    load_profile_source = str(ctx.get("load_profile_source") or "ha_history")
     plan: dict[str, Any] = {
         "operating_day": op_day.isoformat() if isinstance(op_day, datetime.date) else str(op_day),
         "generated_at": ctx["timestamp"],
@@ -622,6 +710,7 @@ def build_plan_artifact(
         "dry_run": ctx["dry_run"],
         "anchor_soc": anchor_soc,
         "anchor_source": ANCHOR_SOURCE_PHYSICAL,
+        "load_profile_source": load_profile_source,
         "solar_forecast_kwh_raw": ctx["raw_forecast_kwh"],
         "solar_calibration_factor": ctx["solar_factor"],
         "solar_calibration_days": ctx["calibration_days"],
@@ -726,7 +815,7 @@ def plan_pass1(
         pass_status = "INFEASIBLE_FORECAST_DRY_RUN" if dry_run else "INFEASIBLE_FORECAST"
 
     morning_start_hour = offpeak_window[1] if ac_action == "ENABLED" else offpeak_window[0]
-    virtual_soc_1530 = simulate_morning_to_1530(
+    virtual_soc_1530, morning_deficit_kwh = simulate_morning_to_1530_with_deficit(
         sim_start_soc,
         solar_forecast,
         load_profile,
@@ -742,9 +831,11 @@ def plan_pass1(
         "virtual_soc_1530": virtual_soc_1530,
     }
 
+    is_profitable = is_arbitrage_profitable(ctx["export_peak_p"], ctx["import_offpeak_p"])
     est_savings = arbitrage_savings_gbp(
         required_grid_charge, ctx["export_peak_p"], ctx["import_offpeak_p"]
     )
+    load_profile_source = str(ctx.get("load_profile_source") or "ha_history")
 
     record: dict[str, Any] = {
         "timestamp": timestamp,
@@ -756,7 +847,7 @@ def plan_pass1(
         "ac_charge_action": ac_action,
         "exportable_surplus_kwh": 0.0,
         "export_target_watts": 0,
-        "arbitrage_viable": True,
+        "arbitrage_viable": is_profitable,
         "estimated_savings_gbp": est_savings,
         "status": pass_status,
         "forecast_parser_version": forecast_parser_version,
@@ -767,6 +858,7 @@ def plan_pass1(
         "feasible": feasible,
         "expected_soc_1530": virtual_soc_1530,
         "forced_discharge_reserve_soc": ctx["forced_discharge_reserve"],
+        "load_profile_source": load_profile_source,
         "code_version": ctx["code_version"],
     }
     plan = build_plan_artifact(
@@ -783,7 +875,10 @@ def plan_pass1(
         feasible=feasible,
         status=pass_status,
         allowlist=allowlist,
-        extra={"previous_virtual_end_of_day": ctx["previous_virtual_end_of_day"]},
+        extra={
+            "previous_virtual_end_of_day": ctx["previous_virtual_end_of_day"],
+            "deficit_kwh": morning_deficit_kwh,
+        },
     )
     return PassOutcome(
         plan=plan,
@@ -810,21 +905,57 @@ def plan_pass2(
     mode: str = ctx["mode"]
     timestamp: str = ctx["timestamp"]
 
-    virtual_soc_1530: float = ctx["virtual_state"].get("virtual_soc_1530", physical_soc)
-    drift_percent = round(abs(physical_soc - virtual_soc_1530), 1)
+    op_day = ctx["operating_day"]
+    expected_op_day = (
+        op_day
+        if isinstance(op_day, datetime.date)
+        else datetime.date.fromisoformat(str(op_day))
+    )
+    raw_virtual_soc = ctx["virtual_state"].get("virtual_soc_1530")
+    virtual_soc_1530: float | None = None
+    if raw_virtual_soc is not None and not isinstance(raw_virtual_soc, bool):
+        try:
+            parsed_vsoc = float(raw_virtual_soc)
+        except (TypeError, ValueError):
+            parsed_vsoc = math.nan
+        if not math.isnan(parsed_vsoc):
+            virtual_soc_1530 = parsed_vsoc
+
+    last_update_raw = ctx["virtual_state"].get("last_update")
+    last_update_day = _operating_day_from_iso(last_update_raw)
+    twin_valid = virtual_soc_1530 is not None and last_update_day == expected_op_day
+
+    drift_percent: float | None
     calibration_event = False
     warnings: list[str] = []
 
-    if drift_percent > DRIFT_THRESHOLD_PCT:
-        calibration_event = True
-        warnings.append(
-            f"CALIBRATION LOOP TRIGGERED: Virtual SoC ({virtual_soc_1530}%) vs Physical SoC "
-            f"({physical_soc}%) drift is {drift_percent}% (> {DRIFT_THRESHOLD_PCT}%). "
-            "Recalibrating to Physical SoC."
-        )
+    if not twin_valid:
         eval_soc = physical_soc
+        drift_percent = None
+        expected_soc_1530: float | None = None
+        reason = (
+            "missing virtual_soc_1530"
+            if virtual_soc_1530 is None
+            else f"stale or missing last_update ({last_update_raw!r} vs operating day {expected_op_day.isoformat()})"
+        )
+        warnings.append(
+            f"MISSING/STALE PASS_1 TWIN ({reason}): degrading to Physical SoC ({physical_soc}%), "
+            "leaving drift_percent=None while preserving evening export reserve."
+        )
     else:
-        eval_soc = virtual_soc_1530 if dry_run else physical_soc
+        assert virtual_soc_1530 is not None
+        expected_soc_1530 = virtual_soc_1530
+        drift_percent = round(abs(physical_soc - virtual_soc_1530), 1)
+        if drift_percent > DRIFT_THRESHOLD_PCT:
+            calibration_event = True
+            warnings.append(
+                f"CALIBRATION LOOP TRIGGERED: Virtual SoC ({virtual_soc_1530}%) vs Physical SoC "
+                f"({physical_soc}%) drift is {drift_percent}% (> {DRIFT_THRESHOLD_PCT}%). "
+                "Recalibrating to Physical SoC."
+            )
+            eval_soc = physical_soc
+        else:
+            eval_soc = virtual_soc_1530 if dry_run else physical_soc
 
     is_profitable = is_arbitrage_profitable(ctx["export_peak_p"], ctx["import_offpeak_p"])
 
@@ -837,10 +968,11 @@ def plan_pass2(
         for h in list(range(16, 24)) + [0, 1]
     )
     virtual_bat_kwh = (eval_soc / 100.0) * BATTERY_CAPACITY_KWH
+    evening_dc_demand = net_demand_16_to_02 / ETA_DISCHARGE
 
     exportable_kwh = max(
         0.0,
-        virtual_bat_kwh - (net_demand_16_to_02 / ETA_DISCHARGE) - min_buffer_kwh,
+        virtual_bat_kwh - evening_dc_demand - min_buffer_kwh,
     )
     worth_exporting = exportable_kwh > MIN_EXPORTABLE_KWH and is_profitable
     export_watts = (
@@ -849,10 +981,17 @@ def plan_pass2(
         else 0
     )
 
-    remaining_kwh = max(
-        min_buffer_kwh,
-        virtual_bat_kwh - exportable_kwh - (net_demand_16_to_02 / ETA_DISCHARGE),
+    # #68: Stateful virtual end-of-day SoC — subtract export only when worth_exporting
+    # and respect the active discharge floor, clamping at physical 0.0 kWh (not 20%).
+    export_floor_pct = (
+        max(float(ctx["forced_discharge_reserve"]), DEVICE_FORCED_DISCHARGE_SOC_LIMIT)
+        if dry_run
+        else max(float(ctx["forced_discharge_reserve"]), FORCED_DISCHARGE_MIN_SOC_PERCENT)
     )
+    floor_cap_dc = max(0.0, virtual_bat_kwh - (export_floor_pct / 100.0) * BATTERY_CAPACITY_KWH)
+    exported_dc = min(exportable_kwh, floor_cap_dc) if worth_exporting else 0.0
+    remaining_kwh = max(0.0, virtual_bat_kwh - exported_dc - evening_dc_demand)
+
     next_virtual_state: dict[str, Any] = {
         "last_update": timestamp,
         "pass": mode,
@@ -861,11 +1000,19 @@ def plan_pass2(
         "last_calibration_event": calibration_event,
     }
 
-    status = (
-        "CALIBRATED_DRY_RUN_SUCCESS"
-        if (dry_run and calibration_event)
-        else ("DRY_RUN_SUCCESS" if dry_run else "EXECUTED_SUCCESS")
-    )
+    if not twin_valid:
+        status = "DRY_RUN_DEGRADED_NO_TWIN" if dry_run else "EXECUTED_DEGRADED_NO_TWIN"
+    elif dry_run and calibration_event:
+        status = "CALIBRATED_DRY_RUN_SUCCESS"
+    elif dry_run:
+        status = "DRY_RUN_SUCCESS"
+    else:
+        status = "EXECUTED_SUCCESS"
+
+    # #73: PASS_2 feasible requires both valid twin state (#56) and 15:30 coverage of
+    # 16:00-02:00 evening demand above the 20% safety buffer.
+    feasible = twin_valid and ((virtual_bat_kwh - evening_dc_demand) >= min_buffer_kwh)
+    load_profile_source = str(ctx.get("load_profile_source") or "ha_history")
 
     record: dict[str, Any] = {
         "timestamp": timestamp,
@@ -873,7 +1020,7 @@ def plan_pass2(
         "physical_soc": physical_soc,
         "virtual_soc": round(eval_soc, 1),
         "solar_forecast_today_kwh": round(ctx["total_solar_today"], 2),
-        "target_cutoff_soc": eval_soc,
+        "target_cutoff_soc": None,
         "ac_charge_action": "DISABLED",
         "exportable_surplus_kwh": round(exportable_kwh, 2),
         "export_target_watts": export_watts,
@@ -889,25 +1036,29 @@ def plan_pass2(
         "anchor_source": ANCHOR_SOURCE_PHYSICAL,
         "solar_calibration_factor": solar_factor,
         "calibration_days": ctx["calibration_days"],
-        "feasible": True,
+        "feasible": feasible,
         "forced_discharge_reserve_soc": ctx["forced_discharge_reserve"],
+        "load_profile_source": load_profile_source,
         "code_version": ctx["code_version"],
     }
     plan = build_plan_artifact(
         ctx,
         anchor_soc=physical_soc,
-        target_cutoff_soc=eval_soc,
+        target_cutoff_soc=None,
         charge_window=None,
-        expected_soc_1530=virtual_soc_1530,
+        expected_soc_1530=expected_soc_1530,
         exportable_surplus_kwh=round(exportable_kwh, 2),
         export_window={
             "start": f"{peak_window[0]:02d}:00",
             "end": f"{peak_window[1]:02d}:00",
         },
-        feasible=True,
+        feasible=feasible,
         status=record["status"],
         allowlist=allowlist,
-        extra={"observed_soc_1530": physical_soc},
+        extra={
+            "observed_soc_1530": physical_soc,
+            "export_worthwhile": bool(worth_exporting),
+        },
     )
     return PassOutcome(
         plan=plan,

@@ -97,13 +97,21 @@ def label_for(entry_id, plane):
 
 def curve_for_day(resp, day):
     """{hour: Wh} for `day`, from one entry's response (wh_period preferred)."""
+    from luxpower.planner import watts_interval_hours
+
     wh = resp.get("wh_period", {}) or {}
     watts = resp.get("watts", {}) or {}
+    day_watts_stamps = [ts for ts in watts if lpc.local_date(ts) == day]
+    watts_dt = watts_interval_hours(day_watts_stamps)
     out: dict[int, float] = {}
     for ts in sorted(set(list(wh) + list(watts))):
         if lpc.local_date(ts) != day:
             continue
-        value = float(wh[ts]) if ts in wh else float(watts.get(ts, 0.0))
+        value = (
+            float(wh[ts])
+            if ts in wh
+            else float(watts.get(ts, 0.0)) * watts_dt.get(ts, 1.0)
+        )
         h = lpc.local_hour(ts)
         out[h] = out.get(h, 0.0) + value
     return out

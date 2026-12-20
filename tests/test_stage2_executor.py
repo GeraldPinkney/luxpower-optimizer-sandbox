@@ -160,6 +160,7 @@ def test_pass2_export_plan_diffs_forced_discharge_soc_limit():
     golden = load_fixture("planner_golden.json")
     plan = copy.deepcopy(golden["pass2_execute"]["plan"])
     plan["exportable_surplus_kwh"] = 2.4
+    plan["export_worthwhile"] = True
     plan["forced_discharge_reserve_soc"] = 55.0
     snapshot = load_fixture("wmanage_remote_read_0_127.json")
 
@@ -209,6 +210,7 @@ def test_pass2_full_forced_discharge_diff_covers_enable_soc_and_window():
     golden = load_fixture("planner_golden.json")
     plan = copy.deepcopy(golden["pass2_dry_run_calibration_event"]["plan"])
     plan["exportable_surplus_kwh"] = 3.2
+    plan["export_worthwhile"] = True
     plan["forced_discharge_reserve_soc"] = 60.0
 
     snapshot = load_fixture("wmanage_remote_read_0_127.json")
@@ -311,6 +313,7 @@ def test_pass2_export_matching_snapshot_is_noop():
     golden = load_fixture("planner_golden.json")
     plan = copy.deepcopy(golden["pass2_execute"]["plan"])
     plan["exportable_surplus_kwh"] = 1.8
+    plan["export_worthwhile"] = True
     plan["forced_discharge_reserve_soc"] = 70.0
     snapshot = load_fixture("wmanage_remote_read_0_127.json")
 
@@ -371,6 +374,7 @@ def test_refuses_forced_discharge_below_commanded_floor():
     golden = load_fixture("planner_golden.json")
     plan = copy.deepcopy(golden["pass2_execute"]["plan"])
     plan["exportable_surplus_kwh"] = 2.0
+    plan["export_worthwhile"] = True
     plan["forced_discharge_reserve_soc"] = lpo.FORCED_DISCHARGE_MIN_SOC_PERCENT - 1.0
     snapshot = load_fixture("wmanage_remote_read_0_127.json")
 
@@ -585,3 +589,57 @@ def test_build_change_set_refuses_injected_unallowlisted_target(monkeypatch):
     )
     with pytest.raises(s2.AllowlistViolationError, match="refusing unallowlisted target"):
         s2.build_change_set({"mode": "PASS_1_MORNING"}, snapshot)
+
+
+def test_pass2_export_worthwhile_gates_forced_discharge_enable():
+    """#69: export_worthwhile=False must refuse FUNC_FORCED_DISCHG_EN even with surplus > 0.5 kWh."""
+    snapshot = merged_snapshot()
+    snapshot["FUNC_FORCED_DISCHG_EN"] = True
+
+    base_plan = {
+        "mode": "PASS_2_EVENING",
+        "exportable_surplus_kwh": 3.5,
+        "export_window": {"start": "16:00", "end": "19:00"},
+        "forced_discharge_reserve_soc": 40.0,
+        "allowlist": list(s2.lpo.WRITE_ALLOWLIST),
+    }
+
+    # Unprofitable surplus -> must disable forced discharge (not enable it).
+    cs_unprofitable = s2.build_change_set({**base_plan, "export_worthwhile": False}, snapshot)
+    assert [c.to_dict() for c in cs_unprofitable.changes] == [
+        {
+            "param": "FUNC_FORCED_DISCHG_EN",
+            "current_value": True,
+            "target_value": False,
+            "category": "forced_discharge_enable",
+            "changed": True,
+        }
+    ]
+    assert cs_unprofitable.unchanged == []
+
+    # Profitable surplus -> enables forced discharge and emits reserve + window.
+    snapshot_off = dict(snapshot, FUNC_FORCED_DISCHG_EN=False)
+    cs_profitable = s2.build_change_set({**base_plan, "export_worthwhile": True}, snapshot_off)
+    by_param = {c.param: c.target_value for c in cs_profitable.changes + cs_profitable.unchanged}
+    assert by_param["FUNC_FORCED_DISCHG_EN"] is True
+    assert by_param["HOLD_FORCED_DISCHG_SOC_LIMIT"] == 40
+
+    # Non-bool export_worthwhile fails closed with Stage2ExecutorError.
+    for bad_val in ("yes", 1, 0, None):
+        with pytest.raises(s2.Stage2ExecutorError, match="export_worthwhile must be boolean"):
+            s2.build_change_set({**base_plan, "export_worthwhile": bad_val}, snapshot)
+
+    # Legacy plan without export_worthwhile key preserves backward compatibility.
+    cs_legacy = s2.build_change_set(base_plan, snapshot_off)
+    by_param_legacy = {c.param: c.target_value for c in cs_legacy.changes + cs_legacy.unchanged}
+    assert by_param_legacy["FUNC_FORCED_DISCHG_EN"] is True
+
+    # #120 golden scenarios directly exercise profitable vs unprofitable PASS_2 plans.
+    golden = load_fixture("planner_golden.json")
+    cs_gold_prof = s2.build_change_set(golden["pass2_profitable_export"]["plan"], snapshot_off)
+    gold_prof_params = {c.param: c.target_value for c in cs_gold_prof.changes + cs_gold_prof.unchanged}
+    assert gold_prof_params["FUNC_FORCED_DISCHG_EN"] is True
+
+    cs_gold_unprof = s2.build_change_set(golden["pass2_unprofitable_surplus"]["plan"], snapshot)
+    gold_unprof_params = {c.param: c.target_value for c in cs_gold_unprof.changes + cs_gold_unprof.unchanged}
+    assert gold_unprof_params["FUNC_FORCED_DISCHG_EN"] is False

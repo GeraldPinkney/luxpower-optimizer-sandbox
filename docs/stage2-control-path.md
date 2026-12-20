@@ -393,6 +393,12 @@ in-memory mock inverter state with zero live writes:
   `VOLATILE_PARAM_FIELDS`.
 - `src/luxpower/stage2_executor.py` (`build_change_set`, `ChangeSet`): diffs a planner `plan`
   against a snapshot within `optimizer.WRITE_ALLOWLIST` and `FORCED_DISCHARGE_MIN_SOC_PERCENT`.
+  For `PASS_2_EVENING`, `FUNC_FORCED_DISCHG_EN` is gated on `plan["export_worthwhile"] is True`
+  (in addition to `exportable_surplus_kwh > MIN_EXPORTABLE_KWH` and a valid `export_window`),
+  so unprofitable surplus never enables forced discharge (#69). `export_target_watts` remains
+  **advisory telemetry only** (logged and published to HA status attributes) and is deliberately
+  excluded from `WRITE_ALLOWLIST` until a hardware discharge-power register is proved and
+  owner-approved for live Stage 2.
 - `src/luxpower/stage2_interlocks.py` (`check_interlocks`, `enforce_interlocks`): enforces
   allowlist, plan freshness, active portal faults, the 25% forced-discharge floor, and
   window-internal write blocks.

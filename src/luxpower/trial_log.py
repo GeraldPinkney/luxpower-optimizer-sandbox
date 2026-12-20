@@ -109,8 +109,8 @@ def _rows_from_store():
 
 
 def _history_rows():
-    """History rows, from the store (TASK-55: there is no CSV)."""
-    return lpc.db_history_rows()
+    """History rows, from the store (TASK-55: there is no CSV; #75 reads full table for load_profile_source)."""
+    return lpc.db_history_table_rows()
 
 
 SCHEDULED_PASS_TARGETS = {
@@ -508,6 +508,15 @@ def evaluate(env, day, force=False, events=None):
     if checkpoint_note:
         notes.append(checkpoint_note)
     notes.extend(energy_notes)
+    # #75: surface non-measured load-profile provenance in trial notes.
+    seen_load_tags: list[str] = []
+    for pass_row in (p1, p2):
+        lp_src = (pass_row or {}).get("load_profile_source")
+        if isinstance(lp_src, str) and lp_src.strip() and lp_src.strip() != "ha_history":
+            tag = f"LOAD_PROFILE_{lp_src.strip().upper()}"
+            if tag not in seen_load_tags:
+                seen_load_tags.append(tag)
+    notes.extend(seen_load_tags)
 
     forecast_ok = None
     soc_err = None

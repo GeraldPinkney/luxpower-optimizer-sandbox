@@ -300,7 +300,22 @@ def _desired_targets_pass2(
                 f"exportable_surplus_kwh must be numeric, got {raw_surplus!r}"
             ) from exc
 
-    fd_enable = bool(export_window is not None and surplus_kwh > lpo.MIN_EXPORTABLE_KWH)
+    if "export_worthwhile" in plan:
+        raw_worthwhile = plan["export_worthwhile"]
+        if not isinstance(raw_worthwhile, bool):
+            raise Stage2ExecutorError(
+                f"export_worthwhile must be boolean, got {raw_worthwhile!r}"
+            )
+        export_worthwhile: bool = raw_worthwhile
+    else:
+        # Backward compatibility for legacy plan artifacts without export_worthwhile (#69).
+        export_worthwhile = True
+
+    fd_enable = bool(
+        export_worthwhile
+        and export_window is not None
+        and surplus_kwh > lpo.MIN_EXPORTABLE_KWH
+    )
 
     targets: list[tuple[str, str, Any]] = []
     if "forced_discharge_enable" in allowed:

@@ -25,18 +25,27 @@ sensors.
   house load is supplied via grid pass-through; when AC charging is disabled
   (`target_charge == 0`), the battery serves `02:00`–`05:00` load. Pass 1 then simulates
   the virtual battery trajectory to the `15:30` checkpoint (`expected_soc_1530`, from
-  `05:00` when charging is enabled or `02:00` when disabled). If no achievable target
+  `05:00` when charging is enabled or `02:00` when disabled, integrating full hours
+  `start_hour..14` plus half-weight hour `15` for `15:00`–`15:30`, clamping at the physical
+  `0.0%` floor and recording any shortfall in `plan["deficit_kwh"]`). If no achievable target
   preserves the reserve floor through `02:00`, Pass 1 marks the plan infeasible
   (`INFEASIBLE_FORECAST` / `INFEASIBLE_FORECAST_DRY_RUN`): on low-solar days it requests
   a fail-safe `100.0%` charge (simulating from the achievable `9.0 kWh` AC cap), whereas
   on sunny days with an unavoidable post-saturation overnight shortfall it caps off-peak
   charging at the smallest target that eliminates avoidable morning deficits rather than
-  importing redundant overnight grid energy.
-- **Pass 2 (`PASS_2_EVENING`, 15:30 local):** Compares `virtual_soc_1530` from the
-  morning twin against the live physical SoC (`sensor.luxpower_battery_soc`), computes
-  the evening reserve floor and exportable surplus for the peak window (`16:00`–`19:00`),
-  sizes `export_target_watts` (capped at `INVERTER_MAX_POWER_W = 3000 W`), and records
-  projected end-of-day twin state (`virtual_soc_end_of_day`).
+  importing redundant overnight grid energy. `arbitrage_viable` is computed via
+  `is_arbitrage_profitable()` in both Pass 1 and Pass 2.
+- **Pass 2 (`PASS_2_EVENING`, 15:30 local):** Validates that the morning twin
+  (`virtual_soc_1530`) is present and stamped for the current operating day; if missing or
+  stale, Pass 2 degrades safely (`DRY_RUN_DEGRADED_NO_TWIN` / `EXECUTED_DEGRADED_NO_TWIN`,
+  `eval_soc = physical_soc`, `soc_drift_percent = None`, `expected_soc_1530 = None`,
+  `feasible = False`) while still computing the evening reserve floor. Otherwise it
+  compares `virtual_soc_1530` against the live physical SoC (`sensor.luxpower_battery_soc`),
+  computes `feasible` from `16:00`–`02:00` net evening coverage above the `20%` buffer,
+  emits `export_worthwhile` on the plan artifact, sizes advisory `export_target_watts`
+  (capped at `INVERTER_MAX_POWER_W = 3000 W`), leaves `target_cutoff_soc = None` (so
+  `sensor.luxpower_optimizer_target_soc` keeps its morning meaning all day), and records
+  stateful floor-aware `virtual_soc_end_of_day` (clamped at physical `0.0%`).
 
 ## 2. Policy Constants & Hardware Assumptions
 
@@ -110,7 +119,8 @@ Active Octopus Flux rates are resolved deterministically by
   comparable.
 - **Per-plane EW filtering (`parse_forecast_entries()`):** Forecast.Solar returns
   multiple dates and Home Assistant config entries. Parser v3 filters stamps to the
-  requested local day, prefers integrated `wh_period` over average `watts`, sums only
+  requested local day, prefers integrated `wh_period` over `watts` (deriving `dt_hours`
+  from consecutive sorted same-day timestamps when falling back to `watts`), sums only
   the configured east/west (`EW`) plane-group entries (excluding overlapping legacy
   single-plane entries), multiplies by the group's `forecast_scale`, caps each hour
   at `cap_w / 1000`, and rounds to 3 dp.
@@ -138,7 +148,10 @@ high-power appliance spike contributes its true kWh rather than its peak watts.
 
 - Each hour blends the `recent_days` (default `7`) median (`0.60` weight) with the
   full-window baseline median (`0.40` weight), falling back per-hour to
-  `DEFAULT_HOURLY_LOAD_KWH` when history is unavailable.
+  `DEFAULT_HOURLY_LOAD_KWH` when history is unavailable. With `return_detail=True`, it
+  reports provenance (`"ha_history"`, `"ha_partial_default"`, or `"static_default"`),
+  logs a `WARNING` event on fallback, and persists `load_profile_source` to both the plan
+  artifact and `optimizer_history` (surfaced in `trial_log` notes).
 - Readings above `MAX_PLAUSIBLE_LOAD_W` (`15,000 W`) are dropped as sensor glitches;
   no other filtering is applied so genuine high-load hours do not bias the profile low.
 
