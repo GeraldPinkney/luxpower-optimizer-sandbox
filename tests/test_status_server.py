@@ -73,11 +73,14 @@ def _seed_store(tmp_path, now_utc: dt.datetime, *, sync_age_min: int = 2) -> str
             stderr_tail="",
             code_version="abc1234",
         )
+        from luxpower import common as lpc
+
         con.execute(
             "INSERT INTO trial_log (operating_day, bank_epoch, data_quality, forecast_parser_version,"
             " grading_version, soc_err_pts, expected_export_kwh, expected_export_effective_kwh,"
             " export_err_effective_pct)"
-            " VALUES ('2026-11-28', 'e2', 'MEASURED', '3', 2, 1.2, 3.1, 2.8, 4.0)"
+            " VALUES ('2026-11-28', 'e2', 'MEASURED', '3', ?, 1.2, 3.1, 2.8, 4.0)",
+            (lpc.GRADING_VERSION,),
         )
         con.commit()
     finally:

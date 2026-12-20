@@ -22,6 +22,7 @@ import sys
 import time
 import urllib.parse
 import urllib.request
+from collections.abc import Mapping
 from zoneinfo import ZoneInfo
 
 from luxpower import config as _cfg
@@ -82,17 +83,24 @@ def forecast_groups_path():
     return _cfg.forecast_groups_path()
 
 
-# Octopus Flux tariffs (p/kWh) from price-change-summary.pdf.
+# Octopus Flux tariffs (p/kWh, inc. VAT, GSP _H Southern England — verified via
+# Octopus Energy public API products FLUX-IMPORT-23-02-14 & FLUX-EXPORT-23-02-14).
 FLUX_SCHEDULE = {
     "PRE_OCT_19_2026": {
         "import_offpeak_p": 14.608,
-        "export_peak_p": 29.005,
+        "import_day_p": 24.337,
         "import_peak_p": 34.076,
+        "export_offpeak_p": 4.744,
+        "export_day_p": 10.078,
+        "export_peak_p": 29.005,
     },
     "POST_OCT_19_2026": {
         "import_offpeak_p": 16.088,
-        "export_peak_p": 30.164,
+        "import_day_p": 26.645,
         "import_peak_p": 37.203,
+        "export_offpeak_p": 4.696,
+        "export_day_p": 11.060,
+        "export_peak_p": 30.164,
     },
 }
 TARIFF_CHANGE_DATE = datetime.date(2026, 10, 19)
@@ -113,11 +121,10 @@ MAX_SAMPLE_GAP_S = 900      # longer constant stretches are flagged as held-by-a
 # and are neither calibration nor gate data.
 FORECAST_PARSER_VERSION = 3
 
-# Trial grading version stamped on every trial_log row (#121 / schema v7).
-# Rows graded under earlier rules (e.g. before P-71/P-74/#57/#58/#59/#85) are
-# backfilled to grading_version = 1 by migrate_v7 so the Stage 1 exit gate only
-# counts days evaluated under the current ruleset without mixing cohorts.
-GRADING_VERSION = 2
+# Trial grading version stamped on every trial_log row (#121 / schema v7, #123 / schema v8).
+# v1: pre-v7 legacy rows; v2: arbitrage-only grading (#57/#58/#59/#67/#85);
+# v3: Option A full operating-day bill-delta cash metric with 6-band Octopus Flux rates (#123).
+GRADING_VERSION = 3
 
 
 def is_current_forecast_parser(value) -> bool:
@@ -127,7 +134,7 @@ def is_current_forecast_parser(value) -> bool:
 
 
 def is_current_grading_version(value) -> bool:
-    """True when *value* is the current trial grading ruleset stamp ("2" or "2.0")."""
+    """True when *value* is the current trial grading ruleset stamp ("3" or "3.0")."""
     text = str(value if value is not None else "").strip()
     return text in (str(GRADING_VERSION), f"{GRADING_VERSION}.0")
 
@@ -347,6 +354,74 @@ def local_date(ts_iso):
 def tariff_for(day):
     key = "POST_OCT_19_2026" if day >= TARIFF_CHANGE_DATE else "PRE_OCT_19_2026"
     return FLUX_SCHEDULE[key]
+
+
+def flux_rates_for_hour(hour: int, tariffs: Mapping[str, float]) -> tuple[float, float]:
+    """Return `(import_rate_p, export_rate_p)` for local hour `0..23` under Octopus Flux."""
+    h = hour % 24
+    if OFFPEAK_WINDOW[0] <= h < OFFPEAK_WINDOW[1]:
+        return float(tariffs["import_offpeak_p"]), float(tariffs["export_offpeak_p"])
+    if PEAK_WINDOW[0] <= h < PEAK_WINDOW[1]:
+        return float(tariffs["import_peak_p"]), float(tariffs["export_peak_p"])
+    return float(tariffs["import_day_p"]), float(tariffs["export_day_p"])
+
+
+def compute_operating_day_bill_delta(
+    day: datetime.date,
+    tariffs: Mapping[str, float],
+    *,
+    solar_hist,
+    cons_hist,
+    imp_hist,
+    exp_hist,
+    tz=None,
+) -> tuple[float | None, float | None, float | None]:
+    """Option A full operating-day cash metric (`02:00 D -> 02:00 D+1`, #123).
+
+    Computes hourly grid bills across the true UTC span of operating day `day`
+    (23h on spring-forward, 24h normal, 25h on fall-back) using each hour's
+    local Europe/London Octopus Flux band:
+      - `actual_bill_gbp`: observed `grid_import * imp_rate - grid_export * exp_rate`
+      - `baseline_bill_gbp`: "no-battery / solar-only" counterfactual where each
+        hour imports `max(0, load - solar)` and exports `max(0, solar - load)`
+      - `bill_delta_gbp`: `baseline_bill_gbp - actual_bill_gbp` (positive = savings)
+
+    Missing energy series return `None` rather than treating offline sensors as 0 kWh.
+    """
+    local_tz = tz or LONDON_TZ
+    day_start, day_end = window_bounds(day, DAY_START_HOUR, DAY_START_HOUR + 24, tz=local_tz)
+    have_actual = bool(imp_hist) and bool(exp_hist)
+    have_baseline = bool(solar_hist) and bool(cons_hist)
+
+    actual_p = 0.0
+    baseline_p = 0.0
+    cur_utc = day_start.astimezone(datetime.UTC)
+    end_utc = day_end.astimezone(datetime.UTC)
+    step = datetime.timedelta(hours=1)
+    while cur_utc < end_utc:
+        nxt_utc = min(cur_utc + step, end_utc)
+        local_hour_val = cur_utc.astimezone(local_tz).hour
+        imp_rate_p, exp_rate_p = flux_rates_for_hour(local_hour_val, tariffs)
+        if have_actual:
+            imp_kwh, _ = integrate_kwh(imp_hist, cur_utc, nxt_utc)
+            exp_kwh, _ = integrate_kwh(exp_hist, cur_utc, nxt_utc)
+            actual_p += imp_kwh * imp_rate_p - exp_kwh * exp_rate_p
+        if have_baseline:
+            sol_kwh, _ = integrate_kwh(solar_hist, cur_utc, nxt_utc)
+            load_kwh, _ = integrate_kwh(cons_hist, cur_utc, nxt_utc)
+            base_imp_kwh = max(0.0, load_kwh - sol_kwh)
+            base_exp_kwh = max(0.0, sol_kwh - load_kwh)
+            baseline_p += base_imp_kwh * imp_rate_p - base_exp_kwh * exp_rate_p
+        cur_utc = nxt_utc
+
+    actual_gbp = round(actual_p / 100.0, 2) if have_actual else None
+    baseline_gbp = round(baseline_p / 100.0, 2) if have_baseline else None
+    delta_gbp = (
+        round((baseline_p - actual_p) / 100.0, 2)
+        if (have_actual and have_baseline)
+        else None
+    )
+    return actual_gbp, baseline_gbp, delta_gbp
 
 
 def operating_day_for(now=None) -> datetime.date:

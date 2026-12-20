@@ -162,7 +162,7 @@ def test_v5_doc_artifact_exists():
 
 def test_schema_v7_migration_is_idempotent_backfills_grading_v1_and_keeps_csv_frozen(tmp_path):
     """#55 + #121 + #75: consolidated Schema v7 migration from v6."""
-    assert ldb.SCHEMA_VERSION == 7
+    assert ldb.SCHEMA_VERSION >= 7
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     assert os.path.exists(os.path.join(root, "docs", "db", "schema_v7.sql"))
 

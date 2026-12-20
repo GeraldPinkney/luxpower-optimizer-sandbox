@@ -176,18 +176,28 @@ __all__ = [
 
 def get_live_tariffs(today=None):
     """Returns active Octopus Flux tariffs based on current date or env overrides."""
-    env_import = os.getenv("IMPORT_TARIFF_OFFPEAK_P")
-    env_export = os.getenv("EXPORT_TARIFF_PEAK_P")
-    env_peak_import = os.getenv("IMPORT_TARIFF_PEAK_P")
+    env_import_offpeak = os.getenv("IMPORT_TARIFF_OFFPEAK_P")
+    env_import_day = os.getenv("IMPORT_TARIFF_DAY_P")
+    env_import_peak = os.getenv("IMPORT_TARIFF_PEAK_P")
+    env_export_offpeak = os.getenv("EXPORT_TARIFF_OFFPEAK_P")
+    env_export_day = os.getenv("EXPORT_TARIFF_DAY_P")
+    env_export_peak = os.getenv("EXPORT_TARIFF_PEAK_P")
 
     if today is None:
         today = datetime.date.today()
 
     return _planner.resolve_tariffs(
         today,
-        import_offpeak_override=float(env_import) if env_import is not None else None,
-        export_peak_override=float(env_export) if env_export is not None else None,
-        import_peak_override=float(env_peak_import) if env_peak_import is not None else None,
+        import_offpeak_override=(
+            float(env_import_offpeak) if env_import_offpeak is not None else None
+        ),
+        import_day_override=float(env_import_day) if env_import_day is not None else None,
+        import_peak_override=float(env_import_peak) if env_import_peak is not None else None,
+        export_offpeak_override=(
+            float(env_export_offpeak) if env_export_offpeak is not None else None
+        ),
+        export_day_override=float(env_export_day) if env_export_day is not None else None,
+        export_peak_override=float(env_export_peak) if env_export_peak is not None else None,
     )
 
 
@@ -775,6 +785,7 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True, now=None):
     raw_forecast_kwh = round(sum(solar_forecast.values()), 2)
     solar_factor, calibration_days, calibration_source = solar_calibration_factor()
 
+    default_tariffs = _planner.resolve_tariffs(operating_day)
     ctx = {
         "mode": mode,
         "dry_run": dry_run,
@@ -786,6 +797,10 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True, now=None):
         "virtual_state": virtual_state,
         "previous_virtual_end_of_day": virtual_state.get("virtual_soc_end_of_day"),
         "import_offpeak_p": tariffs["import_offpeak_p"],
+        "import_day_p": tariffs.get("import_day_p", default_tariffs["import_day_p"]),
+        "import_peak_p": tariffs.get("import_peak_p", default_tariffs["import_peak_p"]),
+        "export_offpeak_p": tariffs.get("export_offpeak_p", default_tariffs["export_offpeak_p"]),
+        "export_day_p": tariffs.get("export_day_p", default_tariffs["export_day_p"]),
         "export_peak_p": tariffs["export_peak_p"],
         "load_profile": load_profile,
         "load_profile_source": load_profile_source,

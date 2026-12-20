@@ -47,10 +47,22 @@ FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "
 NORMALISE_KEYS = {"timestamp", "generated_at", "last_update", "code_version"}
 
 HA_ENV = {"HA_URL": "http://ha.invalid:8123", "HA_TOKEN": "test-token"}
-TARIFFS = {"import_offpeak_p": 14.608, "import_peak_p": 34.08, "export_peak_p": 29.005,
-           "export_offpeak_p": 15.0}
-UNPROFITABLE_TARIFFS = {"import_offpeak_p": 16.088, "import_peak_p": 37.203, "export_peak_p": 15.0,
-                        "export_offpeak_p": 10.0}
+TARIFFS = {
+    "import_offpeak_p": 14.608,
+    "import_day_p": 24.337,
+    "import_peak_p": 34.08,
+    "export_offpeak_p": 4.744,
+    "export_day_p": 10.078,
+    "export_peak_p": 29.005,
+}
+UNPROFITABLE_TARIFFS = {
+    "import_offpeak_p": 16.088,
+    "import_day_p": 26.645,
+    "import_peak_p": 37.203,
+    "export_offpeak_p": 4.696,
+    "export_day_p": 11.060,
+    "export_peak_p": 15.0,
+}
 
 # A deterministic day: modest morning sun, strong midday, no evening sun.
 SOLAR = {h: 0.0 for h in range(24)}

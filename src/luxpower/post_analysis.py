@@ -35,6 +35,9 @@ def _to_float(val):
         return None
 
 
+_UNSET = object()
+
+
 def compute_metrics(
     expected_solar_kwh,
     actual_solar_kwh,
@@ -45,6 +48,7 @@ def compute_metrics(
     expected_gbp,
     realized_gbp,
     expected_gbp_effective=None,
+    expected_bill_delta_gbp=_UNSET,
 ):
     """Compute delta metrics (actual - expected) and realization_ratio (None if denominator <= 0)."""
     exp_solar = _to_float(expected_solar_kwh)
@@ -56,6 +60,7 @@ def compute_metrics(
     exp_gbp = _to_float(expected_gbp)
     exp_gbp_eff = _to_float(expected_gbp_effective)
     real_gbp = _to_float(realized_gbp)
+    exp_bill_delta = None if expected_bill_delta_gbp is _UNSET else _to_float(expected_bill_delta_gbp)
 
     delta_solar = (
         round(act_solar - exp_solar, 3)
@@ -72,7 +77,10 @@ def compute_metrics(
         if (exp_soc is not None and act_soc is not None)
         else None
     )
-    denom = exp_gbp_eff if (exp_gbp_eff is not None and exp_gbp_eff > 0) else exp_gbp
+    if expected_bill_delta_gbp is not _UNSET:
+        denom = exp_bill_delta
+    else:
+        denom = exp_gbp_eff if (exp_gbp_eff is not None and exp_gbp_eff > 0) else exp_gbp
     realization_ratio = (
         None if denom is None or denom <= 0 or real_gbp is None else round(real_gbp / denom, 4)
     )
@@ -83,6 +91,7 @@ def compute_metrics(
         "delta_soc_pct": delta_soc,
         "expected_gbp": exp_gbp,
         "expected_gbp_effective": exp_gbp_eff,
+        "expected_bill_delta_gbp": exp_bill_delta,
         "realization_ratio": realization_ratio,
     }
 
@@ -129,15 +138,14 @@ def evaluate_day(env, day, db_path=None, events=None):
     day_start, day_end = lpc.window_bounds(day, lpc.DAY_START_HOUR, lpc.DAY_START_HOUR + 24, tz=local_tz)
     solar_start, solar_end = lpc.window_bounds(day, 0, 24, tz=local_tz)
     p15_30 = datetime.datetime.combine(day, datetime.time(15, 30), tzinfo=local_tz)
-    peak_start, peak_end = lpc.window_bounds(day, lpc.PEAK_WINDOW[0], lpc.PEAK_WINDOW[1], tz=local_tz)
-    offpeak_start, offpeak_end = lpc.window_bounds(day, lpc.OFFPEAK_WINDOW[0], lpc.OFFPEAK_WINDOW[1], tz=local_tz)
 
-    history = ldb.history_rows(db_path) if db_path else lpc.db_history_rows()
+    history = ldb.history_table_rows(db_path) if db_path else lpc.db_history_table_rows()
     p1, p2, fallback_only_passes = tl._select_day_expectations(history or [], day)
 
     tariffs = lpc.tariff_for(day)
     expected_solar = tl.fnum(p1, "solar_forecast_today_kwh", None)
     expected_soc = tl.fnum(p1, "expected_soc_1530", None)
+    expected_bill_delta = tl.fnum(p1, "expected_bill_delta_gbp", None)
     eff_export = None
     if p2 is not None:
         p2_exportable = tl.fnum(p2, "exportable_surplus_kwh")
@@ -153,17 +161,15 @@ def evaluate_day(env, day, db_path=None, events=None):
     load_profile = opt.get_historical_load_profile(env, now=day_start)
     expected_load = round(sum(load_profile.values()), 3)
 
-    solar_hist = lpc.fetch_history(env, tl.ENTITY_SOLAR, solar_start, solar_end)
-    cons_hist = lpc.fetch_history(env, tl.ENTITY_CONSUMPTION, solar_start, solar_end)
+    solar_hist = lpc.fetch_history(env, tl.ENTITY_SOLAR, solar_start, day_end)
+    cons_hist = lpc.fetch_history(env, tl.ENTITY_CONSUMPTION, solar_start, day_end)
     soc_hist = lpc.fetch_history(env, tl.ENTITY_SOC, solar_start, day_end)
-    exp_hist = lpc.fetch_history(env, tl.ENTITY_EXPORT, peak_start, peak_end)
-    imp_off_hist = lpc.fetch_history(env, tl.ENTITY_IMPORT, offpeak_start, offpeak_end)
+    exp_hist = lpc.fetch_history(env, tl.ENTITY_EXPORT, solar_start, day_end)
+    imp_hist = lpc.fetch_history(env, tl.ENTITY_IMPORT, solar_start, day_end)
 
     actual_solar, _ = lpc.integrate_kwh(solar_hist, solar_start, solar_end)
     actual_load, held_load = lpc.integrate_kwh(cons_hist, solar_start, solar_end)
     actual_soc = lpc.value_at(soc_hist, p15_30)
-    actual_export, _ = lpc.integrate_kwh(exp_hist, peak_start, peak_end)
-    offpeak_import, _ = lpc.integrate_kwh(imp_off_hist, offpeak_start, offpeak_end)
 
     liveness_status, _ = tl.soc_liveness(soc_hist, solar_start, day_end)
     liveness_quality = tl.data_quality_for(liveness_status)
@@ -185,8 +191,8 @@ def evaluate_day(env, day, db_path=None, events=None):
         [
             ("SOLAR", solar_hist),
             ("CONSUMPTION", cons_hist),
-            ("EXPORT_PEAK", exp_hist),
-            ("IMPORT_OFFPEAK", imp_off_hist),
+            ("EXPORT", exp_hist),
+            ("IMPORT", imp_hist),
         ],
         cons_hist=cons_hist,
         held_cons_s=held_load,
@@ -219,14 +225,16 @@ def evaluate_day(env, day, db_path=None, events=None):
         notes.append(checkpoint_note)
     notes.extend(energy_notes)
 
-    realized_gbp = (
-        None
-        if (not exp_hist or not imp_off_hist)
-        else round(
-            (actual_export * tariffs["export_peak_p"] - offpeak_import * tariffs["import_offpeak_p"]) / 100.0,
-            2,
-        )
+    actual_bill_gbp, baseline_bill_gbp, bill_delta_gbp = lpc.compute_operating_day_bill_delta(
+        day,
+        tariffs,
+        solar_hist=solar_hist,
+        cons_hist=cons_hist,
+        imp_hist=imp_hist,
+        exp_hist=exp_hist,
+        tz=local_tz,
     )
+    realized_gbp = bill_delta_gbp
 
     metrics = compute_metrics(
         expected_solar_kwh=expected_solar,
@@ -238,6 +246,7 @@ def evaluate_day(env, day, db_path=None, events=None):
         expected_gbp=expected_gbp,
         realized_gbp=realized_gbp,
         expected_gbp_effective=expected_gbp_effective,
+        expected_bill_delta_gbp=expected_bill_delta,
     )
     delta_soc_pct = None if data_quality == "FAULTED" else metrics["delta_soc_pct"]
     realization_ratio = None if data_quality == "FAULTED" else metrics["realization_ratio"]
@@ -254,6 +263,12 @@ def evaluate_day(env, day, db_path=None, events=None):
         "delta_soc_pct": delta_soc_pct,
         "expected_gbp": expected_gbp,
         "expected_gbp_effective": expected_gbp_effective,
+        "expected_bill_delta_gbp": (
+            round(expected_bill_delta, 2) if expected_bill_delta is not None else None
+        ),
+        "actual_bill_gbp": actual_bill_gbp,
+        "baseline_bill_gbp": baseline_bill_gbp,
+        "bill_delta_gbp": bill_delta_gbp,
         "realized_gbp": realized_gbp,
         "realization_ratio": realization_ratio,
         "data_quality": data_quality,
@@ -283,6 +298,14 @@ def _fmt_signed(val, dp=2, unit=""):
     return f"{sign}{v:.{dp}f}{unit}"
 
 
+def _row_expected_cash(row):
+    """Prefer Option A `expected_bill_delta_gbp` when present, falling back to legacy `expected_gbp`."""
+    bill_delta = _to_float(row.get("expected_bill_delta_gbp"))
+    if bill_delta is not None:
+        return bill_delta
+    return _to_float(row.get("expected_gbp"))
+
+
 def _render_gbp_svg(rows):
     recent = list(rows or [])[-14:]
     width, height = 560, 240
@@ -293,8 +316,7 @@ def _render_gbp_svg(rows):
 
     vals = []
     for r in recent:
-        for k in ("expected_gbp", "realized_gbp"):
-            v = _to_float(r.get(k))
+        for v in (_row_expected_cash(r), _to_float(r.get("realized_gbp"))):
             if v is not None:
                 vals.append(abs(v))
     max_val = max(vals + [1.0])
@@ -314,7 +336,7 @@ def _render_gbp_svg(rows):
     for i, r in enumerate(recent):
         x0 = left + i * slot_w
         cx = x0 + slot_w / 2.0
-        exp_v = _to_float(r.get("expected_gbp")) or 0.0
+        exp_v = _row_expected_cash(r) or 0.0
         real_v = _to_float(r.get("realized_gbp")) or 0.0
         quality = (r.get("data_quality") or "MEASURED").upper()
         ratio = _to_float(r.get("realization_ratio")) if quality != "FAULTED" else None
@@ -520,7 +542,7 @@ def render_performance_page(rows, rolling_24h=None, now=None) -> str:
     measured_rows = [
         r for r in rows if (r.get("data_quality") or "MEASURED").upper() == "MEASURED"
     ]
-    cum_expected_gbp = sum(_to_float(r.get("expected_gbp")) or 0.0 for r in measured_rows)
+    cum_expected_gbp = sum(_row_expected_cash(r) or 0.0 for r in measured_rows)
     cum_realized_gbp = sum(_to_float(r.get("realized_gbp")) or 0.0 for r in measured_rows)
     faulted_days = [
         str(r.get("day") or "")

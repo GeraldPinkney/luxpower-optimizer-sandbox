@@ -1,1 +1,4 @@
-eb386915970e31f38d15b86e7b20678bb342b3a994f2587ea261357157b0fe3d  tests/fixtures/planner_golden.json
+# Single source of truth for golden fixture SHA-256 checksums (LF bytes).
+# Verified by tests/test_fixture_integrity.py and .github/workflows/ci.yml.
+# Never update without explicit owner approval (see .agents/rules/golden-fixture.md).
+8ce6f3ce4595f9e863c3e7d318e676f3e2954261e5879a805c6aac2961e2ee35  tests/fixtures/planner_golden.json

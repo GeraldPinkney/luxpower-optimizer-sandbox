@@ -336,10 +336,12 @@ def test_evaluate_day_dst_window_bounds_utc(tmp_path, monkeypatch):
         pa.evaluate_day({"HA_URL": "http://ha.test", "HA_TOKEN": "tok"}, day, db_path=db_file, events=[])
 
         _, day_end = seen[tl.ENTITY_SOC]
-        solar_start, solar_end = seen[tl.ENTITY_SOLAR]
+        solar_start, solar_fetch_end = seen[tl.ENTITY_SOLAR]
         assert day_end.astimezone(datetime.UTC) == exp_day_end_utc
         assert solar_start.astimezone(datetime.UTC) == exp_solar_start_utc
-        assert solar_end.astimezone(datetime.UTC) == exp_solar_end_utc
+        # #123: unified [solar_start, day_end) fetch covers both solar day and operating day 02:00->02:00.
+        assert solar_fetch_end.astimezone(datetime.UTC) == exp_day_end_utc
+        assert exp_solar_end_utc < exp_day_end_utc
 
 
 def test_render_gbp_svg_negative_realized_stays_inside_plot_bounds():
@@ -387,6 +389,7 @@ def _seed_post_analysis_expectations(db_file, day):
                 "solar_forecast_today_kwh": 6.0,
                 "expected_soc_1530": 60.0,
                 "estimated_savings_gbp": 0.50,
+                "expected_bill_delta_gbp": 1.25,
             },
         )
         ldb.upsert_history(
@@ -928,16 +931,16 @@ def test_post_analysis_excludes_api_timeout_fallback_and_grades_fallback_only_fa
 
 
 @pytest.mark.parametrize(
-    ("empty_attr", "expect_cash_none"),
+    "empty_attr",
     [
-        ("ENTITY_SOLAR", False),
-        ("ENTITY_CONSUMPTION", False),
-        ("ENTITY_EXPORT", True),
-        ("ENTITY_IMPORT", True),
+        "ENTITY_SOLAR",
+        "ENTITY_CONSUMPTION",
+        "ENTITY_EXPORT",
+        "ENTITY_IMPORT",
     ],
 )
 def test_post_analysis_empty_energy_series_grades_faulted(
-    tmp_path, monkeypatch, empty_attr, expect_cash_none
+    tmp_path, monkeypatch, empty_attr
 ):
     from luxpower import post_analysis as pa
     from luxpower import trial_log as tl
@@ -960,10 +963,8 @@ def test_post_analysis_empty_energy_series_grades_faulted(
     assert "EMPTY_" in row["notes"]
     assert row["delta_soc_pct"] is None
     assert row["realization_ratio"] is None
-    if expect_cash_none:
-        assert row["realized_gbp"] is None
-    else:
-        assert row["realized_gbp"] is not None
+    # #123 Option A: realized_gbp (bill_delta_gbp) requires all 4 energy series.
+    assert row["realized_gbp"] is None
 
     # Rendering HTML/SVG with realized_gbp=None must not fail.
     html = pa.render_performance_page([row])
@@ -1020,7 +1021,10 @@ def test_post_analysis_held_consumption_faults_while_held_solar_export_import_st
     monkeypatch.setattr(pa.lpc, "fetch_history", healthy_long_held)
     row_ok = pa.evaluate_day({"HA_URL": "http://ha.test", "HA_TOKEN": "tok"}, day, db_path=db_file, events=[])
     assert row_ok["data_quality"] == "MEASURED"
-    assert row_ok["realized_gbp"] == 0.0
+    # #123 Option A: zero grid import/export -> £0 actual bill vs positive no-battery baseline bill.
+    assert row_ok["actual_bill_gbp"] == 0.0
+    assert row_ok["baseline_bill_gbp"] > 0.0
+    assert row_ok["realized_gbp"] == row_ok["baseline_bill_gbp"]
 
 
 def test_post_analysis_1530_checkpoint_freshness_via_soc_history(tmp_path, monkeypatch):

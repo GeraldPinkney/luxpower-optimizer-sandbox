@@ -558,6 +558,7 @@ def _seed_day_expectations(day):
         "export_target_watts": 0,
         "arbitrage_viable": True,
         "estimated_savings_gbp": 0.50,
+        "expected_bill_delta_gbp": 1.25,
         "status": "EXECUTED_SUCCESS",
         "forecast_parser_version": str(t.lpc.FORECAST_PARSER_VERSION),
     })
@@ -755,15 +756,18 @@ def test_evaluate_builds_london_bst_windows_even_under_utc_host(trial_csv, monke
 
     assert row["actual_soc_1530"] == 46.0
     assert row["soc_err_pts"] == 1.6
-    peak_start, peak_end = captured_windows[t.ENTITY_EXPORT][0]
-    assert peak_start.tzinfo == london
-    assert peak_end.tzinfo == london
-    assert peak_start.astimezone(UTC) == utc(2026, 7, 15, 15, 0)
-    assert peak_end.astimezone(UTC) == utc(2026, 7, 15, 18, 0)
-    offpeak_start, offpeak_end = captured_windows[t.ENTITY_IMPORT][1]
-    assert offpeak_start.tzinfo == london
-    assert offpeak_start.astimezone(UTC) == utc(2026, 7, 15, 1, 0)
-    assert offpeak_end.astimezone(UTC) == utc(2026, 7, 15, 4, 0)
+    # #123: unified London BST fetch [00:00 D BST, 02:00 D+1 BST) covers both solar and operating day.
+    exp_start, exp_end = captured_windows[t.ENTITY_EXPORT][0]
+    assert exp_start.tzinfo == london
+    assert exp_end.tzinfo == london
+    assert exp_start.astimezone(UTC) == utc(2026, 7, 14, 23, 0)
+    assert exp_end.astimezone(UTC) == utc(2026, 7, 16, 1, 0)
+    imp_start, imp_end = captured_windows[t.ENTITY_IMPORT][0]
+    assert imp_start.tzinfo == london
+    assert imp_start.astimezone(UTC) == utc(2026, 7, 14, 23, 0)
+    assert imp_end.astimezone(UTC) == utc(2026, 7, 16, 1, 0)
+    # Peak export still integrates 16:00-19:00 BST (15:00-18:00 UTC) -> 2.0 kWh from _healthy_ha_series.
+    assert row["actual_export_kwh_peak"] == 2.0
 
 
 # --- #57: API_TIMEOUT_FALLBACK excluded and fallback-only days graded FAULTED --
@@ -904,16 +908,16 @@ def _healthy_ha_series(day, soc_hm_vals=None, *, overrides=None):
 
 
 @pytest.mark.parametrize(
-    ("empty_entity", "expect_cash_none"),
+    "empty_entity",
     [
-        (t.ENTITY_SOLAR, False),
-        (t.ENTITY_CONSUMPTION, False),
-        (t.ENTITY_EXPORT, True),
-        (t.ENTITY_IMPORT, True),
+        t.ENTITY_SOLAR,
+        t.ENTITY_CONSUMPTION,
+        t.ENTITY_EXPORT,
+        t.ENTITY_IMPORT,
     ],
 )
 def test_evaluate_empty_required_energy_series_grades_faulted(
-    trial_csv, monkeypatch, empty_entity, expect_cash_none
+    trial_csv, monkeypatch, empty_entity
 ):
     day = datetime.date(2026, 11, 23)
     _seed_day_expectations(day)
@@ -924,11 +928,9 @@ def test_evaluate_empty_required_energy_series_grades_faulted(
     assert "EMPTY_" in row["notes"]
     assert row["soc_err_pts"] is None
     assert row["forecast_ok"] is None
-    if expect_cash_none:
-        assert row["actual_cash_gbp"] is None
-        assert row["cash_err_gbp"] is None
-    else:
-        assert row["actual_cash_gbp"] is not None
+    # #123 Option A: bill_delta requires all 4 energy series (solar, consumption, export, import).
+    assert row["actual_cash_gbp"] is None
+    assert row["cash_err_gbp"] is None
     ok, considered, _ = t.stage1_gate()
     assert (ok, considered) == (0, 0)
 
@@ -974,7 +976,10 @@ def test_evaluate_healthy_long_held_solar_export_import_stay_measured(trial_csv,
 
     row = t.evaluate({}, day, events=[])
     assert row["data_quality"] == "MEASURED"
-    assert row["actual_cash_gbp"] == 0.0
+    # #123 Option A: zero grid import/export -> £0 actual bill vs positive no-battery baseline bill.
+    assert row["actual_bill_gbp"] == 0.0
+    assert row["baseline_bill_gbp"] > 0.0
+    assert row["actual_cash_gbp"] == row["baseline_bill_gbp"]
     assert row["soc_err_pts"] == 1.6
     assert row["forecast_ok"] is True
 
@@ -1110,13 +1115,13 @@ def test_evaluate_stamps_grading_version_and_expected_solar_raw_kwh(trial_csv, m
     stored = t.read_logged_row(day)
     grading = ldb.trial_grading_rows()
 
-    assert row["grading_version"] == t.lpc.GRADING_VERSION == 2
+    assert row["grading_version"] == t.lpc.GRADING_VERSION == 3
     assert row["expected_solar_kwh"] == 12.0
     assert row["expected_solar_raw_kwh"] == pytest.approx(10.0, abs=0.001)
     assert stored is not None
-    assert stored["grading_version"] == 2
+    assert stored["grading_version"] == 3
     assert stored["expected_solar_raw_kwh"] == pytest.approx(10.0, abs=0.001)
-    assert grading and grading[-1]["grading_version"] == 2
+    assert grading and grading[-1]["grading_version"] == 3
     assert grading[-1]["expected_solar_raw_kwh"] == pytest.approx(10.0, abs=0.001)
 
 
@@ -1246,6 +1251,7 @@ def test_expected_arbitrage_cash_eliminates_p1_p2_double_count_and_double_eta(tr
         "export_target_watts": 0,
         "arbitrage_viable": True,
         "estimated_savings_gbp": 0.50,
+        "expected_bill_delta_gbp": 1.50,
         "status": "DRY_RUN_SUCCESS",
         "forecast_parser_version": str(t.lpc.FORECAST_PARSER_VERSION),
     })
@@ -1282,9 +1288,10 @@ def test_expected_arbitrage_cash_eliminates_p1_p2_double_count_and_double_eta(tr
     assert tl_row["expected_export_effective_kwh"] == pytest.approx(2.668, abs=0.001)
     assert pa_row["expected_gbp_effective"] == 0.32
 
-    # trial_log cash_err_gbp uses the same effective expectation as post_analysis!
-    assert tl_row["actual_cash_gbp"] == pa_row["realized_gbp"]
-    assert tl_row["cash_err_gbp"] == round(tl_row["actual_cash_gbp"] - 0.32, 2)
+    # #123 Option A: trial_log and post_analysis agree on full operating-day bill_delta and apples-to-apples variance!
+    assert tl_row["actual_cash_gbp"] == pa_row["realized_gbp"] == tl_row["bill_delta_gbp"]
+    assert tl_row["cash_err_gbp"] == round(tl_row["actual_cash_gbp"] - 1.50, 2)
+    assert pa_row["realization_ratio"] == round(pa_row["realized_gbp"] / 1.50, 4)
 
 
 def test_report_stage1_gate_prints_ok_over_considered_and_main_logs_real_keys(trial_csv, monkeypatch, capsys):

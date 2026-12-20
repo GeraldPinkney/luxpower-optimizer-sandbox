@@ -82,18 +82,25 @@ AC_CHARGE_START_OFFSET_MINUTES: int = 5  # Inverter AC charge starts at 02:05 so
 PEAK_WINDOW: tuple[int, int] = (16, 19)
 LONDON_TZ: ZoneInfo = ZoneInfo("Europe/London")
 
-# Octopus Flux Price Schedule (p/kWh from price-change-summary.pdf)
+# Octopus Flux Price Schedule (p/kWh, inc. VAT, GSP _H Southern England — verified via
+# Octopus Energy public API products FLUX-IMPORT-23-02-14 & FLUX-EXPORT-23-02-14)
 TARIFF_TRANSITION_DATE: datetime.date = datetime.date(2026, 10, 19)
 OCTOPUS_FLUX_SCHEDULE: dict[str, dict[str, float]] = {
     "PRE_OCT_19_2026": {
         "import_offpeak_p": 14.608,
-        "export_peak_p": 29.005,
+        "import_day_p": 24.337,
         "import_peak_p": 34.076,
+        "export_offpeak_p": 4.744,
+        "export_day_p": 10.078,
+        "export_peak_p": 29.005,
     },
     "POST_OCT_19_2026": {
         "import_offpeak_p": 16.088,
-        "export_peak_p": 30.164,
+        "import_day_p": 26.645,
         "import_peak_p": 37.203,
+        "export_offpeak_p": 4.696,
+        "export_day_p": 11.060,
+        "export_peak_p": 30.164,
     },
 }
 
@@ -118,8 +125,11 @@ class TariffSchedule(TypedDict):
     """Resolved Octopus Flux tariff rates and active tier name."""
 
     import_offpeak_p: float
-    export_peak_p: float
+    import_day_p: float
     import_peak_p: float
+    export_offpeak_p: float
+    export_day_p: float
+    export_peak_p: float
     schedule_tier: str
 
 
@@ -304,8 +314,11 @@ def resolve_tariffs(
     today: datetime.date,
     *,
     import_offpeak_override: float | None = None,
-    export_peak_override: float | None = None,
+    import_day_override: float | None = None,
     import_peak_override: float | None = None,
+    export_offpeak_override: float | None = None,
+    export_day_override: float | None = None,
+    export_peak_override: float | None = None,
 ) -> TariffSchedule:
     """Resolve Octopus Flux tariffs for *today* with optional explicit overrides."""
     tier = "POST_OCT_19_2026" if today >= TARIFF_TRANSITION_DATE else "PRE_OCT_19_2026"
@@ -316,17 +329,179 @@ def resolve_tariffs(
             if import_offpeak_override is not None
             else schedule["import_offpeak_p"]
         ),
-        "export_peak_p": (
-            export_peak_override
-            if export_peak_override is not None
-            else schedule["export_peak_p"]
+        "import_day_p": (
+            import_day_override
+            if import_day_override is not None
+            else schedule["import_day_p"]
         ),
         "import_peak_p": (
             import_peak_override
             if import_peak_override is not None
             else schedule["import_peak_p"]
         ),
+        "export_offpeak_p": (
+            export_offpeak_override
+            if export_offpeak_override is not None
+            else schedule["export_offpeak_p"]
+        ),
+        "export_day_p": (
+            export_day_override
+            if export_day_override is not None
+            else schedule["export_day_p"]
+        ),
+        "export_peak_p": (
+            export_peak_override
+            if export_peak_override is not None
+            else schedule["export_peak_p"]
+        ),
         "schedule_tier": tier,
+    }
+
+
+def flux_rates_for_hour(hour: int, tariffs: Mapping[str, float]) -> tuple[float, float]:
+    """Return `(import_rate_p, export_rate_p)` for local hour `0..23` under Octopus Flux."""
+    h = hour % 24
+    if OFFPEAK_WINDOW[0] <= h < OFFPEAK_WINDOW[1]:
+        return float(tariffs["import_offpeak_p"]), float(tariffs["export_offpeak_p"])
+    if PEAK_WINDOW[0] <= h < PEAK_WINDOW[1]:
+        return float(tariffs["import_peak_p"]), float(tariffs["export_peak_p"])
+    return float(tariffs["import_day_p"]), float(tariffs["export_day_p"])
+
+
+def _step_self_consumption(
+    e_bat: float,
+    net_ac: float,
+    min_buffer_kwh: float,
+    imp_rate_p: float,
+    exp_rate_p: float,
+) -> tuple[float, float]:
+    """Advance battery energy `e_bat` by one hour of net AC (`solar - load`).
+
+    Returns `(next_e_bat, hour_bill_pence)`. Excess solar charges up to
+    `BATTERY_CAPACITY_KWH` and spills to grid export; deficits discharge down to
+    `min_buffer_kwh` and import unmet load from the grid.
+    """
+    if net_ac >= 0.0:
+        room_dc = max(0.0, BATTERY_CAPACITY_KWH - e_bat)
+        absorbed_ac = min(net_ac, room_dc / ETA_CHARGE)
+        next_e_bat = min(BATTERY_CAPACITY_KWH, e_bat + absorbed_ac * ETA_CHARGE)
+        spilled_ac = max(0.0, net_ac - absorbed_ac)
+        return next_e_bat, -(spilled_ac * exp_rate_p)
+    needed_ac = -net_ac
+    available_dc = max(0.0, e_bat - min_buffer_kwh)
+    delivered_ac = min(needed_ac, available_dc * ETA_DISCHARGE)
+    floor_dc = min(e_bat, min_buffer_kwh)
+    next_e_bat = max(floor_dc, e_bat - delivered_ac / ETA_DISCHARGE)
+    grid_imp_ac = max(0.0, needed_ac - delivered_ac)
+    return next_e_bat, grid_imp_ac * imp_rate_p
+
+
+def estimate_operating_day_bill(
+    *,
+    start_soc: float,
+    required_grid_charge: float,
+    ac_action: str,
+    solar_forecast: Mapping[int, float],
+    load_profile: Mapping[int, float],
+    solar_factor: float,
+    min_buffer_kwh: float,
+    forced_discharge_reserve: float,
+    dry_run: bool,
+    tariffs: Mapping[str, float],
+    offpeak_window: tuple[int, int] = OFFPEAK_WINDOW,
+    peak_window: tuple[int, int] = PEAK_WINDOW,
+) -> tuple[float, float, float]:
+    """Estimate Option A `(planned_bill_gbp, baseline_bill_gbp, bill_delta_gbp)` (#123).
+
+    Simulates the 24h operating day `02:00 -> 02:00` (`raw_h in 2..25`) against a
+    "no-battery / solar-only" counterfactual using all 6 Octopus Flux tariff bands,
+    providing an apples-to-apples day-ahead expectation for `actual_bill_gbp`,
+    `baseline_bill_gbp`, and `bill_delta_gbp`.
+    """
+    baseline_p = 0.0
+    for raw_h in range(SIM_DAY_START_HOUR, SIM_DAY_END_HOUR):
+        h = raw_h % 24
+        sol_kwh = solar_forecast.get(h, 0.0) * solar_factor
+        load_kwh = load_profile.get(h, DEFAULT_HOUR_FALLBACK_LOAD_KWH)
+        imp_p, exp_p = flux_rates_for_hour(h, tariffs)
+        baseline_p += max(0.0, load_kwh - sol_kwh) * imp_p - max(0.0, sol_kwh - load_kwh) * exp_p
+
+    e_bat = (start_soc / 100.0) * BATTERY_CAPACITY_KWH
+    planned_p = 0.0
+    ac_charging = ac_action == "ENABLED" and required_grid_charge > 0.0
+
+    if ac_charging:
+        room_dc = max(0.0, BATTERY_CAPACITY_KWH - e_bat)
+        charge_ac = min(required_grid_charge, room_dc / ETA_CHARGE)
+        e_bat = min(BATTERY_CAPACITY_KWH, e_bat + charge_ac * ETA_CHARGE)
+        planned_p += charge_ac * float(tariffs["import_offpeak_p"])
+        for h in range(offpeak_window[0], offpeak_window[1]):
+            sol_kwh = solar_forecast.get(h, 0.0) * solar_factor
+            load_kwh = load_profile.get(h, DEFAULT_HOUR_FALLBACK_LOAD_KWH)
+            imp_p, exp_p = flux_rates_for_hour(h, tariffs)
+            net_ac = sol_kwh - load_kwh
+            planned_p += max(0.0, -net_ac) * imp_p - max(0.0, net_ac) * exp_p
+        sim_start = offpeak_window[1]
+    else:
+        sim_start = SIM_DAY_START_HOUR
+
+    for raw_h in range(sim_start, SIM_DAY_END_HOUR):
+        h = raw_h % 24
+        if raw_h == peak_window[0]:
+            net_demand_16_to_02 = sum(
+                max(
+                    0.0,
+                    load_profile.get(eh, DEFAULT_HOUR_FALLBACK_LOAD_KWH)
+                    - (solar_forecast.get(eh, 0.0) * solar_factor),
+                )
+                for eh in list(range(peak_window[0], 24)) + [0, 1]
+            )
+            evening_dc_demand = net_demand_16_to_02 / ETA_DISCHARGE
+            exportable_dc = max(0.0, e_bat - evening_dc_demand - min_buffer_kwh)
+            profitable = is_arbitrage_profitable(
+                float(tariffs["export_peak_p"]), float(tariffs["import_offpeak_p"])
+            )
+            export_floor_pct = (
+                max(float(forced_discharge_reserve), DEVICE_FORCED_DISCHARGE_SOC_LIMIT)
+                if dry_run
+                else max(float(forced_discharge_reserve), FORCED_DISCHARGE_MIN_SOC_PERCENT)
+            )
+            floor_cap_dc = max(0.0, e_bat - (export_floor_pct / 100.0) * BATTERY_CAPACITY_KWH)
+            max_export_dc = (INVERTER_MAX_POWER_W / 1000.0) * EXPORT_SPREAD_HOURS / ETA_DISCHARGE
+            if exportable_dc > MIN_EXPORTABLE_KWH and profitable:
+                planned_export_dc = min(exportable_dc, floor_cap_dc, max_export_dc)
+                e_bat = max(0.0, e_bat - planned_export_dc)
+                planned_p -= (planned_export_dc * ETA_DISCHARGE) * float(tariffs["export_peak_p"])
+
+        sol_kwh = solar_forecast.get(h, 0.0) * solar_factor
+        load_kwh = load_profile.get(h, DEFAULT_HOUR_FALLBACK_LOAD_KWH)
+        imp_p, exp_p = flux_rates_for_hour(h, tariffs)
+        e_bat, hour_p = _step_self_consumption(e_bat, sol_kwh - load_kwh, min_buffer_kwh, imp_p, exp_p)
+        planned_p += hour_p
+
+    return (
+        round(planned_p / 100.0, 2),
+        round(baseline_p / 100.0, 2),
+        round((baseline_p - planned_p) / 100.0, 2),
+    )
+
+
+def _tariffs_from_ctx(ctx: Mapping[str, Any]) -> dict[str, float]:
+    """Extract all 6 Flux tariff rates from `ctx`, falling back to `resolve_tariffs`."""
+    op_day = ctx["operating_day"]
+    day = (
+        op_day
+        if isinstance(op_day, datetime.date)
+        else datetime.date.fromisoformat(str(op_day))
+    )
+    defaults = resolve_tariffs(day)
+    return {
+        "import_offpeak_p": float(ctx.get("import_offpeak_p", defaults["import_offpeak_p"])),
+        "import_day_p": float(ctx.get("import_day_p", defaults["import_day_p"])),
+        "import_peak_p": float(ctx.get("import_peak_p", defaults["import_peak_p"])),
+        "export_offpeak_p": float(ctx.get("export_offpeak_p", defaults["export_offpeak_p"])),
+        "export_day_p": float(ctx.get("export_day_p", defaults["export_day_p"])),
+        "export_peak_p": float(ctx.get("export_peak_p", defaults["export_peak_p"])),
     }
 
 
@@ -836,6 +1011,19 @@ def plan_pass1(
     est_savings = arbitrage_savings_gbp(
         required_grid_charge, ctx["export_peak_p"], ctx["import_offpeak_p"]
     )
+    _, _, expected_bill_delta = estimate_operating_day_bill(
+        start_soc=start_soc,
+        required_grid_charge=required_grid_charge,
+        ac_action=ac_action,
+        solar_forecast=solar_forecast,
+        load_profile=load_profile,
+        solar_factor=solar_factor,
+        min_buffer_kwh=min_buffer_kwh,
+        forced_discharge_reserve=ctx["forced_discharge_reserve"],
+        dry_run=dry_run,
+        tariffs=_tariffs_from_ctx(ctx),
+        offpeak_window=offpeak_window,
+    )
     load_profile_source = str(ctx.get("load_profile_source") or "ha_history")
 
     record: dict[str, Any] = {
@@ -850,6 +1038,7 @@ def plan_pass1(
         "export_target_watts": 0,
         "arbitrage_viable": is_profitable,
         "estimated_savings_gbp": est_savings,
+        "expected_bill_delta_gbp": expected_bill_delta,
         "status": pass_status,
         "forecast_parser_version": forecast_parser_version,
         "anchor_soc": start_soc,
@@ -879,6 +1068,7 @@ def plan_pass1(
         extra={
             "previous_virtual_end_of_day": ctx["previous_virtual_end_of_day"],
             "deficit_kwh": morning_deficit_kwh,
+            "expected_bill_delta_gbp": expected_bill_delta,
         },
     )
     return PassOutcome(
@@ -1026,9 +1216,12 @@ def plan_pass2(
         "exportable_surplus_kwh": round(exportable_kwh, 2),
         "export_target_watts": export_watts,
         "arbitrage_viable": is_profitable,
+        # #123: exportable_kwh is battery-side DC energy; divide by ETA_CHARGE to express
+        # in grid-side AC off-peak charge kWh, aligning PASS_2 with PASS_1 and trial_log.
         "estimated_savings_gbp": arbitrage_savings_gbp(
-            exportable_kwh, ctx["export_peak_p"], ctx["import_offpeak_p"]
+            exportable_kwh / ETA_CHARGE, ctx["export_peak_p"], ctx["import_offpeak_p"]
         ),
+        "expected_bill_delta_gbp": None,
         "status": status,
         "soc_drift_percent": drift_percent,
         "calibration_event": calibration_event,
