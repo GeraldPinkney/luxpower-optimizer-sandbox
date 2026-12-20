@@ -48,6 +48,7 @@ import urllib.request
 
 from luxpower import common as lpc  # noqa: E402
 from luxpower import config as _cfg  # noqa: E402
+from luxpower import db as ldb  # noqa: E402
 from luxpower import job_runner as _jr  # noqa: E402
 from luxpower import watch as luxpower_watch  # noqa: E402
 from luxpower.common import load_ha_env  # noqa: E402
@@ -59,6 +60,7 @@ from luxpower.fault_window import KNOWN_FAULT_CODES  # noqa: E402
 # by the check itself, which is the one thing a monitor must never do.
 CANONICAL_JOBS = _cfg.DEFAULT_SCHEDULE_FILE
 SOC_ENTITY = "sensor.luxpower_battery_soc"
+BMS_COMMS_ENTITY = "sensor.luxpower_battery_comms"
 
 
 def resolve_paths(data_dir=None, jobs_file=None, override_file=None):
@@ -105,11 +107,16 @@ MISS_RECHECK_DAYS = 1
 META_KEYS = ("pass_missing_rows", "pass_missing_earlier")
 
 
+def _as_london(when: datetime.datetime) -> datetime.datetime:
+    """Convert aware datetimes to Europe/London; treat naive test clocks as Europe/London."""
+    if when.tzinfo is None or when.utcoffset() is None:
+        return when.replace(tzinfo=lpc.LONDON_TZ)
+    return when.astimezone(lpc.LONDON_TZ)
+
+
 def operating_day(now):
-    """The trial day `now` belongs to. Rolls over at DAY_START, not midnight."""
-    if now.time() >= DAY_START:
-        return now.date()
-    return now.date() - datetime.timedelta(days=1)
+    """The trial day `now` belongs to. Rolls over at DAY_START (02:00 London), not midnight."""
+    return lpc.operating_day_for(now)
 
 
 def load_state():
@@ -139,10 +146,10 @@ def _passes_from_rows(rows, day):
         if not ts:
             continue
         try:
-            when = datetime.datetime.fromisoformat(ts)
+            when = datetime.datetime.fromisoformat(ts.replace("Z", "+00:00"))
         except ValueError:
             continue
-        if when.date() == day:
+        if lpc.operating_day_for(when) == day:
             seen.add((row.get("execution_pass") or "").strip())
     return seen
 
@@ -159,12 +166,9 @@ def read_passes(day):
         return set(), f"history store unreadable: {type(exc).__name__}"
 
 
-def due_at(day, after, now):
-    """`after` o'clock on `day`, in `now`'s timezone when `now` has one."""
-    due = datetime.datetime.combine(day, after)
-    if now.tzinfo is not None:
-        due = due.replace(tzinfo=now.tzinfo)
-    return due
+def due_at(day, after, now=None):
+    """`after` o'clock on `day` in Europe/London."""
+    return datetime.datetime.combine(day, after, tzinfo=lpc.LONDON_TZ)
 
 
 def missing_passes(day, now, passes):
@@ -176,9 +180,10 @@ def missing_passes(day, now, passes):
     "00:30 >= 17:00" is false. The time-of-day compare that shipped first
     cleared a real miss at 00:05 on 10 Nov (pass_missing false recovery).
     """
+    now_london = _as_london(now)
     out = []
     for name, after in EXPECTED_PASSES:
-        if now >= due_at(day, after, now) and name not in passes:
+        if now_london >= due_at(day, after, now_london) and name not in passes:
             out.append((day, name, after))
     return out
 
@@ -233,12 +238,10 @@ def tracked_misses(state, now):
     if not stamp or rows or earlier:
         return rows, earlier
     try:
-        alerted_at = datetime.datetime.fromisoformat(str(stamp))
+        alerted_at = _as_london(datetime.datetime.fromisoformat(str(stamp).replace("Z", "+00:00")))
     except ValueError:
         earlier = {"count": 1, "first": "", "last": "", "names": []}
         return rows, earlier
-    if alerted_at.tzinfo is None and now.tzinfo is not None:
-        alerted_at = alerted_at.replace(tzinfo=now.tzinfo)
     alerted_day = operating_day(alerted_at)
     passes, err = read_passes(alerted_day)
     if err:
@@ -368,7 +371,11 @@ def paused_optimizer_jobs(path, override_path=None):
 
 
 def soc_state(env, entity=SOC_ENTITY):
-    """(value, hours_since_last_change, error)."""
+    """(value, hours_since_last_report, error).
+
+    Prefers HA 2024.4+ `last_reported` over `last_changed`/`last_updated` so a
+    healthy battery sitting on a 100% or reserve-floor plateau does not age out (#81).
+    """
     base = (env.get("HA_URL") or "").rstrip("/")
     token = env.get("HA_TOKEN")
     if not base or not token:
@@ -380,7 +387,7 @@ def soc_state(env, entity=SOC_ENTITY):
             payload = json.loads(res.read().decode("utf-8"))
     except Exception as exc:                          # noqa: BLE001 - reported, not raised
         return None, None, f"cannot read {entity}: {exc}"
-    last = payload.get("last_changed") or payload.get("last_updated")
+    last = payload.get("last_reported") or payload.get("last_changed") or payload.get("last_updated")
     age = None
     if last:
         try:
@@ -395,6 +402,53 @@ def soc_state(env, entity=SOC_ENTITY):
     except (TypeError, ValueError):
         value = None
     return value, age, None
+
+
+def sync_age_hours(now, db_path=None):
+    """Hours since `sync_state.last_good_at` in SQLite, or None if unavailable (#81)."""
+    try:
+        sync = ldb.sync_state(path=db_path) or {}
+    except Exception:                                 # noqa: BLE001 - falls back to HA timestamp
+        return None
+    raw = sync.get("last_good_at")
+    if not raw:
+        return None
+    last_dt = ldb.parse_ts(str(raw))
+    if last_dt is None:
+        return None
+    now_utc = _as_london(now).astimezone(datetime.UTC)
+    return max(0.0, (now_utc - last_dt).total_seconds() / 3600.0)
+
+
+def bms_held_state(env, *, db_path=None, day=None):
+    """Return (is_held, reason) from `soc_history.is_held` and HA `battery_comms` (#81)."""
+    try:
+        rows = ldb.soc_history_rows(operating_day=day, path=db_path)
+    except Exception:                                 # noqa: BLE001 - best-effort check
+        rows = []
+    if rows:
+        latest = rows[-1]
+        qual = str(latest.get("data_quality") or "").strip().upper()
+        if latest.get("is_held") == 1 or qual == "BMS_DOWN":
+            return True, "latest soc_history sample is marked held (BMS comms down)"
+
+    base = (env.get("HA_URL") or "").rstrip("/") if isinstance(env, dict) else ""
+    token = env.get("HA_TOKEN") if isinstance(env, dict) else None
+    if base and token:
+        req = urllib.request.Request(
+            f"{base}/api/states/{BMS_COMMS_ENTITY}",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=15) as res:
+                payload = json.loads(res.read().decode("utf-8"))
+        except Exception:                             # noqa: BLE001 - optional HA sensor
+            payload = None
+        if isinstance(payload, dict):
+            state_txt = str(payload.get("state") or "").strip().lower()
+            if state_txt == "failed":
+                return True, f"{BMS_COMMS_ENTITY} reports 'failed' (BMS comms failure)"
+    return False, None
 
 
 def fault_state_from_events(active, now):
@@ -440,12 +494,10 @@ def cached_fault(state, now):
     if not isinstance(raw, dict):
         return None
     try:
-        seen = datetime.datetime.fromisoformat(str(raw.get("observed_at") or ""))
+        seen = _as_london(datetime.datetime.fromisoformat(str(raw.get("observed_at") or "").replace("Z", "+00:00")))
     except ValueError:
         return None
-    if (seen.tzinfo is None) != (now.tzinfo is None):
-        seen = seen.replace(tzinfo=now.tzinfo)
-    age = (now - seen).total_seconds() / 3600.0
+    age = (_as_london(now) - seen).total_seconds() / 3600.0
     if age < 0 or age > FAULT_STATE_HOURS:
         return None
     return raw
@@ -471,9 +523,9 @@ def cleared_notice(previous):
 
 
 def check(now=None, env=None, paths=None, soc_reader=None, data_dir=None, jobs_file=None,
-          fault_reader=None, use_state=True):
+          fault_reader=None, use_state=True, bms_reader=None):
     """Return (alert_lines, conditions, state). The SoC and portal reads hit the network."""
-    now = now or datetime.datetime.now()
+    now = _as_london(now) if now is not None else datetime.datetime.now(lpc.LONDON_TZ)
     env = env if env is not None else load_ha_env()
     paths = paths or resolve_paths(data_dir, jobs_file)
     conditions = []
@@ -548,16 +600,27 @@ def check(now=None, env=None, paths=None, soc_reader=None, data_dir=None, jobs_f
     elif current:
         conditions.append(("pass_missing", [miss_line(d, name) for d, name, _ in current]))
 
-    value, age, soc_err = (soc_reader or soc_state)(env)
+    value, ha_age, soc_err = (soc_reader or soc_state)(env)
+    sync_age = sync_age_hours(now, db_path=paths.get("db"))
+    age = sync_age if sync_age is not None else ha_age
+    bms_held, bms_reason = (
+        bms_reader(env, db_path=paths.get("db"), day=day)
+        if bms_reader is not None
+        else bms_held_state(env, db_path=paths.get("db"), day=day)
+    )
     if soc_err:
         conditions.append(("soc_unreadable", [soc_err]))
     elif value is None:
         conditions.append(("soc_unreadable", [f"{SOC_ENTITY} has no numeric state"]))
     elif age is not None and age > STALE_HOURS:
         conditions.append(("soc_stale", [
-            f"battery SoC has not changed for {age:.1f}h "
+            f"sync telemetry stale for {age:.1f}h "
             f"(currently {value:.0f}%, alert threshold {STALE_HOURS:.0f}h)",
-            "a live battery moves; a frozen reading means the BMS link or the sync is dead"]))
+            "no fresh telemetry poll has landed; check ha_sync or the portal/HA link"]))
+    elif bms_held:
+        conditions.append(("soc_stale", [
+            f"battery SoC is held / BMS comms failed (currently {value:.0f}%): {bms_reason}",
+            "sync telemetry is polling, but the BMS link is reporting held/frozen SoC"]))
 
     faults = fault_context(faults_live)
 

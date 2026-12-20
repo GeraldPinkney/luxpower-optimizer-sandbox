@@ -517,3 +517,62 @@ def test_preflight_check_edge_cases_and_text_cli(tmp_path, capsys):
     assert code == 1
     assert "PREFLIGHT FAIL" in capsys.readouterr().out
 
+
+# --- Issue #90: missing/unparseable power_w must not coerce to 0.0 W ------------
+
+def test_read_soc_series_emits_none_for_missing_or_unparseable_power(tmp_path):
+    """#90: missing/unparseable power_w becomes None while legitimate 0.0 stays 0.0."""
+    log_file = tmp_path / "sync.jsonl"
+    lines = [
+        json.dumps({"event": "sync_run", "ts": "2026-11-29T01:00:00+00:00", "soc": 50}),
+        json.dumps({"event": "sync_run", "ts": "2026-11-29T02:00:00+00:00", "soc": 50, "power_w": "bad"}),
+        json.dumps({"event": "sync_run", "ts": "2026-11-29T03:00:00+00:00", "soc": 50, "power_w": None}),
+        json.dumps({"event": "sync_run", "ts": "2026-11-29T04:00:00+00:00", "soc": 50, "power_w": 0.0}),
+    ]
+    log_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    series = pf._read_soc_series(str(log_file))
+    assert [p["power_w"] for p in series] == [None, None, None, 0.0]
+
+
+def test_liveness_warns_on_flat_soc_with_majority_missing_power_while_keeping_report_ok():
+    """#90: flat SoC with >50% missing power_w -> WARN (Report.ok stays True); 0.0W stays OK."""
+    # >50% missing power_w over 8h -> WARN, Report.ok == True
+    missing_power_series = [
+        {"ts": f"2026-11-29T{h:02d}:00:00+00:00", "soc": 50.0, "power_w": None}
+        for h in range(1, 9)
+    ]
+    rep_missing = pf.evaluate(good_state(soc_series=missing_power_series), NOW)
+    assert rep_missing.ok is True
+    c_missing = by_key(rep_missing)["liveness"]
+    assert c_missing.status == "WARN"
+    assert "power_w" in c_missing.detail
+
+    # Legitimate 0.0W at rest over 8h -> OK
+    at_rest_series = [
+        {"ts": f"2026-11-29T{h:02d}:00:00+00:00", "soc": 50.0, "power_w": 0.0}
+        for h in range(1, 9)
+    ]
+    rep_rest = pf.evaluate(good_state(soc_series=at_rest_series), NOW)
+    assert rep_rest.ok is True
+    assert by_key(rep_rest)["liveness"].status == "OK"
+
+    # Flat SoC over 8h with active power despite some missing samples -> FAIL
+    active_frozen_series = [
+        {"ts": "2026-11-29T01:00:00+00:00", "soc": 50.0, "power_w": None},
+        {"ts": "2026-11-29T05:00:00+00:00", "soc": 50.0, "power_w": 350.0},
+        {"ts": "2026-11-29T09:00:00+00:00", "soc": 50.0, "power_w": 400.0},
+    ]
+    rep_frozen = pf.evaluate(good_state(soc_series=active_frozen_series), NOW)
+    assert rep_frozen.ok is False
+    assert by_key(rep_frozen)["liveness"].status == "FAIL"
+
+    # Moving SoC with all power_w missing -> still OK (SoC movement itself proves liveness)
+    moving_series = [
+        {"ts": "2026-11-29T01:00:00+00:00", "soc": 50.0, "power_w": None},
+        {"ts": "2026-11-29T08:00:00+00:00", "soc": 62.0, "power_w": None},
+    ]
+    rep_moving = pf.evaluate(good_state(soc_series=moving_series), NOW)
+    assert rep_moving.ok is True
+    assert by_key(rep_moving)["liveness"].status == "OK"
+

@@ -233,17 +233,15 @@ def yield_rows_from_lts(rows: list[dict]) -> list[dict]:
         mean_watts = float(mean)
         if not math.isfinite(mean_watts):
             raise ValueError(f"non-finite statistics mean at {row.get('start')!r}: {mean!r}")
-        end_dt = _parse_utc(row.get("end")) if row.get("end") is not None else None
-        coverage_s = int(round((end_dt - start_dt).total_seconds())) if end_dt is not None else 3600
         out.append({
             "timestamp": start_dt.astimezone(dt.UTC).isoformat(),
             "sample_source": "ha_lts",
             "operating_day": lpc.operating_day_for(start_dt).isoformat(),
             "inverter_sn": lpc.INVERTER_SERIAL,
             "yield_kwh": round(mean_watts / 1000.0, 6),
-            "held_sample_seconds": coverage_s,
+            "held_sample_seconds": None,
             "is_held": None,
-            "data_quality": "ha_lts",
+            "data_quality": "MEASURED",
         })
     return out
 
@@ -418,7 +416,7 @@ def _rows_from_history_samples(samples, slots: list[dt.datetime],
             "yield_kwh": round(float(kwh), 6),
             "held_sample_seconds": held_s,
             "is_held": is_held,
-            "data_quality": "ha_history",
+            "data_quality": "HELD" if is_held else "MEASURED",
         }
     return out
 

@@ -342,7 +342,10 @@ def test_persist_yield_for_day_from_injected_statistics_and_boundary_hours():
     ).isoformat()
     assert lts_boundary[2]["operating_day"] == "2026-11-15" and lts_boundary[2]["yield_kwh"] == 0.0
     assert all(
-        r["is_held"] is None and r["sample_source"] == "ha_lts" and r["held_sample_seconds"] == 3600
+        r["is_held"] is None
+        and r["sample_source"] == "ha_lts"
+        and r["held_sample_seconds"] is None
+        and r["data_quality"] == "MEASURED"
         for r in lts_boundary
     )
 
@@ -394,6 +397,8 @@ def test_persist_yield_for_day_auto_prefers_ha_history_and_computes_is_held():
         assert r["sample_source"] == "ha_lts"
         assert r["yield_kwh"] == 0.05
         assert r["is_held"] is None
+        assert r["held_sample_seconds"] is None
+        assert r["data_quality"] == "MEASURED"
 
     # Covered slot 8 came from ha_history (1.0 kWh, NOT 0.999 from LTS), is_held=0.
     r8 = by_ts[slots[8].isoformat()]
@@ -401,6 +406,7 @@ def test_persist_yield_for_day_auto_prefers_ha_history_and_computes_is_held():
     assert r8["yield_kwh"] == pytest.approx(1.0, abs=1e-6)
     assert r8["is_held"] == 0
     assert r8["held_sample_seconds"] == 0
+    assert r8["data_quality"] == "MEASURED"
 
     # Covered slot 9 came from ha_history held for the full hour, is_held=1.
     r9 = by_ts[slots[9].isoformat()]
@@ -408,6 +414,7 @@ def test_persist_yield_for_day_auto_prefers_ha_history_and_computes_is_held():
     assert r9["yield_kwh"] == pytest.approx(0.2, abs=1e-6)
     assert r9["is_held"] == 1
     assert r9["held_sample_seconds"] == 3600
+    assert r9["data_quality"] == "HELD"
 
     # Never both sources for the same timestamp in the table.
     con = ldb.connect()
@@ -674,7 +681,66 @@ def test_fetch_statistics_hourly_websocket_handshake_and_lazy_import(monkeypatch
     y_rows = sh.yield_rows_from_lts(rows)
     assert len(y_rows) == 1
     assert y_rows[0]["yield_kwh"] == 0.1234
-    assert y_rows[0]["held_sample_seconds"] == 3600
+    assert y_rows[0]["held_sample_seconds"] is None
+    assert y_rows[0]["is_held"] is None
+    assert y_rows[0]["data_quality"] == "MEASURED"
+
+
+def test_solar_history_data_quality_activates_charts_held_branch():
+    """#84: charts.py surfaces HELD for held ha_history days and MEASURED for normal/LTS days."""
+    from luxpower import charts
+
+    held_day = dt.date(2026, 11, 18)
+    normal_day = dt.date(2026, 11, 19)
+    lts_day = dt.date(2026, 11, 20)
+
+    # Day 1: single sample held across an entire hour -> data_quality == HELD
+    held_slots = live_shadow.operating_slots(held_day)
+    sh.persist_yield_for_day(
+        held_day,
+        source="ha_history",
+        samples=[(held_slots[10], 500.0), (held_slots[11], 0.0)],
+        env={},
+    )
+    # Day 2: 5-min samples across all slots -> every slot is_held=0 -> data_quality == MEASURED
+    norm_slots = live_shadow.operating_slots(normal_day)
+    sh.persist_yield_for_day(
+        normal_day,
+        source="ha_history",
+        samples=[
+            (slot + dt.timedelta(minutes=m), 500.0 if i == 10 else 0.0)
+            for i, slot in enumerate(norm_slots)
+            for m in range(0, 60, 5)
+        ],
+        env={},
+    )
+    # Day 3: ha_lts -> data_quality == MEASURED
+    lts_slots = live_shadow.operating_slots(lts_day)
+    sh.persist_yield_for_day(
+        lts_day,
+        source="ha_lts",
+        fetch_fn=lambda *a: [{"start": lts_slots[10].isoformat(), "end": lts_slots[11].isoformat(), "mean": 400.0}],
+        env={},
+    )
+
+    # Seed one Open-Meteo forecast row per day so charts.py distinguishes MEASURED vs HELD
+    # (without downgrading MEASURED to FIT_WARMUP).
+    for d, slot in ((held_day, held_slots[10]), (normal_day, norm_slots[10]), (lts_day, lts_slots[10])):
+        ldb.write("solar_forecast", [{
+            "generated_at": slot.astimezone(dt.UTC).isoformat(),
+            "target_ts": slot.astimezone(dt.UTC).isoformat(),
+            "operating_day": d.isoformat(),
+            "plane_group": "EW",
+            "model_source": "open-meteo",
+            "curve_kind": "raw",
+            "forecast_kwh": 0.4,
+        }])
+
+    history = charts.load_comparison_history(db_path=ldb.db_path(), today=lts_day)
+    by_day = {row["day"]: row for row in history["days"]}
+    assert by_day[held_day.isoformat()]["data_quality"] == "HELD"
+    assert by_day[normal_day.isoformat()]["data_quality"] == "MEASURED"
+    assert by_day[lts_day.isoformat()]["data_quality"] == "MEASURED"
 
 
 def test_yield_rows_for_day_handles_25h_and_23h_dst_days():

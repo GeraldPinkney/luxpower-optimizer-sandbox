@@ -9,12 +9,28 @@ The legacy suite was one linear narrative whose later cases depended on globals 
 on the state file earlier cases left behind. Each case here builds its own tree via
 the `heartbeat` fixture and re-establishes only the precondition it actually needs.
 """
+import datetime
 import os
 import sqlite3
 
 import pytest
-from heartbeat_harness import DAY, DAY1, EVENING, HEALTHY_JOBS, NOON, PAUSED_JOBS, at, both, morning, stale_soc
+from heartbeat_harness import (
+    DAY,
+    DAY1,
+    EVENING,
+    HEALTHY_JOBS,
+    NOON,
+    PAUSED_JOBS,
+    at,
+    both,
+    fault_closed,
+    fault_open,
+    healthy_soc,
+    morning,
+    stale_soc,
+)
 
+from luxpower import common as lpc
 from luxpower import db as ldb
 from luxpower import trial_heartbeat as hb
 
@@ -278,6 +294,153 @@ def test_no_state_flag_neither_reads_nor_writes_sqlite_heartbeat_state(heartbeat
                              "--data-dir", str(heartbeat.data),
                              "--jobs-file", str(heartbeat.jobs)])
     assert rc == 0
+
+
+# --- Issue #114: Europe/London timezone handling (host-TZ independent) ----------
+
+def test_london_operating_day_due_at_and_passes_from_rows_during_bst():
+    """#114: UTC-aware clocks and UTC-stamped rows evaluate in Europe/London, not host TZ."""
+    utc_0030 = datetime.datetime(2026, 7, 15, 0, 30, tzinfo=datetime.UTC)
+    utc_0130 = datetime.datetime(2026, 7, 15, 1, 30, tzinfo=datetime.UTC)
+    assert hb.operating_day(utc_0030) == datetime.date(2026, 7, 14)
+    assert hb.operating_day(utc_0130) == datetime.date(2026, 7, 15)
+
+    bst_day = datetime.date(2026, 7, 15)
+    due = hb.due_at(bst_day, datetime.time(4, 0), utc_0130)
+    assert due.tzinfo == lpc.LONDON_TZ
+    assert due.astimezone(datetime.UTC) == datetime.datetime(2026, 7, 15, 3, 0, tzinfo=datetime.UTC)
+
+    assert hb.missing_passes(bst_day, datetime.datetime(2026, 7, 15, 2, 45, tzinfo=datetime.UTC), set()) == []
+    due_misses = hb.missing_passes(bst_day, datetime.datetime(2026, 7, 15, 3, 15, tzinfo=datetime.UTC), set())
+    assert [name for _, name, _ in due_misses] == ["PASS_1_MORNING"]
+
+    rows = [
+        {"timestamp": "2026-07-15T23:30:00+00:00", "execution_pass": "PASS_2_EVENING"},
+        {"timestamp": "2026-07-16T01:30:00+00:00", "execution_pass": "PASS_1_MORNING"},
+        {"timestamp": "2026-07-15T00:30:00+01:00", "execution_pass": "PASS_1_MORNING"},
+    ]
+    assert hb._passes_from_rows(rows, datetime.date(2026, 7, 14)) == {"PASS_1_MORNING"}
+    assert hb._passes_from_rows(rows, datetime.date(2026, 7, 15)) == {"PASS_2_EVENING"}
+    assert hb._passes_from_rows(rows, datetime.date(2026, 7, 16)) == {"PASS_1_MORNING"}
+
+
+def test_check_defaults_now_to_london_timezone(heartbeat):
+    """#114: check(now=None) records an aware Europe/London timestamp in state."""
+    heartbeat.write_jobs(HEALTHY_JOBS)
+    _, _, state = hb.check(
+        now=None,
+        env={},
+        paths=heartbeat.paths,
+        soc_reader=healthy_soc,
+        fault_reader=fault_closed,
+    )
+    observed = datetime.datetime.fromisoformat(state["known_fault"]["observed_at"])
+    assert observed.tzinfo is not None
+
+
+# --- Issue #81: separate sync liveness from BMS frozen-SoC detection ------------
+
+def test_constant_100pct_plateau_with_fresh_sync_state_does_not_fire_soc_stale(heartbeat):
+    """#81: a battery held at 100% for >2h must not alert when sync_state.last_good_at is fresh."""
+    heartbeat.write_jobs(HEALTHY_JOBS)
+    seed_history(morning(DAY))
+    now = datetime.datetime(2026, 10, 19, 15, 0, tzinfo=lpc.LONDON_TZ)
+    fresh_poll = (now - datetime.timedelta(minutes=2)).astimezone(datetime.UTC).isoformat()
+    ldb.write("sync_state", {
+        "last_good_at": fresh_poll,
+        "last_good_soc": 100.0,
+        "consecutive_rejections": 0,
+        "alert_sent": False,
+    })
+    ldb.write("soc_history", [{
+        "timestamp": fresh_poll,
+        "sample_source": "ha_sync",
+        "operating_day": DAY.isoformat(),
+        "inverter_sn": "2232005016",
+        "physical_soc": 100.0,
+        "is_held": 0,
+        "data_quality": "OK",
+    }])
+
+    lines, conds, _ = heartbeat.run(now, soc=lambda _env: (100.0, 4.5, None))
+    assert not any(k == "soc_stale" for k, _ in conds), f"unexpected soc_stale on 100% plateau: {conds}"
+    assert lines == []
+
+
+def test_stale_sync_state_alerts_soc_stale_and_w000_suppresses_it(heartbeat):
+    """#81: stale sync_state.last_good_at triggers soc_stale even if HA age looks fresh; W000 suppresses."""
+    heartbeat.write_jobs(HEALTHY_JOBS)
+    seed_history(morning(DAY))
+    now = datetime.datetime(2026, 10, 19, 15, 0, tzinfo=lpc.LONDON_TZ)
+    stale_poll = (now - datetime.timedelta(hours=3, minutes=30)).astimezone(datetime.UTC).isoformat()
+    ldb.write("sync_state", {
+        "last_good_at": stale_poll,
+        "last_good_soc": 70.0,
+        "consecutive_rejections": 5,
+        "alert_sent": True,
+    })
+
+    lines, conds, _ = heartbeat.run(now, soc=healthy_soc, fault=fault_closed)
+    assert any(k == "soc_stale" for k, _ in conds)
+    assert any("soc_stale" in line for line in lines)
+
+    heartbeat.reset_state()
+    lines_w000, conds_w000, _ = heartbeat.run(now, soc=healthy_soc, fault=fault_open)
+    assert any(k == "soc_stale" for k, _ in conds_w000)
+    assert lines_w000 == []
+
+
+def test_bms_held_signal_in_soc_history_or_comms_sensor_alerts_without_w000_and_suppresses_with_w000(heartbeat):
+    """#81: fresh sync + BMS held (soc_history.is_held=1 or battery_comms='failed') alerts unless W000 open."""
+    heartbeat.write_jobs(HEALTHY_JOBS)
+    seed_history(morning(DAY))
+    now = datetime.datetime(2026, 10, 19, 15, 0, tzinfo=lpc.LONDON_TZ)
+    fresh_poll = (now - datetime.timedelta(minutes=2)).astimezone(datetime.UTC).isoformat()
+    ldb.write("sync_state", {
+        "last_good_at": fresh_poll,
+        "last_good_soc": 55.0,
+        "consecutive_rejections": 0,
+        "alert_sent": False,
+    })
+    ldb.write("soc_history", [{
+        "timestamp": fresh_poll,
+        "sample_source": "ha_sync",
+        "operating_day": DAY.isoformat(),
+        "inverter_sn": "2232005016",
+        "physical_soc": 55.0,
+        "is_held": 1,
+        "data_quality": "BMS_DOWN",
+    }])
+
+    lines, conds, _ = heartbeat.run(now, soc=healthy_soc, fault=fault_closed)
+    assert any(k == "soc_stale" for k, _ in conds)
+    assert any("soc_stale" in line for line in lines)
+
+    heartbeat.reset_state()
+    lines_w000, conds_w000, _ = heartbeat.run(now, soc=healthy_soc, fault=fault_open)
+    assert any(k == "soc_stale" for k, _ in conds_w000)
+    assert lines_w000 == []
+
+    heartbeat.reset_state()
+    ldb.write("soc_history", [{
+        "timestamp": (now - datetime.timedelta(minutes=1)).astimezone(datetime.UTC).isoformat(),
+        "sample_source": "ha_sync",
+        "operating_day": DAY.isoformat(),
+        "inverter_sn": "2232005016",
+        "physical_soc": 55.0,
+        "is_held": 0,
+        "data_quality": "OK",
+    }])
+    lines_comms, conds_comms, _ = hb.check(
+        now=now,
+        env={},
+        paths=heartbeat.paths,
+        soc_reader=healthy_soc,
+        fault_reader=fault_closed,
+        bms_reader=lambda _env, **_kw: (True, "sensor.luxpower_battery_comms reports 'failed'"),
+    )
+    assert any(k == "soc_stale" for k, _ in conds_comms)
+    assert any("soc_stale" in line for line in lines_comms)
 
 
 
