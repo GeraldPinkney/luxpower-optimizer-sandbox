@@ -18,15 +18,15 @@ jobs:
     name: verify (gates + tests)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up Python 3.13
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.13"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
         with:
           enable-cache: true
 
@@ -58,17 +58,17 @@ jobs:
     runs-on: ubuntu-latest
     needs: [verify]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
       - name: Compute short SHA
         id: sha
         run: echo "short=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Build local test image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           platforms: linux/amd64
@@ -210,6 +210,35 @@ jobs:
           except urllib.error.HTTPError as exc:
               assert exc.code == 405
               exc.close()
+
+          # 5b. Verify 503 unhealthy /health transition and HEALTHCHECK probe failure on stale sync_state (#96)
+          import datetime as dt
+          import sqlite3
+          import subprocess
+          import sys
+
+          stale = (dt.datetime.now(dt.UTC) - dt.timedelta(hours=2)).isoformat()
+          con = sqlite3.connect("/data/luxpower.db")
+          con.execute("UPDATE sync_state SET last_good_at = ?, updated_at = ?", (stale, stale))
+          con.commit()
+          con.close()
+
+          try:
+              urllib.request.urlopen("http://127.0.0.1:8080/health", timeout=3)
+              raise AssertionError("stale sync_state must return 503 on /health")
+          except urllib.error.HTTPError as exc:
+              assert exc.code == 503
+              body = json.loads(exc.read().decode("utf-8"))
+              assert body["ok"] is False
+              exc.close()
+
+          hc_probe = (
+              "import os, urllib.request; "
+              "port = (os.environ.get('LUXPOWER_STATUS_PORT') or '').strip() or '8080'; "
+              "urllib.request.urlopen(f'http://127.0.0.1:{port}/health', timeout=4).close()"
+          )
+          res = subprocess.run([sys.executable, "-c", hc_probe], check=False)
+          assert res.returncode != 0, "HEALTHCHECK probe must exit non-zero on HTTP 503"
           PY
 
           docker stop -t 10 luxpower-smoke
@@ -225,16 +254,16 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -255,7 +284,7 @@ jobs:
           echo "tags=${tags}" >> "$GITHUB_OUTPUT"
 
       - name: Build and push multi-arch OCI image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           platforms: linux/amd64,linux/arm64

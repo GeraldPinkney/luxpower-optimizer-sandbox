@@ -41,6 +41,8 @@ BIN_DIR = REPO_ROOT / "bin"
 DEFAULT_CRONTAB_FILE = str(REPO_ROOT / "config" / "crontab")
 DEFAULT_SUPERCRONIC_BIN = "supercronic"
 DEFAULT_SHUTDOWN_TIMEOUT_S = 45.0
+DEFAULT_ONESHOT_TIMEOUT_S = 300.0
+RUN_TIMEOUT_HEADROOM_S = 60.0
 
 
 def _contains_execute_flag(args: list[str]) -> bool:
@@ -98,10 +100,41 @@ def _normalize_child_crash_code(raw_rc: int) -> int:
     return 1
 
 
-def _run_child_once(argv: list[str]) -> int:
+def oneshot_timeout_s() -> float:
+    """Resolve one-shot child timeout (`LUXPOWER_ONESHOT_TIMEOUT_S`, default 300.0s) (#108)."""
+    raw = (os.environ.get("LUXPOWER_ONESHOT_TIMEOUT_S") or "").strip()
+    if not raw:
+        return DEFAULT_ONESHOT_TIMEOUT_S
     try:
-        proc = subprocess.run(argv, cwd=str(REPO_ROOT), check=False)
+        val = float(raw)
+    except ValueError as exc:
+        raise ValueError(f"LUXPOWER_ONESHOT_TIMEOUT_S must be a positive number: {raw!r}") from exc
+    if not math.isfinite(val) or val <= 0.0:
+        raise ValueError(f"LUXPOWER_ONESHOT_TIMEOUT_S must be > 0: {raw!r}")
+    return val
+
+
+def _run_child_once(argv: list[str], *, timeout: float | None = None) -> int:
+    try:
+        effective_timeout = oneshot_timeout_s() if timeout is None else float(timeout)
+    except ValueError as exc:
+        print(f"entrypoint: invalid configuration — {exc}", file=sys.stderr)
+        return 2
+    try:
+        proc = subprocess.run(argv, cwd=str(REPO_ROOT), check=False, timeout=effective_timeout)
         return int(proc.returncode)
+    except subprocess.TimeoutExpired:
+        print(
+            f"entrypoint: child {argv[0]!r} timed out after {effective_timeout:.1f}s",
+            file=sys.stderr,
+        )
+        lpc.log_event(
+            "ERROR",
+            "entrypoint_child_timeout",
+            argv0=argv[0] if argv else "",
+            timeout_s=round(effective_timeout, 2),
+        )
+        return 124
     except OSError as exc:
         print(f"entrypoint: failed to launch {argv[0]!r}: {exc}", file=sys.stderr)
         return 2
@@ -345,6 +378,26 @@ def _cmd_serve(extra: list[str]) -> int:
         print(f"entrypoint: crontab file missing at {crontab_path}", file=sys.stderr)
         return 2
 
+    try:
+        expected_tz = str(_job_runner.load_schedule()["timezone"]).strip()
+    except (OSError, ValueError) as exc:
+        print(f"entrypoint: schedule manifest unreadable — {exc}", file=sys.stderr)
+        return 2
+    actual_tz = (os.environ.get("TZ") or "").strip()
+    if actual_tz != expected_tz:
+        print(
+            f"entrypoint: refusing to start — TZ={actual_tz or '<unset>'!r} does not match "
+            f"schedule.json timezone {expected_tz!r}",
+            file=sys.stderr,
+        )
+        lpc.log_event(
+            "ERROR",
+            "entrypoint_tz_mismatch",
+            actual_tz=actual_tz or None,
+            expected_tz=expected_tz,
+        )
+        return 2
+
     delivery = _alerts.configured_delivery_channels()
     invalid_channels = delivery.get("invalid_channels") or []
     if invalid_channels:
@@ -423,8 +476,16 @@ def _cmd_run(extra: list[str]) -> int:
     cmd = [sys.executable, str(BIN_DIR / "job_runner.py")]
     if prune:
         cmd.append("--prune")
-    cmd.append(remaining[0])
-    return _run_child_once(cmd)
+    job_id = remaining[0]
+    cmd.append(job_id)
+    run_timeout: float | None = None
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+        manifest = _job_runner.load_schedule()
+        for job in manifest.get("jobs", ()):
+            if job.get("id") == job_id:
+                run_timeout = float(job["timeout_s"]) + RUN_TIMEOUT_HEADROOM_S
+                break
+    return _run_child_once(cmd, timeout=run_timeout)
 
 
 def _cmd_backup(extra: list[str]) -> int:

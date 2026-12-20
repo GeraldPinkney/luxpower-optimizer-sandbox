@@ -1,5 +1,6 @@
 # Generated from config/schedule.json (TZ=Europe/London) — do not edit by hand.
 # Verify sync: python3 bin/job_runner.py --check-crontab
+CRON_TZ=Europe/London
 */2 * * * * python3 bin/job_runner.py ha_sync
 */15 * * * * python3 bin/job_runner.py kitchen_solar_publish
 0 * * * * python3 bin/job_runner.py watch
