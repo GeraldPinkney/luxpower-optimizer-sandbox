@@ -480,6 +480,10 @@ def db_history_rows():
     return _ldb.history_rows()
 
 
+def db_history_table_rows():
+    return _ldb.history_table_rows()
+
+
 def db_trial_rows():
     return _ldb.trial_rows()
 
@@ -573,6 +577,7 @@ __all__ = [
     "data_dir",
     "db_heartbeat_state",
     "db_history_rows",
+    "db_history_table_rows",
     "db_mirror_audit",
     "db_mirror_heartbeat",
     "db_mirror_history",

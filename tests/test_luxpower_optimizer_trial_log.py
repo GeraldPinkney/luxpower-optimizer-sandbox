@@ -1118,3 +1118,105 @@ def test_evaluate_stamps_grading_version_and_expected_solar_raw_kwh(trial_csv, m
     assert stored["expected_solar_raw_kwh"] == pytest.approx(10.0, abs=0.001)
     assert grading and grading[-1]["grading_version"] == 2
     assert grading[-1]["expected_solar_raw_kwh"] == pytest.approx(10.0, abs=0.001)
+
+
+def test_evaluate_surfaces_non_measured_load_profile_source_in_notes(trial_csv, monkeypatch):
+    """#75: non-ha_history load_profile_source on optimizer_history surfaces in trial_log notes."""
+    from luxpower import db as ldb
+
+    day = datetime.date(2026, 11, 30)
+    local = t.lpc.LONDON_TZ
+    ldb.write("history", {
+        "timestamp": datetime.datetime.combine(day, datetime.time(2, 0), tzinfo=local).isoformat(),
+        "execution_pass": "PASS_1_MORNING",
+        "physical_soc": 40.0,
+        "virtual_soc": 40.0,
+        "expected_soc_1530": 55.0,
+        "solar_forecast_today_kwh": 10.0,
+        "solar_calibration_factor": 1.0,
+        "target_cutoff_soc": 40.0,
+        "ac_charge_action": "DISABLED",
+        "exportable_surplus_kwh": 0.0,
+        "export_target_watts": 0,
+        "arbitrage_viable": True,
+        "estimated_savings_gbp": 0.5,
+        "status": "DRY_RUN_SUCCESS",
+        "forecast_parser_version": str(t.lpc.FORECAST_PARSER_VERSION),
+        "load_profile_source": "static_default",
+    })
+    monkeypatch.setattr(
+        t, "fetch_history",
+        _healthy_ha_series(day, [(2, 0, 40.0), (15, 30, 56.0), (18, 0, 35.0)]),
+    )
+    row = t.evaluate({}, day, events=[])
+    assert "LOAD_PROFILE_STATIC_DEFAULT" in row["notes"]
+
+    # Measured ha_history must not clutter notes with a fallback marker.
+    day_ok = datetime.date(2026, 12, 1)
+    ldb.write("history", {
+        "timestamp": datetime.datetime.combine(day_ok, datetime.time(2, 0), tzinfo=local).isoformat(),
+        "execution_pass": "PASS_1_MORNING",
+        "physical_soc": 40.0,
+        "virtual_soc": 40.0,
+        "expected_soc_1530": 55.0,
+        "solar_forecast_today_kwh": 10.0,
+        "solar_calibration_factor": 1.0,
+        "target_cutoff_soc": 40.0,
+        "ac_charge_action": "DISABLED",
+        "exportable_surplus_kwh": 0.0,
+        "export_target_watts": 0,
+        "arbitrage_viable": True,
+        "estimated_savings_gbp": 0.5,
+        "status": "DRY_RUN_SUCCESS",
+        "forecast_parser_version": str(t.lpc.FORECAST_PARSER_VERSION),
+        "load_profile_source": "ha_history",
+    })
+    monkeypatch.setattr(
+        t, "fetch_history",
+        _healthy_ha_series(day_ok, [(2, 0, 40.0), (15, 30, 56.0), (18, 0, 35.0)]),
+    )
+    row_ok = t.evaluate({}, day_ok, events=[])
+    assert "LOAD_PROFILE_" not in row_ok["notes"]
+
+    # PASS_1 measured + PASS_2 partial fallback -> surfaces PASS_2 fallback tag in notes.
+    day_p2 = datetime.date(2026, 12, 2)
+    ldb.write("history", {
+        "timestamp": datetime.datetime.combine(day_p2, datetime.time(2, 0), tzinfo=local).isoformat(),
+        "execution_pass": "PASS_1_MORNING",
+        "physical_soc": 40.0,
+        "virtual_soc": 40.0,
+        "expected_soc_1530": 55.0,
+        "solar_forecast_today_kwh": 10.0,
+        "solar_calibration_factor": 1.0,
+        "target_cutoff_soc": 40.0,
+        "ac_charge_action": "DISABLED",
+        "exportable_surplus_kwh": 0.0,
+        "export_target_watts": 0,
+        "arbitrage_viable": True,
+        "estimated_savings_gbp": 0.5,
+        "status": "DRY_RUN_SUCCESS",
+        "forecast_parser_version": str(t.lpc.FORECAST_PARSER_VERSION),
+        "load_profile_source": "ha_history",
+    })
+    ldb.write("history", {
+        "timestamp": datetime.datetime.combine(day_p2, datetime.time(15, 30), tzinfo=local).isoformat(),
+        "execution_pass": "PASS_2_EVENING",
+        "physical_soc": 56.0,
+        "virtual_soc": 55.0,
+        "solar_forecast_today_kwh": 10.0,
+        "target_cutoff_soc": None,
+        "ac_charge_action": "DISABLED",
+        "exportable_surplus_kwh": 1.0,
+        "export_target_watts": 333,
+        "arbitrage_viable": True,
+        "estimated_savings_gbp": 0.1,
+        "status": "DRY_RUN_SUCCESS",
+        "forecast_parser_version": str(t.lpc.FORECAST_PARSER_VERSION),
+        "load_profile_source": "ha_partial_default",
+    })
+    monkeypatch.setattr(
+        t, "fetch_history",
+        _healthy_ha_series(day_p2, [(2, 0, 40.0), (15, 30, 56.0), (18, 0, 35.0)]),
+    )
+    row_p2 = t.evaluate({}, day_p2, events=[])
+    assert "LOAD_PROFILE_HA_PARTIAL_DEFAULT" in row_p2["notes"]

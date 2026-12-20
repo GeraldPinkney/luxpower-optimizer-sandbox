@@ -143,3 +143,64 @@ def test_load_profile_defaults_to_europe_london_during_bst(monkeypatch):
     profile = opt.get_historical_load_profile({}, days=1, now=now_utc)
     assert profile[15] == pytest.approx(2.0, abs=0.01)
     assert profile[14] == opt.DEFAULT_HOURLY_LOAD_KWH[14]
+
+
+def test_load_profile_return_detail_reports_provenance_and_logs_warnings(monkeypatch):
+    """#75: return_detail=True reports ha_history / ha_partial_default / static_default + WARNING log."""
+    events: list[tuple[str, str, dict]] = []
+    monkeypatch.setattr(
+        opt.lpc,
+        "log_event",
+        lambda level, event, **fields: events.append((level, event, fields)),
+    )
+
+    # 1. All 24 hours measured -> ha_history, no fallback warning.
+    full_day = []
+    for h in range(24):
+        full_day.append((_at(1, h, 0), 500.0))
+        full_day.append((_at(1, h, 30), 500.0))
+    _samples(monkeypatch, full_day)
+    prof_full, src_full = opt.get_historical_load_profile({}, days=1, now=NOW, tz=LONDON, return_detail=True)
+    assert src_full == "ha_history"
+    assert all(v == pytest.approx(0.5, abs=0.01) for v in prof_full.values())
+    assert not any(ev == "load_profile_fallback" for _, ev, _ in events)
+
+    # Default return_detail=False preserves plain dict[int, float] return for existing callers.
+    assert isinstance(opt.get_historical_load_profile({}, days=1, now=NOW, tz=LONDON), dict)
+
+    # 2. Partial hours measured -> ha_partial_default + WARNING event.
+    events.clear()
+    _samples(monkeypatch, [(_at(1, 10, 0), 1000.0), (_at(1, 10, 30), 1000.0)])
+    prof_part, src_part = opt.get_historical_load_profile({}, days=1, now=NOW, tz=LONDON, return_detail=True)
+    assert src_part == "ha_partial_default"
+    assert prof_part[10] == pytest.approx(1.0, abs=0.01)
+    assert prof_part[11] == opt.DEFAULT_HOURLY_LOAD_KWH[11]
+    assert any(lvl == "WARNING" and ev == "load_profile_fallback" and f.get("source") == "ha_partial_default"
+               for lvl, ev, f in events)
+
+    # 3. Empty samples -> static_default + WARNING event.
+    events.clear()
+    _samples(monkeypatch, [])
+    prof_empty, src_empty = opt.get_historical_load_profile({}, days=1, now=NOW, tz=LONDON, return_detail=True)
+    assert src_empty == "static_default"
+    assert prof_empty == dict(opt.DEFAULT_HOURLY_LOAD_KWH)
+    assert any(lvl == "WARNING" and ev == "load_profile_fallback" and f.get("source") == "static_default"
+               for lvl, ev, f in events)
+
+    # 4. HA exception -> static_default + WARNING event.
+    events.clear()
+    monkeypatch.setattr(opt.lpc, "fetch_history", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("ha timeout")))
+    prof_err, src_err = opt.get_historical_load_profile({}, days=1, now=NOW, tz=LONDON, return_detail=True)
+    assert src_err == "static_default"
+    assert prof_err == dict(opt.DEFAULT_HOURLY_LOAD_KWH)
+    assert any(lvl == "WARNING" and ev == "load_profile_fallback" and f.get("source") == "static_default"
+               for lvl, ev, f in events)
+
+    # 5. Insufficient samples (< 2 per hour across all 24h) -> static_default (not ha_partial_default) + WARNING event.
+    events.clear()
+    _samples(monkeypatch, [(_at(1, 10, 0), 1000.0)])  # only 1 sample -> 0 integrated hours
+    prof_sparse, src_sparse = opt.get_historical_load_profile({}, days=1, now=NOW, tz=LONDON, return_detail=True)
+    assert src_sparse == "static_default"
+    assert prof_sparse == dict(opt.DEFAULT_HOURLY_LOAD_KWH)
+    assert any(lvl == "WARNING" and ev == "load_profile_fallback" and f.get("source") == "static_default"
+               for lvl, ev, f in events)

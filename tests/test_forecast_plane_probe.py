@@ -36,6 +36,24 @@ def test_curve_accumulates_duplicate_hour_stamps():
     assert probe.curve_for_day(r, DAY) == {10: 1000.0}
 
 
+def test_curve_watts_fallback_derives_interval_width_for_subhourly_stamps():
+    """#119: 30-min watts-only stamps must multiply by 0.5h, not assume 1.0h per stamp."""
+    r = {
+        "wh_period": {},
+        "watts": {
+            "2026-10-20T10:00:00+01:00": 1000,
+            "2026-10-20T10:30:00+01:00": 1000,
+            "2026-10-20T11:00:00+01:00": 2000,
+            "2026-10-20T11:30:00+01:00": 2000,
+        },
+    }
+    assert probe.curve_for_day(r, DAY) == {10: 1000.0, 11: 2000.0}
+
+    # Single-stamp watts fallback still defaults to 1.0 h.
+    single = {"wh_period": {}, "watts": {"2026-10-20T10:00:00+01:00": 900}}
+    assert probe.curve_for_day(single, DAY) == {10: 900.0}
+
+
 def test_entries_falls_back_to_the_planner_without_an_explicit_fetch(monkeypatch):
     """The planner import inside _entries() is local, so probe-first import stays legal (P-72)."""
     from luxpower import optimizer as opt

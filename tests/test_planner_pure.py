@@ -207,7 +207,7 @@ def test_plan_pass1_and_pass2_return_structured_outcomes_and_warnings() -> None:
         "timestamp": "2026-11-17T02:00:35+00:00",
         "code_version": "testsha",
         "physical_soc": 22.0,
-        "virtual_state": {"virtual_soc_1530": 38.0},
+        "virtual_state": {"virtual_soc_1530": 38.0, "last_update": "2026-11-17T02:00:35+00:00"},
         "previous_virtual_end_of_day": 24.0,
         "import_offpeak_p": 14.608,
         "export_peak_p": 29.005,
@@ -287,8 +287,8 @@ def test_pass1_skips_offpeak_load_debit_when_charging_and_debits_when_disabled()
         allowlist=opt.WRITE_ALLOWLIST,
     )
     assert p1.record["ac_charge_action"] == "DISABLED"
-    # 02:00-15:59 drain = (3*1.0 + 11*0.1) / 0.92 = 4.4565 kWh -> 8.0 - 4.4565 = 3.5435 kWh -> 35.4%
-    assert p1.record["expected_soc_1530"] == pytest.approx(35.4, abs=0.2)
+    # 02:00-15:30 drain (#98: half-weight hour 15) = (3*1.0 + 10.5*0.1) / 0.92 = 4.4022 kWh -> 8.0 - 4.4022 = 3.5978 kWh -> 36.0%
+    assert p1.record["expected_soc_1530"] == pytest.approx(36.0, abs=0.1)
 
 
 def test_pass1_caps_offpeak_ac_charge_at_inverter_power_limit() -> None:
@@ -353,6 +353,455 @@ def test_pass1_covers_overnight_22_to_02_and_avoids_wasteful_charge_after_midday
     assert p1_high.record["feasible"] is False
     assert p1_high.record["ac_charge_action"] == "DISABLED"
     assert p1_high.record["target_cutoff_soc"] == 70.0
+
+
+# --- 5c. Wave 1 physics & semantics (#98, #71, #72, #56, #73, #68, #69, #75, #119) ---
+
+def _pass2_ctx(**overrides: object) -> dict:
+    ctx: dict = {
+        "mode": "PASS_2_EVENING",
+        "dry_run": True,
+        "operating_day": datetime.date(2026, 11, 17),
+        "timestamp": "2026-11-17T15:30:05+00:00",
+        "code_version": "testsha",
+        "physical_soc": 80.0,
+        "virtual_state": {
+            "virtual_soc_1530": 80.0,
+            "last_update": "2026-11-17T02:00:35+00:00",
+        },
+        "previous_virtual_end_of_day": 40.0,
+        "import_offpeak_p": 14.608,
+        "export_peak_p": 29.005,
+        "load_profile": {h: 0.3 for h in range(24)},
+        "solar_forecast": {h: 0.0 for h in range(24)},
+        "forecast_detail": {"entries": {}},
+        "raw_forecast_kwh": 0.0,
+        "solar_factor": 1.0,
+        "calibration_days": 0,
+        "calibration_source": "insufficient_days",
+        "total_solar_today": 0.0,
+        "min_buffer_kwh": 2.0,
+        "forced_discharge_reserve": 45.0,
+    }
+    ctx.update(overrides)
+    return ctx
+
+
+def test_simulate_morning_to_1530_uses_half_weight_hour_15() -> None:
+    """#98: hours 5..14 integrate at weight 1.0 and hour 15 integrates at weight 0.5."""
+    # Case 1: Net surplus in hour 15 (+2.0 kWh) on a non-saturating day.
+    # Start 50% (5.0 kWh), zero solar/load h=5..14, h=15 net = +2.0 kWh.
+    # Half-weight: 5.0 + 0.5 * 2.0 * 0.94 = 5.94 kWh -> 59.4%. (Full hour would give 68.8%.)
+    load_zero = {h: 0.0 for h in range(24)}
+    solar_h15 = {h: (2.0 if h == 15 else 0.0) for h in range(24)}
+    assert planner.simulate_morning_to_1530(50.0, solar_h15, load_zero, 1.0, 2.0) == 59.4
+
+    # Case 2: Net deficit in hour 15 (-1.84 kWh) on a non-clamping day.
+    # Half-weight: 5.0 - (0.5 * 1.84 / 0.92) = 4.0 kWh -> 40.0%. (Full hour would give 30.0%.)
+    solar_zero = {h: 0.0 for h in range(24)}
+    load_h15 = {h: (1.84 if h == 15 else 0.0) for h in range(24)}
+    assert planner.simulate_morning_to_1530(50.0, solar_zero, load_h15, 1.0, 2.0) == 40.0
+
+
+def test_simulate_morning_to_1530_clamps_at_zero_and_tracks_deficit_kwh() -> None:
+    """#71: morning sim drops below 20% buffer to 0.0% physical floor and reports deficit_kwh."""
+    solar_zero = {h: 0.0 for h in range(24)}
+
+    # Drops into 10% (below 20% reserve buffer, above 0% physical): no physical deficit, not clamped at 20%!
+    # Start 30% (3.0 kWh), load 0.184 kWh/h for 10.5h (h=5..14 + 0.5*15) -> 10.5 * 0.2 = 2.1 kWh DC -> 0.9 kWh = 9.0%.
+    load_mild = {h: 0.184 for h in range(24)}
+    soc_mild, deficit_mild = planner.simulate_morning_to_1530_with_deficit(30.0, solar_zero, load_mild, 1.0, 2.0)
+    assert soc_mild == 9.0
+    assert deficit_mild == 0.0
+    assert planner.simulate_morning_to_1530(30.0, solar_zero, load_mild, 1.0, 2.0) == 9.0
+
+    # Exhausts battery completely -> clamps at 0.0% and records exact DC deficit_kwh.
+    # Start 20% (2.0 kWh), load 0.92 kWh/h for 10.5h -> 10.5 kWh DC drain -> 8.5 kWh deficit.
+    load_heavy = {h: 0.92 for h in range(24)}
+    soc_empty, deficit_heavy = planner.simulate_morning_to_1530_with_deficit(20.0, solar_zero, load_heavy, 1.0, 2.0)
+    assert soc_empty == 0.0
+    assert deficit_heavy == pytest.approx(8.5, abs=0.001)
+
+    # Recovery case: exhausts battery in early morning (deficit > 0), then midday solar recharges above 0%.
+    # Start 10% (1.0 kWh). h=5,6 load=0.92 (2.0 kWh DC drain -> 1.0 kWh deficit, v_bat=0.0).
+    # h=12 solar=4.0, load=0 -> v_bat = 4.0 * 0.94 = 3.76 kWh = 37.6%. Deficit must remain 1.0 kWh!
+    load_early = {h: (0.92 if h in (5, 6) else 0.0) for h in range(24)}
+    solar_midday = {h: (4.0 if h == 12 else 0.0) for h in range(24)}
+    soc_rec, deficit_rec = planner.simulate_morning_to_1530_with_deficit(10.0, solar_midday, load_early, 1.0, 2.0)
+    assert soc_rec == 37.6
+    assert deficit_rec == pytest.approx(1.0, abs=0.001)
+
+    # plan_pass1 on infeasible low-solar day exposes expected_soc_1530 < 20% and deficit_kwh > 0 on plan.
+    infeasible_solar = {h: (0.1 if 10 <= h <= 14 else 0.0) for h in range(24)}
+    infeasible_load = {h: (1.8 if 16 <= h <= 21 else 0.9) for h in range(24)}
+    p1_infeas = planner.plan_pass1(
+        _pass1_ctx(
+            physical_soc=22.0,
+            solar_forecast=infeasible_solar,
+            load_profile=infeasible_load,
+            raw_forecast_kwh=0.5,
+            total_solar_today=0.5,
+        ),
+        forecast_parser_version=3,
+        allowlist=opt.WRITE_ALLOWLIST,
+    )
+    assert p1_infeas.plan["expected_soc_1530"] < 20.0
+    assert p1_infeas.plan["expected_soc_1530"] == 2.4 or p1_infeas.plan["expected_soc_1530"] >= 0.0
+    # Extreme infeasible low-start day forces battery to 0% before 15:30 -> deficit_kwh > 0.
+    p1_zero = planner.plan_pass1(
+        _pass1_ctx(
+            physical_soc=5.0,
+            solar_forecast=solar_zero,
+            load_profile={h: 1.0 for h in range(24)},
+        ),
+        forecast_parser_version=3,
+        allowlist=opt.WRITE_ALLOWLIST,
+    )
+    assert p1_zero.plan["expected_soc_1530"] == 0.0
+    assert p1_zero.plan["deficit_kwh"] > 0.0
+
+    # Feasible day reports deficit_kwh == 0.0.
+    p1_ok = planner.plan_pass1(
+        _pass1_ctx(physical_soc=80.0, load_profile={h: 0.1 for h in range(24)}, solar_forecast=solar_zero),
+        forecast_parser_version=3,
+        allowlist=opt.WRITE_ALLOWLIST,
+    )
+    assert p1_ok.plan["deficit_kwh"] == 0.0
+
+
+def test_pass1_computes_arbitrage_viable_from_tariffs() -> None:
+    """#72: PASS_1 arbitrage_viable must reflect is_arbitrage_profitable, not literal True."""
+    solar = {h: 0.0 for h in range(24)}
+    load = {h: 0.3 for h in range(24)}
+
+    p1_prof = planner.plan_pass1(
+        _pass1_ctx(import_offpeak_p=14.608, export_peak_p=29.005, solar_forecast=solar, load_profile=load),
+        forecast_parser_version=3,
+        allowlist=opt.WRITE_ALLOWLIST,
+    )
+    assert p1_prof.record["arbitrage_viable"] is True
+
+    # Unprofitable: 15.0 * 0.8648 = 12.972 < 16.088
+    p1_unprof = planner.plan_pass1(
+        _pass1_ctx(import_offpeak_p=16.088, export_peak_p=15.0, solar_forecast=solar, load_profile=load),
+        forecast_parser_version=3,
+        allowlist=opt.WRITE_ALLOWLIST,
+    )
+    assert p1_unprof.record["arbitrage_viable"] is False
+    assert p1_unprof.record["estimated_savings_gbp"] < 0.0
+
+    # Exact break-even: export * ETA_RTL == import -> False (strict >)
+    breakeven_export = 16.088 / planner.ETA_RTL
+    p1_even = planner.plan_pass1(
+        _pass1_ctx(import_offpeak_p=16.088, export_peak_p=breakeven_export, solar_forecast=solar, load_profile=load),
+        forecast_parser_version=3,
+        allowlist=opt.WRITE_ALLOWLIST,
+    )
+    assert p1_even.record["arbitrage_viable"] is False
+
+
+@pytest.mark.parametrize(
+    "virtual_state",
+    [
+        {},
+        {"virtual_soc_1530": None, "last_update": "2026-11-17T02:00:35+00:00"},
+        {"virtual_soc_1530": 60.0},  # missing last_update
+        {"virtual_soc_1530": 60.0, "last_update": "2026-11-16T02:00:35+00:00"},  # prior day
+        {"virtual_soc_1530": 60.0, "last_update": "2026-11-17T01:59:00+00:00"},  # pre-02:00 -> prior operating day
+        {"virtual_soc_1530": 60.0, "last_update": "not-a-timestamp"},  # malformed timestamp
+    ],
+)
+def test_pass2_degrades_safely_when_twin_state_missing_or_stale(virtual_state: dict) -> None:
+    """#56 + #73: missing/stale PASS_1 twin yields degraded status, None drift/expected, feasible=False, valid reserve."""
+    for dry_run, expected_status in [(True, "DRY_RUN_DEGRADED_NO_TWIN"), (False, "EXECUTED_DEGRADED_NO_TWIN")]:
+        p2 = planner.plan_pass2(
+            _pass2_ctx(dry_run=dry_run, physical_soc=85.0, virtual_state=virtual_state),
+            forecast_parser_version=3,
+            allowlist=opt.WRITE_ALLOWLIST,
+        )
+        assert p2.record["status"] == expected_status
+        assert p2.plan["status"] == expected_status
+        assert p2.record["virtual_soc"] == 85.0
+        assert p2.record["soc_drift_percent"] is None
+        assert p2.record["calibration_event"] is False
+        assert p2.plan["expected_soc_1530"] is None
+        assert p2.next_virtual_state["last_calibration_drift_percent"] is None
+        assert p2.record["feasible"] is False
+        assert p2.plan["feasible"] is False
+        assert p2.plan["forced_discharge_reserve_soc"] == 45.0
+        assert p2.record["exportable_surplus_kwh"] > 0.0
+        assert any("TWIN" in w.upper() for w in p2.warnings)
+
+
+def test_pass2_twin_accepts_same_operating_day_across_bst() -> None:
+    """#56: 01:05 UTC in July is 02:05 BST (same operating day), so twin is valid."""
+    p2 = planner.plan_pass2(
+        _pass2_ctx(
+            operating_day=datetime.date(2026, 7, 15),
+            timestamp="2026-07-15T14:30:05+00:00",
+            physical_soc=80.0,
+            virtual_state={"virtual_soc_1530": 78.0, "last_update": "2026-07-15T01:05:00+00:00"},
+        ),
+        forecast_parser_version=3,
+        allowlist=opt.WRITE_ALLOWLIST,
+    )
+    assert p2.record["status"] == "DRY_RUN_SUCCESS"
+    assert p2.record["soc_drift_percent"] == 2.0
+    assert p2.plan["expected_soc_1530"] == 78.0
+    assert p2.record["feasible"] is True
+
+
+def test_pass2_computes_feasibility_and_stops_overloading_target_cutoff_soc() -> None:
+    """#73: PASS_2 feasible reflects evening coverage + twin validity; target_cutoff_soc is None."""
+    # Sufficient 15:30 SoC (80% = 8.0 kWh) vs 10h * 0.3 kWh / 0.92 = 3.261 kWh DC + 2.0 buffer = 5.261 kWh -> feasible.
+    p2_ok = planner.plan_pass2(
+        _pass2_ctx(physical_soc=80.0, virtual_state={"virtual_soc_1530": 80.0, "last_update": "2026-11-17T02:00:35+00:00"}),
+        forecast_parser_version=3,
+        allowlist=opt.WRITE_ALLOWLIST,
+    )
+    assert p2_ok.record["feasible"] is True
+    assert p2_ok.plan["feasible"] is True
+    assert p2_ok.record["target_cutoff_soc"] is None
+    assert p2_ok.plan["target_cutoff_soc"] is None
+
+    # Insufficient 15:30 SoC (45% = 4.5 kWh) vs 5.261 kWh required -> infeasible.
+    p2_short = planner.plan_pass2(
+        _pass2_ctx(physical_soc=45.0, virtual_state={"virtual_soc_1530": 45.0, "last_update": "2026-11-17T02:00:35+00:00"}),
+        forecast_parser_version=3,
+        allowlist=opt.WRITE_ALLOWLIST,
+    )
+    assert p2_short.record["feasible"] is False
+    assert p2_short.plan["feasible"] is False
+    assert p2_short.record["target_cutoff_soc"] is None
+    assert p2_short.plan["target_cutoff_soc"] is None
+
+
+def test_pass2_virtual_soc_end_of_day_is_stateful_and_floor_aware() -> None:
+    """#68: virtual_soc_end_of_day varies realistically across non-export, floor-capped export, and deficit days."""
+    # Demand 16:00-02:00 = 10h * 0.184 = 1.84 kWh AC -> 2.0 kWh DC.
+    load = {h: 0.184 for h in range(24)}
+    solar = {h: 0.0 for h in range(24)}
+
+    # 1. Non-exporting surplus day (unprofitable tariff): eval_soc=80% (8.0 kWh), exported_dc=0 -> 6.0 kWh = 60.0%.
+    p2_no_exp = planner.plan_pass2(
+        _pass2_ctx(
+            dry_run=True,
+            physical_soc=80.0,
+            virtual_state={"virtual_soc_1530": 80.0, "last_update": "2026-11-17T02:00:35+00:00"},
+            load_profile=load,
+            solar_forecast=solar,
+            import_offpeak_p=16.088,
+            export_peak_p=15.0,
+            forced_discharge_reserve=45.0,
+        ),
+        forecast_parser_version=3,
+        allowlist=opt.WRITE_ALLOWLIST,
+    )
+    assert p2_no_exp.plan["export_worthwhile"] is False
+    assert p2_no_exp.next_virtual_state["virtual_soc_end_of_day"] == 60.0
+
+    # 2. Dry-run floor-capped export day: eval_soc=95% (9.5 kWh), exportable=5.5 kWh, device cap=70% -> exported_dc=2.5 kWh
+    #    remaining = 9.5 - 2.5 - 2.0 = 5.0 kWh -> 50.0% (NOT collapsed to 20.0%).
+    p2_dry_cap = planner.plan_pass2(
+        _pass2_ctx(
+            dry_run=True,
+            physical_soc=95.0,
+            virtual_state={"virtual_soc_1530": 95.0, "last_update": "2026-11-17T02:00:35+00:00"},
+            load_profile=load,
+            solar_forecast=solar,
+            forced_discharge_reserve=45.0,
+        ),
+        forecast_parser_version=3,
+        allowlist=opt.WRITE_ALLOWLIST,
+    )
+    assert p2_dry_cap.plan["export_worthwhile"] is True
+    assert p2_dry_cap.next_virtual_state["virtual_soc_end_of_day"] == 50.0
+
+    # 3. Live reserve-capped export day: dry_run=False, reserve=45% -> floor_cap_dc=5.0 kWh (< 5.5 exportable)
+    #    remaining = 9.5 - 5.0 - 2.0 = 2.5 kWh -> 25.0%.
+    p2_live_cap = planner.plan_pass2(
+        _pass2_ctx(
+            dry_run=False,
+            physical_soc=95.0,
+            virtual_state={"virtual_soc_1530": 95.0, "last_update": "2026-11-17T02:00:35+00:00"},
+            load_profile=load,
+            solar_forecast=solar,
+            forced_discharge_reserve=45.0,
+        ),
+        forecast_parser_version=3,
+        allowlist=opt.WRITE_ALLOWLIST,
+    )
+    assert p2_live_cap.next_virtual_state["virtual_soc_end_of_day"] == 25.0
+
+    # 4. Evening deficit day: eval_soc=15% (1.5 kWh) vs 2.0 kWh DC demand -> clamps at physical 0.0%, not 20.0%.
+    p2_deficit = planner.plan_pass2(
+        _pass2_ctx(
+            dry_run=True,
+            physical_soc=15.0,
+            virtual_state={"virtual_soc_1530": 15.0, "last_update": "2026-11-17T02:00:35+00:00"},
+            load_profile=load,
+            solar_forecast=solar,
+            forced_discharge_reserve=45.0,
+        ),
+        forecast_parser_version=3,
+        allowlist=opt.WRITE_ALLOWLIST,
+    )
+    assert p2_deficit.next_virtual_state["virtual_soc_end_of_day"] == 0.0
+
+    # 5. Reserve higher than 70% device cap (reserve=85%): dry-run respects 85% reserve, not 70%.
+    #    eval_soc=95% (9.5 kWh), floor_cap_dc=9.5-8.5=1.0 kWh, remaining = 9.5 - 1.0 - 2.0 = 6.5 kWh -> 65.0%.
+    p2_high_res = planner.plan_pass2(
+        _pass2_ctx(
+            dry_run=True,
+            physical_soc=95.0,
+            virtual_state={"virtual_soc_1530": 95.0, "last_update": "2026-11-17T02:00:35+00:00"},
+            load_profile=load,
+            solar_forecast=solar,
+            forced_discharge_reserve=85.0,
+        ),
+        forecast_parser_version=3,
+        allowlist=opt.WRITE_ALLOWLIST,
+    )
+    assert p2_high_res.next_virtual_state["virtual_soc_end_of_day"] == 65.0
+
+    # 6. Calibration event (valid twin, drift > 5%) re-anchors to physical_soc (95%, not 50%) and stays feasible.
+    p2_cal = planner.plan_pass2(
+        _pass2_ctx(
+            dry_run=True,
+            physical_soc=95.0,
+            virtual_state={"virtual_soc_1530": 50.0, "last_update": "2026-11-17T02:00:35Z"},
+            load_profile=load,
+            solar_forecast=solar,
+            forced_discharge_reserve=45.0,
+        ),
+        forecast_parser_version=3,
+        allowlist=opt.WRITE_ALLOWLIST,
+    )
+    assert p2_cal.record["status"] == "CALIBRATED_DRY_RUN_SUCCESS"
+    assert p2_cal.record["feasible"] is True
+    assert p2_cal.record["virtual_soc"] == 95.0
+    assert p2_cal.next_virtual_state["virtual_soc_end_of_day"] == 50.0
+
+
+def test_pass2_emits_export_worthwhile_and_propagates_load_profile_source() -> None:
+    """#69 + #75: PASS_2 emits export_worthwhile bool; both passes carry load_profile_source."""
+    p1 = planner.plan_pass1(
+        _pass1_ctx(load_profile_source="static_default"),
+        forecast_parser_version=3,
+        allowlist=opt.WRITE_ALLOWLIST,
+    )
+    assert p1.plan["load_profile_source"] == "static_default"
+    assert p1.record["load_profile_source"] == "static_default"
+
+    p2_prof = planner.plan_pass2(
+        _pass2_ctx(load_profile_source="ha_partial_default"),
+        forecast_parser_version=3,
+        allowlist=opt.WRITE_ALLOWLIST,
+    )
+    assert p2_prof.plan["export_worthwhile"] is True
+    assert p2_prof.plan["load_profile_source"] == "ha_partial_default"
+    assert p2_prof.record["load_profile_source"] == "ha_partial_default"
+
+    # Unprofitable tariff with large surplus -> export_worthwhile False, watts 0.
+    p2_unprof = planner.plan_pass2(
+        _pass2_ctx(import_offpeak_p=16.088, export_peak_p=15.0),
+        forecast_parser_version=3,
+        allowlist=opt.WRITE_ALLOWLIST,
+    )
+    assert p2_unprof.record["exportable_surplus_kwh"] > planner.MIN_EXPORTABLE_KWH
+    assert p2_unprof.plan["export_worthwhile"] is False
+    assert p2_unprof.record["export_target_watts"] == 0
+
+
+def test_parse_forecast_entries_watts_fallback_derives_subhourly_interval_width() -> None:
+    """#119: sub-hourly watts-only stamps use dt_hours from consecutive timestamps (not 1h)."""
+    day = datetime.date(2026, 11, 17)
+    spec = {"entries": ["E1"], "forecast_scale": 1.0, "cap_w": None}
+
+    # 30-minute watts stamps (no wh_period): 10:00=1000W, 10:30=1000W -> 1.0 kWh; 11:00=2000W, 11:30=2000W -> 2.0 kWh.
+    entries_30m = [
+        (
+            "E1",
+            {
+                "wh_period": {},
+                "watts": {
+                    "2026-11-17T10:00:00+00:00": 1000,
+                    "2026-11-17T10:30:00+00:00": 1000,
+                    "2026-11-17T11:00:00+00:00": 2000,
+                    "2026-11-17T11:30:00+00:00": 2000,
+                },
+            },
+        )
+    ]
+    hourly_30m, _ = planner.parse_forecast_entries(entries_30m, day, "EW", spec)
+    assert hourly_30m == {10: 1.0, 11: 2.0}
+
+    # 15-minute watts stamps: 4 x 1200W at 0.25h each -> 1.2 kWh.
+    entries_15m = [
+        (
+            "E1",
+            {
+                "wh_period": {},
+                "watts": {
+                    "2026-11-17T12:00:00+00:00": 1200,
+                    "2026-11-17T12:15:00+00:00": 1200,
+                    "2026-11-17T12:30:00+00:00": 1200,
+                    "2026-11-17T12:45:00+00:00": 1200,
+                },
+            },
+        )
+    ]
+    hourly_15m, _ = planner.parse_forecast_entries(entries_15m, day, "EW", spec)
+    assert hourly_15m == {12: 1.2}
+
+    # Multi-day payload: tomorrow's 07:00 stamp must NOT stretch today's last 16:30 stamp past 0.5h.
+    entries_multiday = [
+        (
+            "E1",
+            {
+                "wh_period": {},
+                "watts": {
+                    "2026-11-17T16:00:00+00:00": 1000,
+                    "2026-11-17T16:30:00+00:00": 1000,
+                    "2026-11-18T07:00:00+00:00": 1000,
+                },
+            },
+        )
+    ]
+    hourly_md, _ = planner.parse_forecast_entries(entries_multiday, day, "EW", spec)
+    assert hourly_md == {16: 1.0}
+
+    # Multi-hour gap on same day (10:00 -> 13:00 = 3h gap) caps dt_hours at 1.0h instead of 3x inflation.
+    entries_gap = [
+        (
+            "E1",
+            {
+                "wh_period": {},
+                "watts": {
+                    "2026-11-17T10:00:00+00:00": 1000,
+                    "2026-11-17T13:00:00+00:00": 1000,
+                },
+            },
+        )
+    ]
+    hourly_gap, _ = planner.parse_forecast_entries(entries_gap, day, "EW", spec)
+    assert hourly_gap == {10: 1.0, 13: 1.0}
+
+    # Mixed wh_period + watts: wh_period wins where present, watts-only uses derived dt_hours.
+    entries_mixed = [
+        (
+            "E1",
+            {
+                "wh_period": {"2026-11-17T10:00:00+00:00": 600},
+                "watts": {
+                    "2026-11-17T10:00:00+00:00": 1000,
+                    "2026-11-17T10:30:00+00:00": 1000,
+                },
+            },
+        )
+    ]
+    hourly_mixed, _ = planner.parse_forecast_entries(entries_mixed, day, "EW", spec)
+    assert hourly_mixed == {10: 1.1}  # 0.6 kWh from wh_period + 0.5 kWh from 10:30 watts*0.5h
 
 
 # --- 6. Backward compatibility & untouched WRITE_ALLOWLIST --------------------

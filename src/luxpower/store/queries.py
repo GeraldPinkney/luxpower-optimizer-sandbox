@@ -96,6 +96,19 @@ def history_rows(path: str | None = None, *, min_schema_version: int | None = No
     )
 
 
+def history_table_rows(
+    path: str | None = None,
+    *,
+    min_schema_version: int | None = None,
+) -> list[dict[str, Any]]:
+    """Full `optimizer_history` table rows ordered chronologically (includes v7 columns beyond v_optimizer_history_csv)."""
+    return _query(
+        lambda con: _conn._rows(con, "select * from optimizer_history order by timestamp asc, run_id asc"),
+        path,
+        min_schema_version=min_schema_version,
+    )
+
+
 def reserve_by_day(path: str | None = None, *, min_schema_version: int | None = None) -> dict[str, Any]:
     """operating_day -> forced_discharge_reserve_soc for the PASS_2 row, straight from the table."""
 

@@ -140,6 +140,10 @@ def history_rows(path: str | None = None) -> list[dict[str, Any]]:
     return _queries.history_rows(path, min_schema_version=MIN_SCHEMA_VERSION)
 
 
+def history_table_rows(path: str | None = None) -> list[dict[str, Any]]:
+    return _queries.history_table_rows(path, min_schema_version=MIN_SCHEMA_VERSION)
+
+
 def reserve_by_day(path: str | None = None) -> dict[str, Any]:
     return _queries.reserve_by_day(path, min_schema_version=MIN_SCHEMA_VERSION)
 
@@ -204,7 +208,7 @@ __all__ = [
     "PHASE2_SCHEMA_PATH", "SCHEMA_PATH", "SCHEMA_V4_PATH", "SCHEMA_V5_PATH", "SCHEMA_V6_PATH",
     "SCHEMA_V7_PATH", "SCHEMA_VERSION", "SOURCES", "Path", "backup_db", "coerce_flag",
     "coerce_float", "coerce_int", "connect", "connect_readonly", "db_path", "ensure_schema",
-    "forecast_curve", "heartbeat_state", "history_rows", "import_all", "import_audit",
+    "forecast_curve", "heartbeat_state", "history_rows", "history_table_rows", "import_all", "import_audit",
     "import_heartbeat", "import_history", "import_phase2", "import_sync_state", "import_trial",
     "import_virtual_state", "insert_audit", "insert_job_run", "migrate_v4", "migrate_v5",
     "migrate_v6", "migrate_v7", "mirror", "mutes", "operating_day", "parity", "parse_ts",
@@ -220,9 +224,7 @@ __all__ = [
 
 
 if __name__ == "__main__":
-    # Migration entry point. There is no other production path to ensure_schema now
-    # that the one-off ETL tools are retired, so a store that is behind must be
-    # brought forward deliberately, with the caller taking the backup first.
+    # Migration entry point (only production path to ensure_schema; back up first).
     import argparse
 
     parser = argparse.ArgumentParser(description="LuxPower store schema migration")
@@ -230,15 +232,13 @@ if __name__ == "__main__":
     parser.add_argument("--db", default=None, help="store path (default: LUXPOWER_DB or logs/luxpower.db)")
     parser.add_argument("--create", action="store_true", help="create the store if it does not exist")
     args = parser.parse_args()
-
     target = db_path(args.db)
     if not os.path.exists(target) and not args.create:
         print(f"refusing: no store at {target} (pass --create to make one)", file=sys.stderr)
         raise SystemExit(2)
     _con = connect(target)
     try:
-        before = schema_version(_con)
-        print(f"{target}: schema v{before}")
+        print(f"{target}: schema v{schema_version(_con)}")
         if args.action == "migrate":
             ensure_schema(_con)
             print(f"{target}: schema v{schema_version(_con)} (expected v{SCHEMA_VERSION})")

@@ -207,6 +207,7 @@ def test_clean_drill_multi_parameter_and_wmanage_readonly_client_integration():
 
     plan = fresh_plan("pass2_dry_run_calibration_event")
     plan["exportable_surplus_kwh"] = 3.2
+    plan["export_worthwhile"] = True
     plan["forced_discharge_reserve_soc"] = 60.0
     cs = s2.build_change_set(plan, initial)
 

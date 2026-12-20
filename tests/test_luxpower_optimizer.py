@@ -628,3 +628,73 @@ def test_bin_optimizer_exits_nonzero_on_api_timeout_fallback(monkeypatch):
     assert mod.main(["PASS_1_MORNING"]) == 0
     assert charts_called == [True]
 
+
+def test_pass2_degraded_no_twin_skips_target_soc_sensor_and_persists_load_source(tmp_path, monkeypatch):
+    """#56 + #73 + #75 integration: stale twin logs WARNING, skips target_soc HA sensor, persists load_profile_source."""
+    from luxpower import db as ldb
+
+    monkeypatch.setattr(lpo, "create_timestamped_backup", lambda *a, **k: None)
+    monkeypatch.setattr(lpo, "load_ha_env", lambda *a, **k: {"HA_URL": "http://ha.invalid", "HA_TOKEN": "t"})
+    monkeypatch.setattr(lpo, "fetch_physical_soc", lambda env: 75.0)
+    monkeypatch.setattr(
+        lpo,
+        "load_virtual_state",
+        lambda *a, **k: {"virtual_soc_1530": 60.0, "last_update": "2026-11-16T02:00:35+00:00"},
+    )
+    monkeypatch.setattr(
+        lpo,
+        "get_live_tariffs",
+        lambda *a, **k: {"import_offpeak_p": 14.608, "export_peak_p": 29.005, "import_peak_p": 34.08},
+    )
+    monkeypatch.setattr(
+        lpo,
+        "get_historical_load_profile",
+        lambda env, return_detail=False, **k: (
+            ({h: 0.3 for h in range(24)}, "static_default") if return_detail else {h: 0.3 for h in range(24)}
+        ),
+    )
+    monkeypatch.setattr(
+        lpo,
+        "get_hourly_solar_forecast",
+        lambda env, return_detail=False, **k: ({h: 0.0 for h in range(24)}, {"entries": {}}),
+    )
+    monkeypatch.setattr(lpo, "solar_calibration_factor", lambda *a, **k: (1.0, 0, "insufficient_days"))
+
+    published: list[tuple[str, object]] = []
+    monkeypatch.setattr(lpo, "update_ha_sensor", lambda env, ent, state, attrs=None: published.append((ent, state)) or True)
+    events: list[tuple[str, str, dict]] = []
+    monkeypatch.setattr(lpo.lpc, "log_event", lambda lvl, ev, **f: events.append((lvl, ev, f)))
+    plan_path = tmp_path / "plan.json"
+    monkeypatch.setattr(lpo, "PLAN_FILE", str(plan_path))
+
+    rec = lpo.run_optimization(
+        mode="PASS_2_EVENING",
+        dry_run=True,
+        now=datetime.datetime(2026, 11, 17, 15, 30, 5, tzinfo=datetime.UTC),
+    )
+
+    assert rec["status"] == "DRY_RUN_DEGRADED_NO_TWIN"
+    assert rec["soc_drift_percent"] is None
+    assert rec["target_cutoff_soc"] is None
+    assert rec["load_profile_source"] == "static_default"
+
+    # #73: PASS_2 must NOT overwrite sensor.luxpower_optimizer_target_soc
+    published_entities = [ent for ent, _ in published]
+    assert "sensor.luxpower_optimizer_target_soc" not in published_entities
+    assert "sensor.luxpower_optimizer_status" in published_entities
+
+    # #56: WARNING log event emitted on missing/stale twin
+    assert any(lvl == "WARNING" and ev == "pass2_degraded_no_twin" for lvl, ev, _ in events)
+
+    # #75: load_profile_source persisted to both plan JSON and SQLite optimizer_history
+    plan_data = json.loads(plan_path.read_text(encoding="utf-8"))
+    assert plan_data["load_profile_source"] == "static_default"
+    assert plan_data["target_cutoff_soc"] is None
+    assert plan_data["expected_soc_1530"] is None
+
+    stored = ldb.history_table_rows()[-1]
+    assert stored["status"] == "DRY_RUN_DEGRADED_NO_TWIN"
+    assert stored["soc_drift_percent"] is None
+    assert stored["target_cutoff_soc"] is None
+    assert stored["load_profile_source"] == "static_default"
+
