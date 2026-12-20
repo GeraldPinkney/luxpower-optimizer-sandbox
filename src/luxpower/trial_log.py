@@ -78,6 +78,46 @@ def export_floor_percent(plan_reserve=None, device_limit=lpo.DEVICE_FORCED_DISCH
     return max(plan_reserve or 0, device_limit or lpo.FORCED_DISCHARGE_MIN_SOC_PERCENT)
 
 
+def expected_arbitrage_cash_gbp(
+    p1: dict[str, Any] | None,
+    p2: dict[str, Any] | None,
+    eff_export_kwh: float | None,
+    tariffs: dict[str, float],
+) -> tuple[float | None, float | None]:
+    """Return `(expected_raw_gbp, expected_effective_gbp)` without P1+P2 double-counting (#67).
+
+    - `expected_raw_gbp`: PASS_2's `estimated_savings_gbp` when present (PASS_2
+      refines the same day's arbitrage cycle once 15:30 SoC is known), falling back
+      to PASS_1's `estimated_savings_gbp` only when PASS_2 is absent.
+    - `expected_effective_gbp`: when floor-capped AC export `eff_export_kwh` is
+      known, prices delivered AC peak export minus the off-peak AC import required
+      to supply it (`eff_export_kwh / ETA_RTL`), avoiding the double application of
+      `ETA_DISCHARGE` caused by passing `eff_export_kwh` back into `arbitrage_savings_gbp()`.
+    """
+    p2_gbp = fnum(p2, "estimated_savings_gbp")
+    p1_gbp = fnum(p1, "estimated_savings_gbp")
+    if p2_gbp is not None:
+        expected_raw: float | None = round(p2_gbp, 2)
+    elif p1_gbp is not None:
+        expected_raw = round(p1_gbp, 2)
+    else:
+        expected_raw = None
+
+    if eff_export_kwh is None:
+        expected_eff: float | None = None
+    else:
+        eff_val = float(eff_export_kwh)
+        expected_eff = round(
+            (
+                eff_val * tariffs["export_peak_p"]
+                - (eff_val / lpo.ETA_RTL) * tariffs["import_offpeak_p"]
+            )
+            / 100.0,
+            2,
+        )
+    return expected_raw, expected_eff
+
+
 def null_unscored_fields(row):
     """Clear derived score columns on a FAULTED day; raw provenance stays populated."""
     for col in UNSCORED_FIELDS:
@@ -336,7 +376,7 @@ def read_logged_row(day):
     return matches[-1] if matches else None
 
 
-def report_logged_day(day):
+def report_logged_day(day, *, gate=None):
     """Re-report an operating day that is already in the CSV. True if it was there.
 
     The daily cron message is the operator's only view of the trial, and the row
@@ -347,7 +387,7 @@ def report_logged_day(day):
     row = read_logged_row(day)
     if not row:
         return False
-    report(row, day, None)
+    report(row, day, None, gate=gate)
     return True
 
 
@@ -362,14 +402,17 @@ def fetch_portal_events():
     return _fetch_portal_events()
 
 
-def evaluate(env, day, force=False, events=None):
+def evaluate(env, day, force=False, events=None, *, return_gate=False):
     """Score one operating day: the planner's published expectation against what HA recorded.
     """
     if already_logged(day) and not force:
-        if report_logged_day(day):
-            return None
+        gate = stage1_gate() if return_gate else None
+        existing = read_logged_row(day)
+        if existing:
+            report(existing, day, None, gate=gate)
+            return (existing, gate) if return_gate else None
         print(f"{day} already logged - nothing to do.")
-        return None
+        return (None, gate) if return_gate else None
 
     local = lpc.LONDON_TZ
     day_start, day_end = lpc.window_bounds(day, DAY_START_HOUR, DAY_START_HOUR + 24, tz=local)
@@ -464,11 +507,14 @@ def evaluate(env, day, force=False, events=None):
         eval_soc = fnum(p2, "expected_soc_1530")
     floor = export_floor_percent(ldb.reserve_by_day().get(day.isoformat()))
     expected_export_effective = lpo.effective_export_kwh(expected_export, eval_soc, floor)
-    expected_savings = None
-    for r in (p1, p2):
-        v = fnum(r, "estimated_savings_gbp")
-        if v is not None:
-            expected_savings = (expected_savings or 0.0) + v
+    expected_savings, expected_savings_effective = expected_arbitrage_cash_gbp(
+        p1, p2, expected_export_effective, tariffs
+    )
+    graded_expected_cash = (
+        expected_savings_effective
+        if expected_savings_effective is not None
+        else expected_savings
+    )
 
     # Realised cash flow of the strategy itself: peak export revenue minus
     # off-peak energy bought in by the morning charge pass.
@@ -548,8 +594,8 @@ def evaluate(env, day, force=False, events=None):
         "expected_savings_gbp": round(expected_savings, 2) if expected_savings is not None else None,
         "actual_cash_gbp": actual_cash,
         "cash_err_gbp": (
-            round(actual_cash - expected_savings, 2)
-            if (actual_cash is not None and expected_savings is not None)
+            round(actual_cash - graded_expected_cash, 2)
+            if (actual_cash is not None and graded_expected_cash is not None)
             else None
         ),
         "peak_import_kwh": actual_import_peak,
@@ -570,8 +616,9 @@ def evaluate(env, day, force=False, events=None):
     if quality == "FAULTED":
         null_unscored_fields(row)
     append_row(row)
-    report(row, day, actual_cons)
-    return row
+    gate = stage1_gate()
+    report(row, day, actual_cons, gate=gate)
+    return (row, gate) if return_gate else row
 
 
 def as_bool(v):
@@ -706,7 +753,7 @@ def data_quality_for(liveness_status):
     return "MEASURED" if liveness_status == "MEASURED" else "FAULTED"
 
 
-def report(row, day, actual_cons=None):
+def report(row, day, actual_cons=None, *, gate=None):
     """Print the day's human-readable report and the Stage 1 gate line.
 
     `actual_cons` is None when re-reporting a stored row, which cannot carry a
@@ -750,11 +797,14 @@ def report(row, day, actual_cons=None):
     if not row.get("forecast_parser_version"):
         print("NOTE: this day's forecast came from the pre-fix parser (v1); its "
               "forecast numbers are not comparable with later days.")
-    ok, considered, detail = stage1_gate()
-    verdict = (f"UNREADABLE - {ok}/{GATE_DAYS} but no day can count yet" if considered == 0
-               else f"{ok}/{GATE_DAYS} days within {GATE_MAX_SOC_ERR_PTS:.0f} pts")
+    ok, considered, detail = gate if gate is not None else stage1_gate()
+    verdict = (
+        f"UNREADABLE - 0/0 days within {GATE_MAX_SOC_ERR_PTS:.0f} pts (gate needs {GATE_DAYS})"
+        if considered == 0
+        else f"{ok}/{considered} days within {GATE_MAX_SOC_ERR_PTS:.0f} pts (gate needs {GATE_DAYS})"
+    )
     print(f"stage1_gate: {verdict} (considering {considered}: "
-          f"{'; '.join(detail) if detail else 'no parser-v2 days yet'})")
+          f"{'; '.join(detail) if detail else 'no qualifying days yet'})")
     if row["notes"]:
         print(f"Notes: {row['notes']}")
 
@@ -768,10 +818,24 @@ def main(day=None, force=False, ha_env_file=None):
         lpc.log_event("ERROR", "trial_log_credentials_missing")
         return 1
     try:
-        row = evaluate(env, day, force=force)
-        lpc.log_event("INFO", "trial_log_run", day=str(day), force=force,
-                      quality=row.get("quality") if isinstance(row, dict) else None,
-                      stage1_gate=row.get("stage1_gate") if isinstance(row, dict) else None)
+        row, gate = evaluate(env, day, force=force, return_gate=True)
+        gate_payload = None
+        if gate is not None:
+            ok, considered, _detail = gate
+            gate_payload = {
+                "ok": ok,
+                "considered": considered,
+                "required": GATE_DAYS,
+                "passed": considered >= GATE_DAYS and ok >= GATE_DAYS,
+            }
+        lpc.log_event(
+            "INFO",
+            "trial_log_run",
+            day=str(day),
+            force=force,
+            quality=row.get("data_quality") if isinstance(row, dict) else None,
+            stage1_gate=gate_payload,
+        )
         return 0
     except Exception as e:
         print(f"FAIL: trial harness error for {day}: {e}", file=sys.stderr)
