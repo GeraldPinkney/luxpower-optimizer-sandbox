@@ -252,3 +252,22 @@ def test_ro_helpers_handle_spaces_and_special_chars_via_rfc_uri(tmp_path):
     assert _version(path) == ldb.SCHEMA_VERSION
     assert "expected_soc_1530" in _view_columns(path)
 
+
+def test_version_subcommand_opens_store_readonly(tmp_path):
+    """#117: `python -m luxpower.db version` must succeed on a read-only database."""
+    path = _store_at(tmp_path, ldb.SCHEMA_VERSION)
+    # Switch to DELETE journal mode so no -shm/-wal creation is needed on a 0o444 dir/file.
+    con = sqlite3.connect(path)
+    try:
+        con.execute("pragma journal_mode = DELETE")
+        con.commit()
+    finally:
+        con.close()
+    os.chmod(path, 0o444)
+    try:
+        res = _run("version", "--db", path)
+        assert res.returncode == 0, res.stderr
+        assert f"schema v{ldb.SCHEMA_VERSION}" in res.stdout
+    finally:
+        os.chmod(path, 0o644)
+
