@@ -1,4 +1,4 @@
-"""SQLite schema version inspection and idempotent v2 -> v7 migrations."""
+"""SQLite schema version inspection and idempotent v2 -> v8 migrations."""
 
 from __future__ import annotations
 
@@ -17,7 +17,8 @@ SCHEMA_V4_PATH = os.path.join(HERE, "docs", "db", "schema_v4.sql")
 SCHEMA_V5_PATH = os.path.join(HERE, "docs", "db", "schema_v5.sql")
 SCHEMA_V6_PATH = os.path.join(HERE, "docs", "db", "schema_v6.sql")
 SCHEMA_V7_PATH = os.path.join(HERE, "docs", "db", "schema_v7.sql")
-SCHEMA_VERSION = 7
+SCHEMA_V8_PATH = os.path.join(HERE, "docs", "db", "schema_v8.sql")
+SCHEMA_VERSION = 8
 MIN_SCHEMA_VERSION = 2
 
 
@@ -198,6 +199,63 @@ def migrate_v7(
     return changed
 
 
+def migrate_v8(
+    con: sqlite3.Connection,
+    *,
+    schema_version_max: int | None = None,
+    schema_v8_path: str | None = None,
+) -> int:
+    """Bring the store to v8: Option A full operating-day bill-delta columns (#123).
+
+    Idempotent on purpose: each column is added only when absent, existing v1/v2
+    `trial_log.grading_version` values are preserved (so the v3 Stage 1 gate
+    isolates earlier cohorts), and `schema_v8.sql` refreshes `v_trial_grading`
+    without altering frozen `v_trial_csv` or `v_optimizer_history_csv`.
+    """
+    max_ver = SCHEMA_VERSION if schema_version_max is None else schema_version_max
+    v8_path = SCHEMA_V8_PATH if schema_v8_path is None else schema_v8_path
+    cur_ver = schema_version(con)
+    if cur_ver > max_ver:
+        raise RuntimeError(f"database is schema v{cur_ver}, code is at v{max_ver}")
+    if not os.path.exists(v8_path):
+        raise RuntimeError(f"missing schema file: {v8_path}")
+
+    migrations = (
+        ("optimizer_history", "expected_bill_delta_gbp", "REAL"),
+        ("trial_log", "expected_bill_delta_gbp", "REAL"),
+        ("trial_log", "actual_bill_gbp", "REAL"),
+        ("trial_log", "baseline_bill_gbp", "REAL"),
+        ("trial_log", "bill_delta_gbp", "REAL"),
+        ("post_analysis", "expected_bill_delta_gbp", "REAL"),
+        ("post_analysis", "actual_bill_gbp", "REAL"),
+        ("post_analysis", "baseline_bill_gbp", "REAL"),
+        ("post_analysis", "bill_delta_gbp", "REAL"),
+    )
+    changed = 0
+    cols_by_table: dict[str, set[str]] = {}
+    for table, col, col_type in migrations:
+        if table not in cols_by_table:
+            cols_by_table[table] = {row[1] for row in con.execute(f"pragma table_info({table})")}
+        if col not in cols_by_table[table]:
+            con.execute(f"alter table {table} add column {col} {col_type}")
+            cols_by_table[table].add(col)
+            changed = 1
+
+    con.executescript(Path(v8_path).read_text(encoding="utf-8"))
+
+    if cur_ver < 8:
+        con.execute("pragma user_version = 8")
+        with contextlib.suppress(sqlite3.Error):
+            con.execute(
+                "insert or ignore into schema_migration (version, applied_at, description)"
+                " values (8, ?, 'Option A full operating-day bill-delta columns (#123)')",
+                (dt.datetime.now(dt.UTC).isoformat(),),
+            )
+        changed = 1
+    con.commit()
+    return changed
+
+
 def ensure_schema(
     con: sqlite3.Connection,
     *,
@@ -208,8 +266,9 @@ def ensure_schema(
     schema_v5_path: str | None = None,
     schema_v6_path: str | None = None,
     schema_v7_path: str | None = None,
+    schema_v8_path: str | None = None,
 ) -> None:
-    """Apply the schema files, base first, then the v4, v5, v6, and v7 migrations.
+    """Apply the schema files, base first, then the v4, v5, v6, v7, and v8 migrations.
 
     All schema scripts are idempotent (IF NOT EXISTS), so re-running upgrades an
     older store to the current version without touching existing rows.
@@ -230,3 +289,4 @@ def ensure_schema(
         con.executescript(Path(v5_path).read_text(encoding="utf-8"))
     migrate_v6(con, schema_version_max=schema_version_max, schema_v6_path=schema_v6_path)
     migrate_v7(con, schema_version_max=schema_version_max, schema_v7_path=schema_v7_path)
+    migrate_v8(con, schema_version_max=schema_version_max, schema_v8_path=schema_v8_path)

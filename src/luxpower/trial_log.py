@@ -419,27 +419,21 @@ def evaluate(env, day, force=False, events=None, *, return_gate=False):
     solar_start, solar_end = lpc.window_bounds(day, 0, 24, tz=local)
     p15_30 = datetime.datetime.combine(day, datetime.time(15, 30), tzinfo=local)
     peak_start, peak_end = lpc.window_bounds(day, PEAK_WINDOW[0], PEAK_WINDOW[1], tz=local)
-    offpeak_start, offpeak_end = lpc.window_bounds(
-        day, lpc.OFFPEAK_WINDOW[0], lpc.OFFPEAK_WINDOW[1], tz=local
-    )
 
     p1, p2, fallback_only_passes = _select_day_expectations(_history_rows(), day)
     tariffs = tariff_for(day)
 
     soc_hist = fetch_history(env, ENTITY_SOC, solar_start, day_end)
-    solar_hist = fetch_history(env, ENTITY_SOLAR, solar_start, solar_end)
-    cons_hist = fetch_history(env, ENTITY_CONSUMPTION, solar_start, solar_end)
-    exp_hist = fetch_history(env, ENTITY_EXPORT, peak_start, peak_end)
-    exp_day_hist = fetch_history(env, ENTITY_EXPORT, solar_start, solar_end)
-    imp_hist = fetch_history(env, ENTITY_IMPORT, peak_start, peak_end)
-    imp_off_hist = fetch_history(env, ENTITY_IMPORT, offpeak_start, offpeak_end)
+    solar_hist = fetch_history(env, ENTITY_SOLAR, solar_start, day_end)
+    cons_hist = fetch_history(env, ENTITY_CONSUMPTION, solar_start, day_end)
+    exp_hist = fetch_history(env, ENTITY_EXPORT, solar_start, day_end)
+    imp_hist = fetch_history(env, ENTITY_IMPORT, solar_start, day_end)
 
     actual_solar, held_solar = integrate_kwh(solar_hist, solar_start, solar_end)
     actual_cons, held_cons = integrate_kwh(cons_hist, solar_start, solar_end)
     actual_export, held_export_peak = integrate_kwh(exp_hist, peak_start, peak_end)
-    actual_export_day, held_export_day = integrate_kwh(exp_day_hist, solar_start, solar_end)
+    actual_export_day, _ = integrate_kwh(exp_hist, solar_start, solar_end)
     actual_import_peak, held_import_peak = integrate_kwh(imp_hist, peak_start, peak_end)
-    offpeak_import, off_gap = integrate_kwh(imp_off_hist, offpeak_start, offpeak_end)
 
     actual_soc_1530 = value_at(soc_hist, p15_30)
     min_soc_evening = min_value_between(soc_hist, peak_start, day_end)
@@ -465,10 +459,8 @@ def evaluate(env, day, force=False, events=None, *, return_gate=False):
         [
             ("SOLAR", solar_hist),
             ("CONSUMPTION", cons_hist),
-            ("EXPORT_PEAK", exp_hist),
-            ("EXPORT_DAY", exp_day_hist),
-            ("IMPORT_PEAK", imp_hist),
-            ("IMPORT_OFFPEAK", imp_off_hist),
+            ("EXPORT", exp_hist),
+            ("IMPORT", imp_hist),
         ],
         cons_hist=cons_hist,
         held_cons_s=held_cons,
@@ -507,26 +499,24 @@ def evaluate(env, day, force=False, events=None, *, return_gate=False):
         eval_soc = fnum(p2, "expected_soc_1530")
     floor = export_floor_percent(ldb.reserve_by_day().get(day.isoformat()))
     expected_export_effective = lpo.effective_export_kwh(expected_export, eval_soc, floor)
-    expected_savings, expected_savings_effective = expected_arbitrage_cash_gbp(
+    expected_savings, _ = expected_arbitrage_cash_gbp(
         p1, p2, expected_export_effective, tariffs
     )
-    graded_expected_cash = (
-        expected_savings_effective
-        if expected_savings_effective is not None
-        else expected_savings
-    )
+    expected_bill_delta = fnum(p1, "expected_bill_delta_gbp")
 
-    # Realised cash flow of the strategy itself: peak export revenue minus
-    # off-peak energy bought in by the morning charge pass.
+    # Option A full operating-day bill-delta cash metric (#123): realized savings
+    # relative to a "no-battery / solar-only" counterfactual across 02:00 D -> 02:00 D+1.
     charge_action = (p1 or {}).get("ac_charge_action", "")
-    actual_cash = (
-        None
-        if (not exp_hist or not imp_off_hist)
-        else round(
-            (actual_export * tariffs["export_peak_p"] - offpeak_import * tariffs["import_offpeak_p"]) / 100.0,
-            2,
-        )
+    actual_bill_gbp, baseline_bill_gbp, bill_delta_gbp = lpc.compute_operating_day_bill_delta(
+        day,
+        tariffs,
+        solar_hist=solar_hist,
+        cons_hist=cons_hist,
+        imp_hist=imp_hist,
+        exp_hist=exp_hist,
+        tz=local,
     )
+    actual_cash = bill_delta_gbp
 
     notes = []
     if held_import_peak:
@@ -592,10 +582,16 @@ def evaluate(env, day, force=False, events=None, *, return_gate=False):
             if expected_export_effective else None
         ),
         "expected_savings_gbp": round(expected_savings, 2) if expected_savings is not None else None,
+        "expected_bill_delta_gbp": (
+            round(expected_bill_delta, 2) if expected_bill_delta is not None else None
+        ),
+        "actual_bill_gbp": actual_bill_gbp,
+        "baseline_bill_gbp": baseline_bill_gbp,
+        "bill_delta_gbp": bill_delta_gbp,
         "actual_cash_gbp": actual_cash,
         "cash_err_gbp": (
-            round(actual_cash - graded_expected_cash, 2)
-            if (actual_cash is not None and graded_expected_cash is not None)
+            round(actual_cash - expected_bill_delta, 2)
+            if (actual_cash is not None and expected_bill_delta is not None)
             else None
         ),
         "peak_import_kwh": actual_import_peak,
@@ -780,8 +776,16 @@ def report(row, day, actual_cons=None, *, gate=None):
               f"{row['actual_export_kwh_peak']} kWh ({row['export_err_pct']}% err); "
               f"day total {row['actual_export_total_kwh']} kWh, "
               f"{row['export_outside_peak_kwh']} kWh leaked outside the peak window")
-    print(f"Expected saving GBP{row['expected_savings_gbp']} vs realised strategy cash GBP{row['actual_cash_gbp']} "
-          f"(delta GBP{row['cash_err_gbp']}); peak-window import {row['peak_import_kwh']} kWh")
+    expected_cash_lbl = (
+        row["expected_bill_delta_gbp"]
+        if row.get("expected_bill_delta_gbp") is not None
+        else row["expected_savings_gbp"]
+    )
+    bill_summary = ""
+    if row.get("actual_bill_gbp") is not None and row.get("baseline_bill_gbp") is not None:
+        bill_summary = f" [bill GBP{row['actual_bill_gbp']} vs no-bat GBP{row['baseline_bill_gbp']}]"
+    print(f"Expected saving GBP{expected_cash_lbl} vs realised bill delta GBP{row['actual_cash_gbp']}"
+          f"{bill_summary} (delta GBP{row['cash_err_gbp']}); peak-window import {row['peak_import_kwh']} kWh")
     if str(row.get("min_soc_evening") or "").strip() == "":
         print(f"Evening SoC floor: UNKNOWN - no SoC samples in the evening window "
               f"(floor {TRIAL_FLOOR_PERCENT}%); this is a data gap, not a pass")

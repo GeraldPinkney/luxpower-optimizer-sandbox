@@ -333,6 +333,11 @@
     "owner": "optimizer",
     "reason": "TASK-34 atomic artifact writes"
   },
+  "tests/test_bill_delta_cash.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "Issue #123 Option A full operating-day bill-delta cash metric, 6-band Flux rates, PASS_2 DC/AC alignment, schema v8, and GRADING_VERSION=3"
+  },
   "tests/test_bin_cli_contracts.py": {
     "role": "test",
     "owner": "optimizer",

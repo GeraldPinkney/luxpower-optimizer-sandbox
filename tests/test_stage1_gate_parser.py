@@ -232,7 +232,7 @@ def test_solar_calibration_reconstructs_raw_for_pre_v7_rows_from_history(trial_s
 # --- #121: GRADING_VERSION stamped and required by stage1_gate & preflight ----
 
 def test_stage1_gate_requires_current_grading_version_and_reports_excluded_and_span():
-    assert lpc.GRADING_VERSION == 2
+    assert lpc.GRADING_VERSION == 3
     rows = [
         {"operating_day": "2026-11-10", "soc_err_pts": "2.0",
          "forecast_parser_version": CURRENT, "data_quality": "MEASURED", "grading_version": 1},

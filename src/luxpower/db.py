@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Backward-compatible facade and migration CLI for the SQLite store (P-64 / #12).
 
-Implementation lives in ``luxpower.store`` (connection, migrations v2-v7, writers,
+Implementation lives in ``luxpower.store`` (connection, migrations v2-v8, writers,
 queries, legacy_import). All public symbols and the ``version|migrate`` CLI remain
 re-exported here for backward compatibility.
 """
@@ -19,19 +19,6 @@ from luxpower.store import migrations as _mig
 from luxpower.store import queries as _queries
 from luxpower.store import writers as _writers
 from luxpower.store.connection import backup_db, connect, connect_readonly
-from luxpower.store.legacy_import import (
-    PARITY,
-    SOURCES,
-    import_all,
-    import_audit,
-    import_heartbeat,
-    import_history,
-    import_phase2,
-    import_sync_state,
-    import_trial,
-    import_virtual_state,
-    parity,
-)
 from luxpower.store.migrations import schema_version
 from luxpower.store.queries import recent_job_runs
 from luxpower.store.writers import (
@@ -61,10 +48,16 @@ from luxpower.store.writers import (
     upsert_virtual_state,
 )
 
+# Legacy importer re-exports (module aliases keep facade compact & ruff I001 clean)
+PARITY, SOURCES, parity = _legacy.PARITY, _legacy.SOURCES, _legacy.parity
+import_all, import_audit, import_heartbeat = _legacy.import_all, _legacy.import_audit, _legacy.import_heartbeat
+import_history, import_phase2, import_sync_state = _legacy.import_history, _legacy.import_phase2, _legacy.import_sync_state
+import_trial, import_virtual_state = _legacy.import_trial, _legacy.import_virtual_state
+
 # Schema & connection constants (module-level so existing tests can monkeypatch ldb.*)
 HERE, SCHEMA_PATH, PHASE2_SCHEMA_PATH = _mig.HERE, _mig.SCHEMA_PATH, _mig.PHASE2_SCHEMA_PATH
 SCHEMA_V4_PATH, SCHEMA_V5_PATH = _mig.SCHEMA_V4_PATH, _mig.SCHEMA_V5_PATH
-SCHEMA_V6_PATH, SCHEMA_V7_PATH = _mig.SCHEMA_V6_PATH, _mig.SCHEMA_V7_PATH
+SCHEMA_V6_PATH, SCHEMA_V7_PATH, SCHEMA_V8_PATH = _mig.SCHEMA_V6_PATH, _mig.SCHEMA_V7_PATH, _mig.SCHEMA_V8_PATH
 SCHEMA_VERSION, MIN_SCHEMA_VERSION = _mig.SCHEMA_VERSION, _mig.MIN_SCHEMA_VERSION
 DEFAULT_DB, DAY_GLOB = _conn.DEFAULT_DB, _conn.DAY_GLOB
 _warned: set[str] = _conn._warned
@@ -102,11 +95,16 @@ def migrate_v7(con: sqlite3.Connection) -> int:
     return _mig.migrate_v7(con, schema_version_max=SCHEMA_VERSION, schema_v7_path=SCHEMA_V7_PATH)
 
 
+def migrate_v8(con: sqlite3.Connection) -> int:
+    return _mig.migrate_v8(con, schema_version_max=SCHEMA_VERSION, schema_v8_path=SCHEMA_V8_PATH)
+
+
 def ensure_schema(con: sqlite3.Connection) -> None:
     _mig.ensure_schema(
         con, schema_version_max=SCHEMA_VERSION, schema_path=SCHEMA_PATH,
         phase2_schema_path=PHASE2_SCHEMA_PATH, schema_v4_path=SCHEMA_V4_PATH,
-        schema_v5_path=SCHEMA_V5_PATH, schema_v6_path=SCHEMA_V6_PATH, schema_v7_path=SCHEMA_V7_PATH,
+        schema_v5_path=SCHEMA_V5_PATH, schema_v6_path=SCHEMA_V6_PATH,
+        schema_v7_path=SCHEMA_V7_PATH, schema_v8_path=SCHEMA_V8_PATH,
     )
 
 
@@ -206,12 +204,12 @@ def soc_history_rows(operating_day: Any = None, path: str | None = None) -> list
 __all__ = [
     "AUDIT_KNOWN", "DAY_GLOB", "DEFAULT_DB", "HERE", "MIN_SCHEMA_VERSION", "PARITY", "PHASE2",
     "PHASE2_SCHEMA_PATH", "SCHEMA_PATH", "SCHEMA_V4_PATH", "SCHEMA_V5_PATH", "SCHEMA_V6_PATH",
-    "SCHEMA_V7_PATH", "SCHEMA_VERSION", "SOURCES", "Path", "backup_db", "coerce_flag",
+    "SCHEMA_V7_PATH", "SCHEMA_V8_PATH", "SCHEMA_VERSION", "SOURCES", "Path", "backup_db", "coerce_flag",
     "coerce_float", "coerce_int", "connect", "connect_readonly", "db_path", "ensure_schema",
     "forecast_curve", "heartbeat_state", "history_rows", "history_table_rows", "import_all", "import_audit",
     "import_heartbeat", "import_history", "import_phase2", "import_sync_state", "import_trial",
     "import_virtual_state", "insert_audit", "insert_job_run", "migrate_v4", "migrate_v5",
-    "migrate_v6", "migrate_v7", "mirror", "mutes", "operating_day", "parity", "parse_ts",
+    "migrate_v6", "migrate_v7", "migrate_v8", "mirror", "mutes", "operating_day", "parity", "parse_ts",
     "pass1_calibration_by_day", "phase2_available", "phase2_rows", "phase2_rows_safe",
     "post_analysis_rows", "prune_job_runs", "recent_job_runs", "record_job_run",
     "replace_heartbeat", "replace_mutes", "reserve_by_day", "schema_version", "soc_history_rows",
