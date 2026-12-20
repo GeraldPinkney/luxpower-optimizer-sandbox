@@ -324,7 +324,7 @@ def _read_db_state(resolved_db: str) -> dict[str, Any]:
 def _read_soc_series(resolved_log: str) -> list[dict]:
     if not resolved_log or not os.path.isfile(resolved_log):
         return []
-    parsed: list[tuple[dt.datetime, str, float, float]] = []
+    parsed: list[tuple[dt.datetime, str, float, float | None]] = []
     try:
         with open(resolved_log, encoding="utf-8", errors="replace") as fh:
             for line in fh:
@@ -348,7 +348,7 @@ def _read_soc_series(resolved_log: str) -> list[dict]:
                     soc_val = float(soc_raw)
                 except (TypeError, ValueError):
                     continue
-                power_val = 0.0
+                power_val: float | None = None
                 for key in ("power_w", "ppv", "power"):
                     if key in rec and rec[key] not in (None, "") and not isinstance(rec[key], bool):
                         try:
@@ -614,7 +614,7 @@ def _check_sync(state: dict, now_dt: dt.datetime | None) -> Check:
 
 def _check_liveness(state: dict) -> Check:
     series = state.get("soc_series") or []
-    points: list[tuple[dt.datetime, float, float]] = []
+    points: list[tuple[dt.datetime, float, float | None]] = []
     for item in series:
         if not isinstance(item, dict):
             continue
@@ -627,10 +627,14 @@ def _check_liveness(state: dict) -> Check:
         except (TypeError, ValueError):
             continue
         pw_raw = item.get("power_w")
-        try:
-            pw_abs = abs(float(pw_raw)) if pw_raw is not None and not isinstance(pw_raw, bool) else 0.0
-        except (TypeError, ValueError):
-            pw_abs = 0.0
+        pw_abs: float | None
+        if pw_raw is None or isinstance(pw_raw, bool):
+            pw_abs = None
+        else:
+            try:
+                pw_abs = abs(float(pw_raw))
+            except (TypeError, ValueError):
+                pw_abs = None
         points.append((stamp, soc_val, pw_abs))
 
     if not points:
@@ -639,7 +643,9 @@ def _check_liveness(state: dict) -> Check:
     points.sort(key=lambda item: item[0])
     distinct = {round(soc, 1) for _, soc, _ in points}
     span_h = (points[-1][0] - points[0][0]).total_seconds() / 3600.0
-    max_abs_w = max(pw for _, _, pw in points)
+    known_powers = [pw for _, _, pw in points if pw is not None]
+    missing_power = len(points) - len(known_powers)
+    max_abs_w = max(known_powers) if known_powers else 0.0
 
     if len(distinct) > 1:
         return Check(
@@ -655,6 +661,13 @@ def _check_liveness(state: dict) -> Check:
             "FAIL",
             f"SoC frozen at {only_soc:.1f}% for {span_h:.1f}h (>= {SOC_FROZEN_HOURS:.1f}h) "
             f"with max |power_w|={max_abs_w:.0f}W",
+        )
+    if missing_power > len(points) / 2:
+        return Check(
+            "liveness",
+            "WARN",
+            f"SoC steady at {only_soc:.1f}% over {span_h:.1f}h but power_w missing in "
+            f"{missing_power}/{len(points)} samples",
         )
     if max_abs_w <= POWER_ACTIVE_W:
         return Check(

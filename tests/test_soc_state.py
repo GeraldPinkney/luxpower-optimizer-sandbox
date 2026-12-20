@@ -145,3 +145,40 @@ def test_naive_timestamp(stub_urlopen):
     assert err is None
     assert value == 68.0
     assert 2.99 < age < 3.01
+
+
+def test_last_reported_takes_precedence_over_stale_last_changed(stub_urlopen):
+    """#81: HA 2024.4+ last_reported proves sync freshness on a constant 100% plateau."""
+    now = datetime.datetime.now(datetime.UTC)
+    four_hours_ago = now - datetime.timedelta(hours=4)
+    two_min_ago = now - datetime.timedelta(minutes=2)
+    body = json.dumps({
+        "state": "100",
+        "last_changed": four_hours_ago.isoformat(),
+        "last_updated": four_hours_ago.isoformat(),
+        "last_reported": two_min_ago.isoformat(),
+    }).encode("utf-8")
+    stub_urlopen(body=body)
+
+    env = {"HA_URL": "http://ha", "HA_TOKEN": "token"}
+    value, age, err = lth.soc_state(env, "sensor.battery")
+
+    assert err is None
+    assert value == 100.0
+    assert age is not None and age < 0.1
+
+
+def test_bms_held_state_reads_ha_battery_comms_sensor(stub_urlopen, tmp_path):
+    """#81: bms_held_state flags HA sensor.luxpower_battery_comms == 'failed' and clears on 'ok'."""
+    missing_db = str(tmp_path / "no_store.db")
+    env = {"HA_URL": "http://ha", "HA_TOKEN": "token"}
+
+    stub_urlopen(body=json.dumps({"state": "failed"}).encode("utf-8"))
+    held, reason = lth.bms_held_state(env, db_path=missing_db, day=datetime.date(2026, 10, 19))
+    assert held is True
+    assert reason and "battery_comms" in reason
+
+    stub_urlopen(body=json.dumps({"state": "ok"}).encode("utf-8"))
+    held_ok, reason_ok = lth.bms_held_state(env, db_path=missing_db, day=datetime.date(2026, 10, 19))
+    assert held_ok is False
+    assert reason_ok is None

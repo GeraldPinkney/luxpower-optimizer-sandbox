@@ -249,3 +249,49 @@ def test_naive_portal_timestamps_parse_as_london_even_with_utc_window():
         }
     ]
     assert fw.overlap_hours(events, start, end) == pytest.approx(1.0, abs=1e-6)
+
+
+# --- Issue #105: merge overlapping fault intervals before summing ----------------
+
+def test_overlapping_duplicate_faults_do_not_double_count_across_quarantine_threshold():
+    """#105: two concurrent 40-min W000 records equal 40 min (0.67h), not 80 min (FAULTED)."""
+    start = datetime.datetime(2026, 11, 15, 2, 0, tzinfo=ZoneInfo("Europe/London"))
+    end = datetime.datetime(2026, 11, 16, 2, 0, tzinfo=ZoneInfo("Europe/London"))
+    events = [
+        {"id": "dup1", "event": "W000", "startTime": "2026-11-15 10:00:00", "renormalTime": "2026-11-15 10:40:00"},
+        {"id": "dup2", "event": "W000", "startTime": "2026-11-15 10:00:00", "renormalTime": "2026-11-15 10:40:00"},
+    ]
+    assert fw.overlap_hours(events, start, end) == pytest.approx(40.0 / 60.0, abs=1e-6)
+    assert fw.faulted_day(events, start, end) == (False, "")
+
+
+def test_partial_nested_and_disjoint_overlaps_merge_accurately():
+    """#105: partial overlaps, nested intervals, and disjoint intervals union cleanly."""
+    start = datetime.datetime(2026, 11, 15, 2, 0, tzinfo=ZoneInfo("Europe/London"))
+    end = datetime.datetime(2026, 11, 16, 2, 0, tzinfo=ZoneInfo("Europe/London"))
+
+    # Partial overlap: 10:00-10:45 U 10:30-11:15 = 10:00-11:15 (1.25h -> faulted)
+    partial = [
+        {"id": "p2", "event": "W000", "startTime": "2026-11-15 10:30:00", "renormalTime": "2026-11-15 11:15:00"},
+        {"id": "p1", "event": "W000", "startTime": "2026-11-15 10:00:00", "renormalTime": "2026-11-15 10:45:00"},
+    ]
+    assert fw.overlap_hours(partial, start, end) == pytest.approx(1.25, abs=1e-6)
+    faulted, note = fw.faulted_day(partial, start, end)
+    assert faulted is True
+    assert "#p1, #p2" in note
+    assert "1.2h" in note
+
+    # Nested interval: 10:00-11:00 U 10:15-10:45 = 1.0h
+    nested = [
+        {"id": "outer", "event": "W000", "startTime": "2026-11-15 10:00:00", "renormalTime": "2026-11-15 11:00:00"},
+        {"id": "inner", "event": "W000", "startTime": "2026-11-15 10:15:00", "renormalTime": "2026-11-15 10:45:00"},
+    ]
+    assert fw.overlap_hours(nested, start, end) == pytest.approx(1.0, abs=1e-6)
+
+    # Touching + disjoint: [10:00, 10:30) U [10:30, 11:00) U [14:00, 14:30) = 1.5h
+    touching = [
+        {"id": "t1", "event": "W000", "startTime": "2026-11-15 10:00:00", "renormalTime": "2026-11-15 10:30:00"},
+        {"id": "t2", "event": "W000", "startTime": "2026-11-15 10:30:00", "renormalTime": "2026-11-15 11:00:00"},
+        {"id": "t3", "event": "W000", "startTime": "2026-11-15 14:00:00", "renormalTime": "2026-11-15 14:30:00"},
+    ]
+    assert fw.overlap_hours(touching, start, end) == pytest.approx(1.5, abs=1e-6)

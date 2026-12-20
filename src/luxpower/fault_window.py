@@ -99,25 +99,42 @@ def _contributing_overlaps(events, start, end):
         hi = min(ev_end_utc, end_utc)
         if hi <= lo:
             continue
-        hours = (hi - lo).total_seconds() / 3600.0
-        out.append((hours, ev_start_utc, _event_id(event), code))
+        out.append((lo, hi, ev_start_utc, _event_id(event), code))
     return out
 
 
+def _merged_overlap_hours(contribs) -> float:
+    """Return total union duration in hours across possibly overlapping (lo, hi) intervals."""
+    if not contribs:
+        return 0.0
+    intervals = sorted((lo, hi) for lo, hi, _, _, _ in contribs)
+    cur_lo, cur_hi = intervals[0]
+    total_s = 0.0
+    for lo, hi in intervals[1:]:
+        if lo <= cur_hi:
+            if hi > cur_hi:
+                cur_hi = hi
+        else:
+            total_s += (cur_hi - cur_lo).total_seconds()
+            cur_lo, cur_hi = lo, hi
+    total_s += (cur_hi - cur_lo).total_seconds()
+    return total_s / 3600.0
+
+
 def overlap_hours(events, start, end) -> float:
-    """Total hours that known-fault events overlap [start, end)."""
-    return sum(hours for hours, _, _, _ in _contributing_overlaps(events, start, end))
+    """Total union hours that known-fault events overlap [start, end)."""
+    return _merged_overlap_hours(_contributing_overlaps(events, start, end))
 
 
 def faulted_day(events, start, end) -> tuple[bool, str]:
     """Return (faulted, note) when known-fault overlap meets FAULT_DAY_HOURS."""
     contribs = _contributing_overlaps(events, start, end)
-    total_hours = sum(hours for hours, _, _, _ in contribs)
+    total_hours = _merged_overlap_hours(contribs)
     if total_hours < FAULT_DAY_HOURS:
         return False, ""
-    ordered = sorted(contribs, key=lambda item: (item[1], item[2]))
-    codes = list(dict.fromkeys(code for _, _, _, code in ordered))
-    ids = list(dict.fromkeys(eid for _, _, eid, _ in ordered if eid))
+    ordered = sorted(contribs, key=lambda item: (item[2], item[3]))
+    codes = list(dict.fromkeys(code for _, _, _, _, code in ordered))
+    ids = list(dict.fromkeys(eid for _, _, _, eid, _ in ordered if eid))
     code_label = "/".join(codes)
     if ids:
         id_label = ", ".join(f"#{eid}" for eid in ids)
