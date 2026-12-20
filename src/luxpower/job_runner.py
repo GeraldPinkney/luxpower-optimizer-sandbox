@@ -398,8 +398,9 @@ def _persist_and_log(
     level: str,
     extra_log: dict[str, Any] | None = None,
 ) -> None:
+    recorded = False
     try:
-        ldb.record_job_run(
+        row_id = ldb.record_job_run(
             db_path,
             job_id=job_id,
             started_at=started_at,
@@ -411,6 +412,15 @@ def _persist_and_log(
             stderr_tail=stderr_tail,
             code_version=code_ver,
         )
+        recorded = row_id is not None
+        if not recorded:
+            lpc.log_event(
+                "WARNING",
+                "job_run_not_recorded",
+                job_id=job_id,
+                db_path=db_path,
+                status=status,
+            )
     except Exception as exc:  # noqa: BLE001 - DB write failure must still log & report
         print(f"job_runner: failed to record job_runs row for {job_id}: {exc}", file=sys.stderr)
         lpc.log_event("ERROR", "job_run_store_error", job_id=job_id, error=str(exc))
@@ -420,6 +430,7 @@ def _persist_and_log(
         "exit_code": exit_code,
         "duration_ms": duration_ms,
         "code_version": code_ver,
+        "recorded": recorded,
     }
     if extra_log:
         detail.update(extra_log)

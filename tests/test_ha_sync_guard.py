@@ -411,3 +411,112 @@ def test_sync_broken_db_logs_warning_without_raising(ha_writes, monkeypatch, cap
         e.get("event") == "soc_history_write_failed" and e.get("level") == "WARNING"
         for e in events
     ), events
+
+
+# --- #87: single pass deadline bounds portal fetch + 8 HA sensor publishes -----
+
+def test_sync_pass_deadline_bounds_portal_calls_and_env_override(monkeypatch):
+    """#87: remaining pass budget is threaded into login_web and post_lux (capped at per-call cap)."""
+    clock = [100.0]
+
+    def fake_monotonic():
+        return clock[0]
+
+    recorded_timeouts: list[tuple[str, float]] = []
+    monkeypatch.setenv("LUXPOWER_SYNC_DEADLINE_S", "12")
+    monkeypatch.setattr(sync, "get_ha_config", lambda: {"url": "http://ha.test", "token": "t"})
+    monkeypatch.setattr(sync, "portal_credentials", lambda: ("u", "p"))
+    monkeypatch.setattr(sync._portal, "build_opener", lambda: object())
+
+    def fake_login(opener, user, password, *, login_url, timeout, user_agent):
+        recorded_timeouts.append(("login", timeout))
+        clock[0] += 7.0  # 5s left out of 12s
+
+    def fake_post(opener, url, data, *, timeout=15):
+        recorded_timeouts.append(("runtime", timeout))
+        clock[0] += 1.0  # 4s left
+        return dict(LIVE)
+
+    monkeypatch.setattr(sync._portal, "login_web", fake_login)
+    monkeypatch.setattr(sync, "post_lux", fake_post)
+
+    publish_timeouts: list[float] = []
+
+    def fake_update(cfg, entity, val, attrs=None, *, timeout=10.0):
+        publish_timeouts.append(timeout)
+        clock[0] += 0.2
+        return True
+
+    monkeypatch.setattr(sync, "update_ha_sensor", fake_update)
+
+    ok, _event, _state = sync.sync_luxpower(monotonic=fake_monotonic)
+    assert ok is True
+    assert recorded_timeouts == [("login", 12.0), ("runtime", 5.0)]
+    assert len(publish_timeouts) == 8
+    assert publish_timeouts[0] == pytest.approx(4.0, abs=0.05)
+    assert publish_timeouts[-1] < publish_timeouts[0]
+
+
+def test_sync_mid_publish_deadline_aborts_remaining_writes_soc_history_and_fails(monkeypatch):
+    """#87: mid-publish deadline expiry aborts remaining sensors, still writes soc_history, returns ok=False."""
+    import datetime
+    import os
+
+    clock = [0.0]
+
+    def fake_monotonic():
+        return clock[0]
+
+    published: list[tuple[str, float]] = []
+    monkeypatch.setattr(sync, "get_ha_config", lambda: {"url": "http://ha.test", "token": "t"})
+
+    def fake_update(cfg, entity, val, attrs=None, *, timeout=10.0):
+        published.append((entity, timeout))
+        clock[0] += 4.0  # after 3 publishes: t=12.0 >= deadline 10.0
+        return True
+
+    monkeypatch.setattr(sync, "update_ha_sensor", fake_update)
+
+    now = datetime.datetime(2026, 11, 20, 12, 0, tzinfo=datetime.UTC)
+    ok, _event, _state = sync.sync_luxpower(
+        fetch=lambda: payload(soc=65, warningCode=0),
+        now=now,
+        deadline_s=10.0,
+        monotonic=fake_monotonic,
+    )
+    assert ok is False, "mid-publish deadline expiry must return ok=False"
+    assert len(published) == 3, f"expected 3 publishes before 10s deadline expired, got {len(published)}"
+    assert published[0][1] == pytest.approx(10.0)
+    assert published[1][1] == pytest.approx(6.0)
+    assert published[2][1] == pytest.approx(2.0)
+
+    # Portal fetch succeeded -> soc_history MUST still be persisted!
+    con = ldb.connect(os.environ["LUXPOWER_DB"])
+    try:
+        rows = con.execute("select physical_soc, data_quality from soc_history").fetchall()
+    finally:
+        con.close()
+    assert rows == [(65.0, "OK")]
+
+    with open(os.environ["LUXPOWER_LOG"], encoding="utf-8") as fh:
+        events = [json.loads(line) for line in fh if line.strip()]
+    assert any(
+        e.get("event") == "sync_pass_deadline_expired" and e.get("level") == "WARNING"
+        for e in events
+    ), events
+
+    # Also verify portal deadline expiry between login_web and post_lux fails cleanly as rejected read.
+    clock2 = [0.0]
+    post_called = []
+    monkeypatch.setattr(sync, "portal_credentials", lambda: ("u", "p"))
+    monkeypatch.setattr(sync._portal, "build_opener", lambda: object())
+
+    def slow_login(opener, user, password, *, login_url, timeout, user_agent):
+        clock2[0] += 15.0  # exhausts 10s budget during login
+
+    monkeypatch.setattr(sync._portal, "login_web", slow_login)
+    monkeypatch.setattr(sync, "post_lux", lambda *a, **k: post_called.append(True) or dict(LIVE))
+    ok2, _ev2, st2 = sync.sync_luxpower(deadline_s=10.0, monotonic=lambda: clock2[0])
+    assert ok2 is True  # rejected read returns ok=True with streak incremented
+    assert post_called == [], "post_lux must not be invoked after pass deadline expired during login"
+    assert st2.get("last_reason") == "transport:TimeoutError"
