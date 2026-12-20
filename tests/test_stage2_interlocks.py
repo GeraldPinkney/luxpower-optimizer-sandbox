@@ -832,3 +832,51 @@ def test_forced_discharge_floor_checks_active_snapshot_fd_and_allows_when_disabl
         plan_p2_disable, cs_disable, active_events=[], now=SAFE_NOW, snapshot=snap_active_low
     )
     assert res_disable.allowed is True, res_disable.reasons
+
+
+# --- Wave 5: #64 (Pass 1 02:00 write slot via 02:05 AC-charge start) & #102 ----
+
+def test_pass1_allowed_at_0200_and_0202_while_0205_and_1600_remain_blocked():
+    """#64: AC charge starts at 02:05 so Pass 1 writes cleanly at 02:00/02:02 while [02:05,05:00) & [16:00,19:00) block."""
+    from luxpower import common as lpc
+    from luxpower import planner as _planner
+
+    # Planner Pass 1 emits charge_window start='02:05', end='05:00' (DAY_START_HOUR remains 2).
+    assert _planner.AC_CHARGE_START_OFFSET_MINUTES == 5
+    assert lpc.DAY_START_HOUR == 2
+
+    # Inverter already configured for 02:05-05:00 (or AC charge disabled): Pass 1 at 02:00 & 02:02 allowed!
+    snap_0205 = load_fixture("wmanage_remote_read_0_127.json")
+    snap_0205["HOLD_AC_CHARGE_START_HOUR"] = "02"
+    snap_0205["HOLD_AC_CHARGE_START_MINUTE"] = "05"
+
+    for when, expected_allowed in (
+        (datetime.datetime(2026, 11, 16, 2, 0, tzinfo=LONDON), True),
+        (datetime.datetime(2026, 11, 16, 2, 2, tzinfo=LONDON), True),
+        (datetime.datetime(2026, 11, 16, 2, 4, tzinfo=LONDON), True),
+        (datetime.datetime(2026, 11, 16, 2, 5, tzinfo=LONDON), False),
+        (datetime.datetime(2026, 11, 16, 3, 30, tzinfo=LONDON), False),
+        (datetime.datetime(2026, 11, 16, 5, 0, tzinfo=LONDON), True),
+        (datetime.datetime(2026, 11, 16, 16, 0, tzinfo=LONDON), False),
+    ):
+        plan = fresh_plan("pass1_dry_run_typical", now=when, age_minutes=1.0)
+        plan["charge_window"] = {"start": "02:05", "end": "05:00"}
+        cs = s2.build_change_set(plan, snap_0205)
+        res = s2i.check_interlocks(plan, cs, active_events=[], now=when, snapshot=snap_0205)
+        assert res.allowed is expected_allowed, f"{when}: {res.reasons}"
+        assert res.checks["window_block"] is expected_allowed
+
+
+def test_enforce_interlocks_issues_immutable_approved_changeset_token():
+    """#102: enforce_interlocks returns a frozen ApprovedChangeSet token on allowed=True."""
+    snapshot = load_fixture("wmanage_remote_read_0_127.json")
+    plan = fresh_plan("pass1_dry_run_typical")
+    cs = s2.build_change_set(plan, snapshot)
+
+    approved = s2i.enforce_interlocks(plan, cs, active_events=[], now=SAFE_NOW, snapshot=snapshot)
+    assert isinstance(approved, s2i.ApprovedChangeSet)
+    assert approved.allowed is True
+    assert approved.is_valid_token() is True
+    assert approved.changes == tuple(cs.changes)
+    with pytest.raises(AttributeError):
+        approved.changes = ()  # type: ignore[misc]

@@ -21,12 +21,15 @@ Strictly offline: zero network transport and zero hardcoded live write URLs.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import datetime
+import os
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from luxpower import common as lpc
 from luxpower import stage2_executor as s2
 from luxpower import stage2_interlocks as s2i
 from luxpower import wmanage_readonly as wmr
@@ -214,6 +217,168 @@ def _diff_snapshots(
     return diff, volatile_seen
 
 
+def _validate_writer_response(param: str, response: Any) -> None:
+    """Validate the return value of ``writer(param, value)`` (#92).
+
+    Accepts ``None`` (void callbacks), ``True``, or a Mapping with ``success is True``.
+    Rejects ``False``, any Mapping with ``success is not True``, or unexpected types.
+    """
+    if response is None or response is True:
+        return
+    if isinstance(response, Mapping):
+        if response.get("success") is True:
+            return
+        detail = response.get("msg") or response.get("message") or repr(dict(response))
+        raise Stage2RollbackError(f"writer rejected {param}: {detail}")
+    raise Stage2RollbackError(f"writer rejected {param}: unexpected response {response!r}")
+
+
+def execute_approved_drill(
+    approved: s2i.ApprovedChangeSet,
+    *,
+    snapshot_source: wmr.WManageReadOnlyClient | Mapping[str, Any] | Callable[[], Mapping[str, Any]],
+    writer: Callable[[str, Any], Any],
+    pre_snapshot: Mapping[str, Any] | None = None,
+    auto_revert: bool = True,
+    inverter_sn: str | None = None,
+    volatile_keys: frozenset[str] = VOLATILE_KEYS,
+    raise_on_error: bool = False,
+    journal_path: str | os.PathLike[str] | None = None,
+) -> DrillReport:
+    """Execute a write/read-back/auto-revert drill for a gate-issued ``ApprovedChangeSet`` (#102, #92, #91).
+
+    Refuses any raw or ungated ``ChangeSet``/mapping before calling ``writer``.
+    """
+    if not isinstance(approved, s2i.ApprovedChangeSet) or not approved.is_valid_token():
+        raise Stage2RollbackError(
+            "Stage 2 write execution requires a gate-issued ApprovedChangeSet from "
+            "stage2_interlocks.enforce_interlocks"
+        )
+    if not callable(writer):
+        raise Stage2RollbackError(f"writer must be callable, got {type(writer).__name__}")
+
+    changes = list(approved.changes)
+    effective_sn = inverter_sn if inverter_sn is not None else approved.inverter_sn
+    base_snapshot = (
+        dict(pre_snapshot)
+        if pre_snapshot is not None
+        else _read_snapshot(snapshot_source, inverter_sn=effective_sn)
+    )
+    revert_targets = _build_revert_targets(base_snapshot, changes)
+
+    expected_post_write = copy.deepcopy(base_snapshot)
+    for change in changes:
+        expected_post_write[change.param] = change.target_value
+    written_param_names = [change.param for change in changes]
+
+    writes_attempted: list[str] = []
+    revert_attempted: list[str] = []
+    post_write_snapshot: dict[str, Any] | None = None
+    post_revert_snapshot: dict[str, Any] | None = None
+    post_write_diff: dict[str, dict[str, Any]] = {}
+    post_revert_diff: dict[str, dict[str, Any]] = {}
+    volatile_seen: set[str] = set()
+    saved_exc: Exception | None = None
+    write_error: str | None = None
+    revert_errors: list[str] = []
+    needs_revert = False
+    journal_file = os.fspath(journal_path) if journal_path is not None else None
+    journal_written = False
+
+    if journal_file is not None and changes:
+        lpc.atomic_write_json(
+            journal_file,
+            {
+                "started_at": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
+                "inverter_sn": effective_sn,
+                "pre_snapshot": base_snapshot,
+                "revert_targets": revert_targets,
+                "writes_attempted": [c.param for c in changes],
+            },
+        )
+        journal_written = True
+
+    try:
+        for change in changes:
+            writes_attempted.append(change.param)
+            resp = writer(change.param, change.target_value)
+            _validate_writer_response(change.param, resp)
+
+        post_write_snapshot = _read_snapshot(snapshot_source, inverter_sn=effective_sn)
+        post_write_diff, post_write_volatile = _diff_snapshots(
+            expected_post_write,
+            post_write_snapshot,
+            normalized_params=written_param_names,
+            volatile_keys=volatile_keys,
+        )
+        volatile_seen |= post_write_volatile
+    except Exception as exc:
+        saved_exc = exc
+        write_error = f"{type(exc).__name__}: {exc}"
+    finally:
+        needs_revert = bool(writes_attempted) and (
+            auto_revert or write_error is not None or bool(post_write_diff)
+        )
+        if needs_revert:
+            for param in reversed(writes_attempted):
+                revert_attempted.append(param)
+                try:
+                    rev_resp = writer(param, revert_targets[param])
+                    _validate_writer_response(param, rev_resp)
+                except Exception as exc:
+                    revert_errors.append(f"{param}: {type(exc).__name__}: {exc}")
+
+            try:
+                post_revert_snapshot = _read_snapshot(snapshot_source, inverter_sn=effective_sn)
+                post_revert_diff, post_revert_volatile = _diff_snapshots(
+                    base_snapshot,
+                    post_revert_snapshot,
+                    normalized_params=writes_attempted,
+                    volatile_keys=volatile_keys,
+                )
+                volatile_seen |= post_revert_volatile
+            except Exception as exc:
+                revert_errors.append(f"read_back: {type(exc).__name__}: {exc}")
+
+    reverted = bool(
+        needs_revert
+        and not revert_errors
+        and post_revert_snapshot is not None
+        and not post_revert_diff
+    )
+    if journal_written and journal_file is not None and reverted and not post_revert_diff:
+        with contextlib.suppress(OSError):
+            os.unlink(journal_file)
+
+    if saved_exc is not None and raise_on_error:
+        raise saved_exc
+
+    revert_error = "; ".join(revert_errors) if revert_errors else None
+    verified_clean = (
+        write_error is None
+        and revert_error is None
+        and not post_write_diff
+        and (not needs_revert or reverted)
+    )
+
+    return DrillReport(
+        pre_snapshot=base_snapshot,
+        post_write_diff=post_write_diff,
+        reverted=reverted,
+        post_revert_diff=post_revert_diff,
+        verified_clean=verified_clean,
+        aborted=False,
+        interlock_result=approved.interlock_result,
+        writes_attempted=writes_attempted,
+        revert_attempted=revert_attempted,
+        post_write_snapshot=post_write_snapshot,
+        post_revert_snapshot=post_revert_snapshot,
+        volatile_ignored=sorted(volatile_seen),
+        error=write_error,
+        revert_error=revert_error,
+    )
+
+
 def run_rollback_drill(
     snapshot_source: wmr.WManageReadOnlyClient | Mapping[str, Any] | Callable[[], Mapping[str, Any]],
     changeset: s2.ChangeSet | Mapping[str, Any],
@@ -229,14 +394,13 @@ def run_rollback_drill(
     volatile_keys: frozenset[str] = VOLATILE_KEYS,
     raise_on_interlock: bool = False,
     raise_on_error: bool = False,
+    journal_path: str | os.PathLike[str] | None = None,
 ) -> DrillReport:
     """Execute a transactional Stage 2 write, read-back verify, and auto-revert drill.
 
     Captures ``pre_snapshot``, runs ``interlock_checker`` (aborting before any
-    ``writer`` call if blocked), applies ``changeset`` via ``writer(param, value)``,
-    verifies post-write read-back against expected state (ignoring ``volatile_keys``),
-    and unconditionally reverts in ``finally:`` when ``auto_revert=True`` or on any
-    mismatch or exception.
+    ``writer`` call if blocked), obtains a gate-issued ``ApprovedChangeSet`` token,
+    and delegates execution through ``execute_approved_drill``.
     """
     if not callable(writer):
         raise Stage2RollbackError(f"writer must be callable, got {type(writer).__name__}")
@@ -249,7 +413,8 @@ def run_rollback_drill(
     effective_sn = inverter_sn if inverter_sn is not None else changeset_sn
 
     pre_snapshot = _read_snapshot(snapshot_source, inverter_sn=effective_sn)
-    revert_targets = _build_revert_targets(pre_snapshot, changes)
+    # Validate revert targets exist before gating/writing (preserves pre-write failure semantics).
+    _build_revert_targets(pre_snapshot, changes)
 
     resolved_events = active_events
     if (
@@ -281,88 +446,15 @@ def run_rollback_drill(
             error="; ".join(interlock_res.reasons) or "interlock check failed",
         )
 
-    expected_post_write = copy.deepcopy(pre_snapshot)
-    for change in changes:
-        expected_post_write[change.param] = change.target_value
-    written_param_names = [change.param for change in changes]
-
-    writes_attempted: list[str] = []
-    revert_attempted: list[str] = []
-    post_write_snapshot: dict[str, Any] | None = None
-    post_revert_snapshot: dict[str, Any] | None = None
-    post_write_diff: dict[str, dict[str, Any]] = {}
-    post_revert_diff: dict[str, dict[str, Any]] = {}
-    volatile_seen: set[str] = set()
-    reverted = False
-    saved_exc: Exception | None = None
-    write_error: str | None = None
-    revert_errors: list[str] = []
-
-    try:
-        for change in changes:
-            writes_attempted.append(change.param)
-            writer(change.param, change.target_value)
-
-        post_write_snapshot = _read_snapshot(snapshot_source, inverter_sn=effective_sn)
-        post_write_diff, post_write_volatile = _diff_snapshots(
-            expected_post_write,
-            post_write_snapshot,
-            normalized_params=written_param_names,
-            volatile_keys=volatile_keys,
-        )
-        volatile_seen |= post_write_volatile
-    except Exception as exc:
-        saved_exc = exc
-        write_error = f"{type(exc).__name__}: {exc}"
-    finally:
-        needs_revert = bool(writes_attempted) and (
-            auto_revert or write_error is not None or bool(post_write_diff)
-        )
-        if needs_revert:
-            reverted = True
-            for param in reversed(writes_attempted):
-                revert_attempted.append(param)
-                try:
-                    writer(param, revert_targets[param])
-                except Exception as exc:
-                    revert_errors.append(f"{param}: {type(exc).__name__}: {exc}")
-
-            try:
-                post_revert_snapshot = _read_snapshot(snapshot_source, inverter_sn=effective_sn)
-                post_revert_diff, post_revert_volatile = _diff_snapshots(
-                    pre_snapshot,
-                    post_revert_snapshot,
-                    normalized_params=writes_attempted,
-                    volatile_keys=volatile_keys,
-                )
-                volatile_seen |= post_revert_volatile
-            except Exception as exc:
-                revert_errors.append(f"read_back: {type(exc).__name__}: {exc}")
-
-    if saved_exc is not None and raise_on_error:
-        raise saved_exc
-
-    revert_error = "; ".join(revert_errors) if revert_errors else None
-    verified_clean = (
-        write_error is None
-        and revert_error is None
-        and not post_write_diff
-        and (not reverted or (post_revert_snapshot is not None and not post_revert_diff))
-    )
-
-    return DrillReport(
+    approved = s2i.issue_approved_change_set(changeset, interlock_res)
+    return execute_approved_drill(
+        approved,
+        snapshot_source=snapshot_source,
+        writer=writer,
         pre_snapshot=pre_snapshot,
-        post_write_diff=post_write_diff,
-        reverted=reverted,
-        post_revert_diff=post_revert_diff,
-        verified_clean=verified_clean,
-        aborted=False,
-        interlock_result=interlock_res,
-        writes_attempted=writes_attempted,
-        revert_attempted=revert_attempted,
-        post_write_snapshot=post_write_snapshot,
-        post_revert_snapshot=post_revert_snapshot,
-        volatile_ignored=sorted(volatile_seen),
-        error=write_error,
-        revert_error=revert_error,
+        auto_revert=auto_revert,
+        inverter_sn=effective_sn,
+        volatile_keys=volatile_keys,
+        raise_on_error=raise_on_error,
+        journal_path=journal_path,
     )

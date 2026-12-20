@@ -45,18 +45,25 @@ def test_pass1_typical_against_wmanage_snapshot_emits_exact_soc_limit_diff():
     assert cs.noop is False
     assert [c.to_dict() for c in cs.changes] == [
         {
+            "param": "HOLD_AC_CHARGE_START_MINUTE",
+            "current_value": "00",
+            "target_value": "05",
+            "category": "ac_charge_window",
+            "changed": True,
+        },
+        {
             "param": "HOLD_AC_CHARGE_SOC_LIMIT",
             "current_value": 100,
             "target_value": 46,
             "category": "ac_charge_soc_limit",
             "changed": True,
-        }
+        },
     ]
-    assert len(cs.unchanged) == 5
+    assert len(cs.unchanged) == 4
     assert all(u.changed is False for u in cs.unchanged)
-    assert cs.summary["changed_count"] == 1
-    assert cs.summary["unchanged_count"] == 5
-    assert cs.summary["categories_changed"] == ["ac_charge_soc_limit"]
+    assert cs.summary["changed_count"] == 2
+    assert cs.summary["unchanged_count"] == 4
+    assert cs.summary["categories_changed"] == ["ac_charge_window", "ac_charge_soc_limit"]
 
 
 def test_pass1_calibrated_rounds_fractional_target_soc():
@@ -69,17 +76,25 @@ def test_pass1_calibrated_rounds_fractional_target_soc():
     assert result["dry_run"] is True
     assert result["changes"] == [
         {
+            "param": "HOLD_AC_CHARGE_START_MINUTE",
+            "current_value": "00",
+            "target_value": "05",
+            "category": "ac_charge_window",
+            "changed": True,
+        },
+        {
             "param": "HOLD_AC_CHARGE_SOC_LIMIT",
             "current_value": 100,
             "target_value": 45,
             "category": "ac_charge_soc_limit",
             "changed": True,
-        }
+        },
     ]
 
     # Verify fractional rounding explicitly (45.8 -> 46 on pass1_dry_run_typical).
     frac_result = s2.dry_run_plan(golden["pass1_dry_run_typical"]["plan"], snapshot)
-    assert frac_result["changes"][0]["target_value"] == 46
+    soc_change = [c for c in frac_result["changes"] if c["param"] == "HOLD_AC_CHARGE_SOC_LIMIT"][0]
+    assert soc_change["target_value"] == 46
 
 
 def test_pass1_execute_plan_still_forces_dry_run_true():
@@ -90,8 +105,10 @@ def test_pass1_execute_plan_still_forces_dry_run_true():
     result = s2.dry_run_plan(plan, load_fixture("wmanage_remote_read_0_127.json"))
 
     assert result["dry_run"] is True
-    assert len(result["changes"]) == 1
-    assert result["changes"][0]["param"] == "HOLD_AC_CHARGE_SOC_LIMIT"
+    assert [c["param"] for c in result["changes"]] == [
+        "HOLD_AC_CHARGE_START_MINUTE",
+        "HOLD_AC_CHARGE_SOC_LIMIT",
+    ]
 
 
 def test_pass1_full_ac_charge_diff_covers_enable_window_and_soc():
@@ -125,7 +142,7 @@ def test_pass1_full_ac_charge_diff_covers_enable_window_and_soc():
         {
             "param": "HOLD_AC_CHARGE_START_MINUTE",
             "current_value": "30",
-            "target_value": "00",
+            "target_value": "05",
             "category": "ac_charge_window",
             "changed": True,
         },
@@ -259,6 +276,7 @@ def test_pass1_infeasible_matching_snapshot_is_noop():
     golden = load_fixture("planner_golden.json")
     plan = golden["pass1_infeasible_low_solar"]["plan"]
     snapshot = load_fixture("wmanage_remote_read_0_127.json")
+    snapshot["HOLD_AC_CHARGE_START_MINUTE"] = "05"
 
     cs = s2.build_change_set(plan, snapshot)
 
@@ -361,7 +379,7 @@ def test_equivalent_types_in_snapshot_do_not_produce_spurious_diffs():
     plan = golden["pass1_infeasible_low_solar"]["plan"]
     snapshot = load_fixture("wmanage_remote_read_0_127.json")
     snapshot["HOLD_AC_CHARGE_START_HOUR"] = 2
-    snapshot["HOLD_AC_CHARGE_START_MINUTE"] = 0
+    snapshot["HOLD_AC_CHARGE_START_MINUTE"] = 5
     snapshot["HOLD_AC_CHARGE_SOC_LIMIT"] = "100"
 
     cs = s2.build_change_set(plan, snapshot)
@@ -397,6 +415,7 @@ def test_restricted_plan_allowlist_skips_omitted_categories():
     plan = copy.deepcopy(golden["pass1_dry_run_typical"]["plan"])
     plan["allowlist"] = ["ac_charge_enable", "ac_charge_window"]
     snapshot = load_fixture("wmanage_remote_read_0_127.json")
+    snapshot["HOLD_AC_CHARGE_START_MINUTE"] = "05"
 
     cs = s2.build_change_set(plan, snapshot)
     assert cs.changes == []

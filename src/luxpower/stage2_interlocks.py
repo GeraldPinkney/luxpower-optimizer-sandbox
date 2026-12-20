@@ -27,11 +27,14 @@ from zoneinfo import ZoneInfo
 
 from luxpower import common as lpc
 from luxpower import optimizer as lpo
+from luxpower import planner as _planner
 from luxpower import stage2_executor as s2
 from luxpower import watch as lpw
 
 LONDON_TZ = ZoneInfo("Europe/London")
 DEFAULT_MAX_PLAN_AGE_MINUTES = 120.0
+AC_CHARGE_START_OFFSET_MINUTES: int = _planner.AC_CHARGE_START_OFFSET_MINUTES
+_GATE_TOKEN = object()
 FORCED_DISCHARGE_MIN_SOC_PERCENT = float(lpo.FORCED_DISCHARGE_MIN_SOC_PERCENT)
 HARDWARE_EOD_SOC_PERCENT = 10.0
 
@@ -570,7 +573,10 @@ def _check_window_block(
     target_params = {entry.param: entry.target_value for entry in entries}
 
     ac_windows: list[tuple[int, int]] = []
-    _add_unique_window(ac_windows, (lpc.OFFPEAK_WINDOW[0] * 60, lpc.OFFPEAK_WINDOW[1] * 60))
+    _add_unique_window(
+        ac_windows,
+        (lpc.OFFPEAK_WINDOW[0] * 60 + AC_CHARGE_START_OFFSET_MINUTES, lpc.OFFPEAK_WINDOW[1] * 60),
+    )
     raw_charge_win = plan.get("charge_window")
     if raw_charge_win is not None:
         parsed_charge = _window_from_mapping(raw_charge_win)
@@ -696,6 +702,89 @@ def check_interlocks(
     return result
 
 
+@dataclass(frozen=True)
+class ApprovedChangeSet:
+    """Immutable write-boundary token issued exclusively by ``enforce_interlocks`` (#102).
+
+    Carries the validated changes and passing ``InterlockResult``, and cannot be
+    forged outside ``stage2_interlocks`` without the private ``_GATE_TOKEN`` sentinel.
+    """
+
+    changeset: s2.ChangeSet | Mapping[str, Any]
+    interlock_result: InterlockResult
+    changes: tuple[s2.ParameterChange, ...]
+    inverter_sn: str | None
+    _token: object = field(repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if self._token is not _GATE_TOKEN:
+            raise InterlockError(
+                ["ApprovedChangeSet can only be issued by stage2_interlocks.enforce_interlocks"]
+            )
+        if not self.interlock_result.allowed:
+            raise InterlockError(
+                ["ApprovedChangeSet requires a passing InterlockResult"],
+                result=self.interlock_result,
+            )
+
+    def is_valid_token(self) -> bool:
+        """True iff this token was issued by ``stage2_interlocks`` with a passing result."""
+        return self._token is _GATE_TOKEN and self.interlock_result.allowed
+
+    @property
+    def allowed(self) -> bool:
+        return self.interlock_result.allowed
+
+    @property
+    def reasons(self) -> list[str]:
+        return self.interlock_result.reasons
+
+    @property
+    def checks(self) -> dict[str, bool]:
+        return self.interlock_result.checks
+
+    @property
+    def checked_at(self) -> str:
+        return self.interlock_result.checked_at
+
+    @property
+    def operating_day(self) -> str | None:
+        return self.interlock_result.operating_day
+
+
+def issue_approved_change_set(
+    changeset: s2.ChangeSet | Mapping[str, Any],
+    interlock_result: InterlockResult,
+) -> ApprovedChangeSet:
+    """Wrap a validated ``changeset`` and passing ``InterlockResult`` into an ``ApprovedChangeSet``."""
+    if not isinstance(interlock_result, InterlockResult) or not interlock_result.allowed:
+        reasons = interlock_result.reasons if isinstance(interlock_result, InterlockResult) else [
+            "missing passing InterlockResult"
+        ]
+        raise InterlockError(
+            reasons,
+            result=interlock_result if isinstance(interlock_result, InterlockResult) else None,
+        )
+    entries, _ = _extract_changeset(changeset)
+    mutations = tuple(
+        changeset.changes
+        if isinstance(changeset, s2.ChangeSet)
+        else [e for e in entries if e.changed]
+    )
+    inv_sn = (
+        changeset.inverter_sn
+        if isinstance(changeset, s2.ChangeSet)
+        else (str(changeset.get("inverter_sn")).strip() if changeset.get("inverter_sn") else None)
+    )
+    return ApprovedChangeSet(
+        changeset=changeset,
+        interlock_result=interlock_result,
+        changes=mutations,
+        inverter_sn=inv_sn,
+        _token=_GATE_TOKEN,
+    )
+
+
 def enforce_interlocks(
     plan: Mapping[str, Any],
     changeset: s2.ChangeSet | Mapping[str, Any],
@@ -704,9 +793,9 @@ def enforce_interlocks(
     *,
     max_plan_age_minutes: float = DEFAULT_MAX_PLAN_AGE_MINUTES,
     snapshot: Mapping[str, Any] | None = None,
-) -> InterlockResult:
-    """Run ``check_interlocks(..., raise_on_failure=True)`` and raise ``InterlockError`` on refusal."""
-    return check_interlocks(
+) -> ApprovedChangeSet:
+    """Run ``check_interlocks(..., raise_on_failure=True)`` and issue an ``ApprovedChangeSet`` token (#102)."""
+    result = check_interlocks(
         plan,
         changeset,
         active_events=active_events,
@@ -715,3 +804,4 @@ def enforce_interlocks(
         snapshot=snapshot,
         raise_on_failure=True,
     )
+    return issue_approved_change_set(changeset, result)

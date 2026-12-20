@@ -72,7 +72,7 @@
       "anchor_source": "physical",
       "charge_window": {
         "end": "05:00",
-        "start": "02:00"
+        "start": "02:05"
       },
       "code_version": "<variable>",
       "deficit_kwh": 0.0,
@@ -211,7 +211,7 @@
       "anchor_source": "physical",
       "charge_window": {
         "end": "05:00",
-        "start": "02:00"
+        "start": "02:05"
       },
       "code_version": "<variable>",
       "deficit_kwh": 0.0,
@@ -350,7 +350,7 @@
       "anchor_source": "physical",
       "charge_window": {
         "end": "05:00",
-        "start": "02:00"
+        "start": "02:05"
       },
       "code_version": "<variable>",
       "deficit_kwh": 0.0,
@@ -489,7 +489,7 @@
       "anchor_source": "physical",
       "charge_window": {
         "end": "05:00",
-        "start": "02:00"
+        "start": "02:05"
       },
       "code_version": "<variable>",
       "deficit_kwh": 0.0,
@@ -628,7 +628,7 @@
       "anchor_source": "physical",
       "charge_window": {
         "end": "05:00",
-        "start": "02:00"
+        "start": "02:05"
       },
       "code_version": "<variable>",
       "deficit_kwh": 0.0,
@@ -767,7 +767,7 @@
       "anchor_source": "physical",
       "charge_window": {
         "end": "05:00",
-        "start": "02:00"
+        "start": "02:05"
       },
       "code_version": "<variable>",
       "deficit_kwh": 0.0,
@@ -904,7 +904,7 @@
       "anchor_source": "physical",
       "charge_window": {
         "end": "05:00",
-        "start": "02:00"
+        "start": "02:05"
       },
       "code_version": "<variable>",
       "deficit_kwh": 0.0,

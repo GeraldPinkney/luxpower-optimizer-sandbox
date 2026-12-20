@@ -544,3 +544,70 @@ def test_no_write_endpoints_or_write_methods_exist():
     forbidden_prefixes = ("write", "set", "update", "control", "delete", "modify", "remote_set")
     for attr in dir(wm.WManageReadOnlyClient):
         assert not attr.lower().startswith(forbidden_prefixes), f"unexpected write-like attr: {attr}"
+
+
+# --- Issue #93: strict success is True and non-metadata payload checks ----------
+
+@pytest.mark.parametrize(
+    "bad_payload",
+    [
+        {"code": 1001, "msg": "inverter offline"},
+        {"success": None, "msg": "null success"},
+        {"success": "false", "msg": "string false"},
+        {"success": "true", "msg": "string true"},
+        {"success": 1, "msg": "int one"},
+    ],
+)
+def test_login_and_read_parameters_reject_missing_or_non_bool_true_success(bad_payload):
+    """#93: missing/non-True success raises WManageProtocolError on login, cluster relogin, and read_parameters."""
+    # 1. Primary login
+    factory_login, _ = make_opener_factory(lambda *_a: bad_payload)
+    client_login = wm.WManageReadOnlyClient(username="u", password="p", opener_factory=factory_login)
+    with pytest.raises(wm.WManageProtocolError):
+        client_login.login()
+
+    # 2. Cluster relogin
+    login_eu = load_fixture("wmanage_login_eu.json")
+    factory_cluster, _ = make_opener_factory(
+        lambda url, _f, _t, idx: login_eu if idx == 1 else bad_payload
+    )
+    client_cluster = wm.WManageReadOnlyClient(username="u", password="p", opener_factory=factory_cluster)
+    with pytest.raises(wm.WManageProtocolError):
+        client_cluster.login()
+
+    # 3. read_parameters
+    login_ok = load_fixture("wmanage_login_cluster.json")
+    factory_read, _ = make_opener_factory(
+        lambda url, _f, _t, _i: login_ok if "login" in url else bad_payload
+    )
+    client_read = wm.WManageReadOnlyClient(
+        username="u", password="p", inverter_sn="2232005016", opener_factory=factory_read
+    )
+    with pytest.raises(wm.WManageProtocolError):
+        client_read.read_parameters()
+
+
+def test_read_parameters_rejects_metadata_only_payload_while_accepting_flat_fixtures():
+    """#93: read_parameters must contain at least one register key beyond metadata."""
+    login_ok = load_fixture("wmanage_login_cluster.json")
+    meta_only = {"success": True, "serialNum": "2232005016", "msg": "ok"}
+    factory_meta, _ = make_opener_factory(
+        lambda url, _f, _t, _i: login_ok if "login" in url else meta_only
+    )
+    client_meta = wm.WManageReadOnlyClient(
+        username="u", password="p", inverter_sn="2232005016", opener_factory=factory_meta
+    )
+    with pytest.raises(wm.WManageProtocolError, match="no parameter"):
+        client_meta.read_parameters()
+
+    # Flat live fixture (no "params" wrapper key) still succeeds.
+    read_0 = load_fixture("wmanage_remote_read_0_127.json")
+    assert "params" not in read_0
+    factory_flat, _ = make_opener_factory(
+        lambda url, _f, _t, _i: login_ok if "login" in url else read_0
+    )
+    client_flat = wm.WManageReadOnlyClient(
+        username="u", password="p", inverter_sn="2232005016", opener_factory=factory_flat
+    )
+    got = client_flat.read_parameters()
+    assert got["FUNC_AC_CHARGE"] is True

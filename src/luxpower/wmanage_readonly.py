@@ -41,6 +41,7 @@ VOLATILE_PARAM_FIELDS = frozenset({
     "HOLD_TIME",
     "inverterRuntimeDeviceTime",
 })
+_READ_METADATA_KEYS = frozenset({"success", "serialNum", "msg", "message"})
 
 
 class WManageError(RuntimeError):
@@ -281,6 +282,10 @@ class WManageReadOnlyClient:
         if payload.get("success") is False:
             detail = payload.get("msg") or payload.get("message") or "success=false"
             raise WManageAuthError(f"WManage login rejected: {detail}")
+        if payload.get("success") is not True:
+            raise WManageProtocolError(
+                f"WManage login returned non-True success flag: {payload.get('success')!r}"
+            )
 
         final_payload = payload
         if payload.get("needReloginCluster"):
@@ -307,6 +312,10 @@ class WManageReadOnlyClient:
             if cluster_payload.get("success") is False:
                 detail = cluster_payload.get("msg") or cluster_payload.get("message") or "success=false"
                 raise WManageAuthError(f"WManage cluster relogin rejected: {detail}")
+            if cluster_payload.get("success") is not True:
+                raise WManageProtocolError(
+                    f"WManage cluster relogin returned non-True success flag: {cluster_payload.get('success')!r}"
+                )
             if cluster_payload.get("needReloginCluster"):
                 raise WManageProtocolError(
                     f"unexpected nested needReloginCluster from cluster host {cluster_base}"
@@ -382,12 +391,22 @@ class WManageReadOnlyClient:
                 f"remoteRead/read failed for {sn} [{start_register}+{point_number}]: {detail}",
                 payload=payload,
             )
+        if payload.get("success") is not True:
+            raise WManageProtocolError(
+                f"remoteRead/read returned non-True success flag for {sn} "
+                f"[{start_register}+{point_number}]: {payload.get('success')!r}"
+            )
 
         if isinstance(payload.get("params"), dict):
-            normalized = {k: v for k, v in payload.items() if k != "params"}
-            normalized.update(payload["params"])
-            return normalized
-        return payload
+            result = {k: v for k, v in payload.items() if k != "params"}
+            result.update(payload["params"])
+        else:
+            result = payload
+        if not (set(result.keys()) - _READ_METADATA_KEYS):
+            raise WManageProtocolError(
+                f"remoteRead/read returned no parameter keys for {sn} [{start_register}+{point_number}]"
+            )
+        return result
 
     def read_parameter_blocks(
         self,
