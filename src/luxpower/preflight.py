@@ -27,6 +27,7 @@ from luxpower.trial_log import GATE_DAYS, SOC_FROZEN_HOURS, qualifying_gate_rows
 REPO_ROOT = _cfg.REPO_ROOT
 
 SYNC_STALE_MIN = 45
+SYNC_FUTURE_TOLERANCE_MIN = 2.0
 BACKUP_MAX_AGE_H = 24.0
 POWER_ACTIVE_W = 10.0
 
@@ -589,6 +590,13 @@ def _check_sync(state: dict, now_dt: dt.datetime | None) -> Check:
     if now_dt is None:
         return Check("sync", "FAIL", "evaluation timestamp invalid")
     age_min = (now_dt - last_good).total_seconds() / 60.0
+    if age_min < -SYNC_FUTURE_TOLERANCE_MIN:
+        return Check(
+            "sync",
+            "FAIL",
+            f"last_good_at is in the future ({abs(age_min):.1f} min ahead, "
+            f"tolerance {SYNC_FUTURE_TOLERANCE_MIN:.1f} min)",
+        )
     if age_min > SYNC_STALE_MIN:
         suffix = f"; consecutive_rejections={rejections}" if rejections > 0 else ""
         if rejections > 0 and reason:

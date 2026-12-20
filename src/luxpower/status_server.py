@@ -22,8 +22,8 @@ import json
 import os
 import signal
 import sqlite3
+import threading
 import urllib.parse
-from collections import deque
 from collections.abc import Callable
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -39,7 +39,9 @@ from luxpower.trial_log import GATE_DAYS, stage1_gate
 MAX_ALERTS_LIMIT = 500
 MAX_LOGS_TAIL = 1000
 MAX_TRIAL_LIMIT = 365
+DEFAULT_MAX_CONCURRENT_REQUESTS = 16
 SYNC_STALE_MIN = _pf.SYNC_STALE_MIN
+SYNC_FUTURE_TOLERANCE_MIN = _pf.SYNC_FUTURE_TOLERANCE_MIN
 
 
 def _utc_now(clock: Callable[[], dt.datetime] | None = None) -> dt.datetime:
@@ -89,7 +91,11 @@ def health_payload(
                 reasons.append("ha_sync stale: no last_good_at timestamp")
             else:
                 sync_age_min = round((now_utc - stamp.astimezone(dt.UTC)).total_seconds() / 60.0, 2)
-                if sync_age_min > SYNC_STALE_MIN:
+                if sync_age_min < -SYNC_FUTURE_TOLERANCE_MIN:
+                    reasons.append(
+                        f"ha_sync invalid: last_good_at is in the future ({abs(sync_age_min):.1f}m ahead)"
+                    )
+                elif sync_age_min > SYNC_STALE_MIN:
                     reasons.append(
                         f"ha_sync stale: last_good_at {sync_age_min:.1f}m ago (> {SYNC_STALE_MIN}m)"
                     )
@@ -246,28 +252,29 @@ def logs_payload(
         min_level_idx = lpc.LEVELS.index(lvl)
 
     resolved_log = _cfg.log_path(log_path)
-    entries: deque[dict[str, Any]] = deque(maxlen=tail)
+    collected: list[dict[str, Any]] = []
     if os.path.isfile(resolved_log):
         try:
-            with open(resolved_log, encoding="utf-8", errors="replace") as fh:
-                for line in fh:
-                    text = line.strip()
-                    if not text:
-                        continue
-                    try:
-                        rec = json.loads(text)
-                    except ValueError:
-                        continue
-                    if not isinstance(rec, dict):
-                        continue
-                    rec_lvl = str(rec.get("level") or "INFO").strip().upper()
-                    rec_idx = lpc.LEVELS.index(rec_lvl) if rec_lvl in lpc.LEVELS else 1
-                    if rec_idx < min_level_idx:
-                        continue
-                    entries.append(rec)
+            for line in _alerts.iter_lines_reverse(resolved_log):
+                text = line.strip()
+                if not text:
+                    continue
+                try:
+                    rec = json.loads(text)
+                except ValueError:
+                    continue
+                if not isinstance(rec, dict):
+                    continue
+                rec_lvl = str(rec.get("level") or "INFO").strip().upper()
+                rec_idx = lpc.LEVELS.index(rec_lvl) if rec_lvl in lpc.LEVELS else 1
+                if rec_idx < min_level_idx:
+                    continue
+                collected.append(rec)
+                if len(collected) >= tail:
+                    break
         except OSError:
-            entries.clear()
-    sliced = list(entries)
+            collected.clear()
+    sliced = list(reversed(collected))
     return int(HTTPStatus.OK), {"count": len(sliced), "entries": sliced}
 
 
@@ -288,6 +295,7 @@ class ReadOnlyStatusServer(ThreadingHTTPServer):
         override_path: str | None = None,
         clock: Callable[[], dt.datetime] | None = None,
         verbose: bool = False,
+        max_concurrent_requests: int = DEFAULT_MAX_CONCURRENT_REQUESTS,
     ) -> None:
         self.db_path = db_path
         self.log_path = log_path
@@ -296,6 +304,7 @@ class ReadOnlyStatusServer(ThreadingHTTPServer):
         self.override_path = override_path
         self.clock = clock
         self.verbose = verbose
+        self._request_slots = threading.BoundedSemaphore(max(1, int(max_concurrent_requests)))
         super().__init__(server_address, _ReadOnlyHandler)
 
 
@@ -337,43 +346,54 @@ class _ReadOnlyHandler(BaseHTTPRequestHandler):
         )
 
     def _dispatch_read(self, *, head_only: bool) -> None:
-        parsed = urllib.parse.urlsplit(self.path)
-        route = parsed.path.rstrip("/") or "/"
-        query = urllib.parse.parse_qs(parsed.query, keep_blank_values=False)
-        now_utc = _utc_now(self.server.clock)
-
+        if not self.server._request_slots.acquire(blocking=False):
+            self._send_json(
+                int(HTTPStatus.SERVICE_UNAVAILABLE),
+                {"error": "server busy"},
+                head_only=head_only,
+                extra_headers={"Retry-After": "1"},
+            )
+            return
         try:
-            if route == "/health":
-                code, payload = health_payload(db_path=self.server.db_path, now=now_utc)
-            elif route == "/status":
-                code, payload = status_payload(
-                    db_path=self.server.db_path,
-                    schedule_path=self.server.schedule_path,
-                    override_path=self.server.override_path,
-                    alerts_file=self.server.alerts_file,
-                    now=now_utc,
-                )
-            elif route == "/alerts":
-                code, payload = alerts_payload(alerts_file=self.server.alerts_file, query=query)
-            elif route == "/preflight":
-                code, payload = preflight_payload(
-                    db_path=self.server.db_path,
-                    log_path=self.server.log_path,
-                    schedule_path=self.server.schedule_path,
-                    override_path=self.server.override_path,
-                    now=now_utc,
-                )
-            elif route == "/trial":
-                code, payload = trial_payload(db_path=self.server.db_path, query=query)
-            elif route == "/logs":
-                code, payload = logs_payload(log_path=self.server.log_path, query=query)
-            else:
-                code, payload = int(HTTPStatus.NOT_FOUND), {"error": "not found", "path": route}
-        except Exception as exc:  # noqa: BLE001 - never leak stack traces or secrets
-            lpc.log_event("ERROR", "status_server_error", route=route, error_type=type(exc).__name__)
-            code, payload = int(HTTPStatus.INTERNAL_SERVER_ERROR), {"error": "internal server error"}
+            parsed = urllib.parse.urlsplit(self.path)
+            route = parsed.path.rstrip("/") or "/"
+            query = urllib.parse.parse_qs(parsed.query, keep_blank_values=False)
+            now_utc = _utc_now(self.server.clock)
 
-        self._send_json(code, payload, head_only=head_only)
+            try:
+                if route == "/health":
+                    code, payload = health_payload(db_path=self.server.db_path, now=now_utc)
+                elif route == "/status":
+                    code, payload = status_payload(
+                        db_path=self.server.db_path,
+                        schedule_path=self.server.schedule_path,
+                        override_path=self.server.override_path,
+                        alerts_file=self.server.alerts_file,
+                        now=now_utc,
+                    )
+                elif route == "/alerts":
+                    code, payload = alerts_payload(alerts_file=self.server.alerts_file, query=query)
+                elif route == "/preflight":
+                    code, payload = preflight_payload(
+                        db_path=self.server.db_path,
+                        log_path=self.server.log_path,
+                        schedule_path=self.server.schedule_path,
+                        override_path=self.server.override_path,
+                        now=now_utc,
+                    )
+                elif route == "/trial":
+                    code, payload = trial_payload(db_path=self.server.db_path, query=query)
+                elif route == "/logs":
+                    code, payload = logs_payload(log_path=self.server.log_path, query=query)
+                else:
+                    code, payload = int(HTTPStatus.NOT_FOUND), {"error": "not found", "path": route}
+            except Exception as exc:  # noqa: BLE001 - never leak stack traces or secrets
+                lpc.log_event("ERROR", "status_server_error", route=route, error_type=type(exc).__name__)
+                code, payload = int(HTTPStatus.INTERNAL_SERVER_ERROR), {"error": "internal server error"}
+
+            self._send_json(code, payload, head_only=head_only)
+        finally:
+            self.server._request_slots.release()
 
     def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler dispatch name
         self._dispatch_read(head_only=False)
@@ -417,6 +437,7 @@ def create_server(
     override_path: str | None = None,
     clock: Callable[[], dt.datetime] | None = None,
     verbose: bool = False,
+    max_concurrent_requests: int = DEFAULT_MAX_CONCURRENT_REQUESTS,
 ) -> ReadOnlyStatusServer:
     bind_host = host if host is not None else _cfg.status_host()
     bind_port = port if port is not None else _cfg.status_port()
@@ -429,6 +450,7 @@ def create_server(
         override_path=override_path,
         clock=clock,
         verbose=verbose,
+        max_concurrent_requests=max_concurrent_requests,
     )
 
 

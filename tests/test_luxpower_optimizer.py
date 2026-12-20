@@ -51,7 +51,6 @@ def sandbox(tmp_path, monkeypatch):
     """Keep the live pipeline out of production files, HA and MQTT."""
     monkeypatch.setattr(lpo, "VIRTUAL_STATE_FILE", str(tmp_path / "virtual_state.json"))
     monkeypatch.setattr(lpo, "PLAN_FILE", str(tmp_path / "plan.json"))
-    monkeypatch.setattr(lpo, "BACKUP_DIR", str(tmp_path / "backups"))
     monkeypatch.setattr(lpo, "update_ha_sensor", lambda *a, **k: True)
     monkeypatch.setattr(lpo, "publish_mqtt_sensor", lambda *a, **k: True)
     # P-46/P-65: this suite drives the planner with a synthetic "e1" entry and the
@@ -88,16 +87,22 @@ def test_the_script_compiles(tmp_path):
         pytest.fail(f"Syntax compilation error: {exc}")
 
 
-# --- 2. backup --------------------------------------------------------------------
+# --- 2. backup retirement (#118) --------------------------------------------------
 
-def test_a_timestamped_backup_is_size_verified():
-    backup_file = lpo.create_timestamped_backup()
-    assert backup_file and os.path.exists(backup_file), "Backup creation failed."
-    src_size = os.path.getsize(SCRIPT_PATH)
-    bak_size = os.path.getsize(backup_file)
-    assert src_size == bak_size, f"Backup size mismatch: src {src_size} vs bak {bak_size}"
-    assert os.path.dirname(backup_file) == lpo.BACKUP_DIR, \
-        "the backup is written to the configured BACKUP_DIR, not the deployment tree"
+def test_run_optimization_does_not_write_per_run_py_backups(tmp_path, monkeypatch):
+    """#118: run_optimization() must not create per-run .py backup copies."""
+    backups_dir = tmp_path / "backups"
+    monkeypatch.setenv("LUXPOWER_BACKUP_DIR", str(backups_dir))
+    monkeypatch.setattr(lpo, "load_ha_env", lambda *a, **k: {"HA_URL": "http://ha.invalid", "HA_TOKEN": "t"})
+    monkeypatch.setattr(lpo, "fetch_physical_soc", lambda env: 55.0)
+    monkeypatch.setattr(lpo, "get_historical_load_profile", lambda env, days=7, **k: (
+        ({h: 0.4 for h in range(24)}, "ha_history") if k.get("return_detail") else {h: 0.4 for h in range(24)}
+    ))
+    monkeypatch.setattr(lpo, "fetch_forecast_entries", _flat_solar(400.0))
+
+    rec = lpo.run_optimization(mode="PASS_1_MORNING", dry_run=True)
+    assert rec["execution_pass"] == "PASS_1_MORNING"
+    assert not backups_dir.exists() or list(backups_dir.glob("*.bak.*")) == []
 
 
 # --- 3. morning dry run -----------------------------------------------------------
@@ -448,9 +453,8 @@ def test_partial_load_profile_uses_scalar_hour_fallback():
 # --- Issue #17: Comprehensive optimizer.py offline coverage hardening -----------
 
 def test_optimizer_backup_save_write_calibration_and_load_profile_paths(tmp_path, monkeypatch, capsys):
-    # 1. create_timestamped_backup error path returns None
-    assert lpo.create_timestamped_backup(dest_dir=str(tmp_path), source=str(tmp_path / "missing.py")) is None
-    assert "Failed to create timestamped backup" in capsys.readouterr().err
+    # 1. per-run .py backup helper retired (#118)
+    assert not hasattr(lpo, "create_timestamped_backup")
 
     # 2. save_virtual_state error path warns and re-raises
     monkeypatch.setattr(lpo.lpc, "db_mirror_virtual_state", lambda s: (_ for _ in ()).throw(RuntimeError("db locked")))
@@ -635,7 +639,6 @@ def test_pass2_degraded_no_twin_skips_target_soc_sensor_and_persists_load_source
     """#56 + #73 + #75 integration: stale twin logs WARNING, skips target_soc HA sensor, persists load_profile_source."""
     from luxpower import db as ldb
 
-    monkeypatch.setattr(lpo, "create_timestamped_backup", lambda *a, **k: None)
     monkeypatch.setattr(lpo, "load_ha_env", lambda *a, **k: {"HA_URL": "http://ha.invalid", "HA_TOKEN": "t"})
     monkeypatch.setattr(lpo, "fetch_physical_soc", lambda env: 75.0)
     monkeypatch.setattr(

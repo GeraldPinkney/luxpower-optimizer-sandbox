@@ -399,3 +399,204 @@ def test_status_server_error_degraded_and_main_lifecycle(tmp_path, monkeypatch):
     monkeypatch.setattr(ss, "create_server", lambda **k: _FakeServer())
     assert ss.main(["--host", "127.0.0.1", "--port", "0"]) == 0
     assert closed["done"] is True
+
+
+# --- Issue #89: backward chunked tail reading & bounded concurrency -------------
+
+def test_logs_and_alerts_tail_backwards_with_parity_utf8_and_early_stop(tmp_path, monkeypatch):
+    """#89: backward chunked reads match full scan on dense/sparse/UTF-8 and stop early."""
+    import builtins
+
+    from luxpower import alerts as _alerts
+    from luxpower import status_server as ss
+
+    # 1. Build a >180 KB log file with an early ERROR, UTF-8 multi-byte chars, CRLF, no trailing NL.
+    log_file = tmp_path / "big.log"
+    lines = [
+        json.dumps({"ts": "2026-11-20T00:00:00Z", "level": "ERROR", "event": "early_err", "msg": "£0.99 early"}),
+    ]
+    for i in range(1500):
+        lvl = "ERROR" if i == 1495 else "INFO"
+        lines.append(
+            json.dumps({
+                "ts": f"2026-11-20T01:{i // 60:02d}:{i % 60:02d}Z",
+                "level": lvl,
+                "event": f"ev_{i}",
+                "pad": "£°" + ("x" * 90),
+            })
+        )
+    raw_bytes = ("\r\n".join(lines)).encode("utf-8")  # intentionally no trailing newline
+    log_file.write_bytes(raw_bytes)
+    assert len(raw_bytes) > 150_000
+
+    # Force small chunks to exercise chunk boundaries thoroughly and track bytes read.
+    bytes_read = {"n": 0}
+    real_open = builtins.open
+
+    class _CountingFile:
+        def __init__(self, fh):
+            self._fh = fh
+
+        def read(self, size=-1):
+            data = self._fh.read(size)
+            bytes_read["n"] += len(data)
+            return data
+
+        def __getattr__(self, name):
+            return getattr(self._fh, name)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return self._fh.__exit__(*args)
+
+    def counting_open(file, mode="r", *args, **kwargs):
+        fh = real_open(file, mode, *args, **kwargs)
+        if str(file) == str(log_file) and "b" in mode:
+            return _CountingFile(fh)
+        return fh
+
+    monkeypatch.setattr(builtins, "open", counting_open)
+    code, body = ss.logs_payload(log_path=str(log_file), query={"tail": ["5"]})
+    assert code == 200
+    assert body["count"] == 5
+    assert [e["event"] for e in body["entries"]] == [f"ev_{i}" for i in range(1495, 1500)]
+    assert body["entries"][-1]["pad"].startswith("£°")
+    assert 0 < bytes_read["n"] < len(raw_bytes), (
+        f"logs_payload read {bytes_read['n']}/{len(raw_bytes)} bytes instead of stopping early"
+    )
+
+    # Sparse ERROR filter must still scan back to byte 0 and return both errors in chronological order.
+    code_err, body_err = ss.logs_payload(log_path=str(log_file), query={"level": ["ERROR"], "tail": ["5"]})
+    assert code_err == 200
+    assert [e["event"] for e in body_err["entries"]] == ["early_err", "ev_1495"]
+    assert body_err["entries"][0]["msg"] == "£0.99 early"
+
+    # 2. Same early-stop & sparse `since` parity for alerts.read_alerts.
+    alerts_file = tmp_path / "alerts.jsonl"
+    alert_lines = [
+        json.dumps({"ts": "2026-11-19T10:00:00Z", "severity": "WARNING", "source": "s", "message": "old £1"}),
+    ]
+    for i in range(1200):
+        alert_lines.append(
+            json.dumps({
+                "ts": f"2026-11-20T{(i // 3600):02d}:{(i // 60) % 60:02d}:{i % 60:02d}Z",
+                "severity": "INFO",
+                "source": "s",
+                "message": f"a_{i} £ " + ("y" * 90),
+            })
+        )
+    alerts_bytes = ("\n".join(alert_lines) + "\n").encode("utf-8")
+    alerts_file.write_bytes(alerts_bytes)
+
+    alert_bytes_read = {"n": 0}
+
+    def counting_open_alerts(file, mode="r", *args, **kwargs):
+        fh = real_open(file, mode, *args, **kwargs)
+        if str(file) == str(alerts_file) and "b" in mode:
+            return _CountingFile(fh)
+        return fh
+
+    monkeypatch.setattr(builtins, "open", counting_open_alerts)
+    bytes_read["n"] = 0
+    latest_alerts = _alerts.read_alerts(path=str(alerts_file), limit=3)
+    alert_bytes_read["n"] = bytes_read["n"]
+    assert [a["message"].split()[0] for a in latest_alerts] == ["a_1199", "a_1198", "a_1197"]
+    assert 0 < alert_bytes_read["n"] < len(alerts_bytes), (
+        f"read_alerts read {alert_bytes_read['n']}/{len(alerts_bytes)} bytes instead of stopping early"
+    )
+
+    # Sparse `since` filter matching only the very last 2 alerts: exact newest-first parity.
+    since_alerts = _alerts.read_alerts(path=str(alerts_file), limit=10, since="2026-11-20T00:19:58Z")
+    assert [a["message"].split()[0] for a in since_alerts] == ["a_1199", "a_1198"]
+
+
+def test_status_server_bounds_concurrency_and_returns_503_when_saturated(monkeypatch):
+    """#89: concurrent requests beyond max_concurrent_requests receive 503 Service Unavailable."""
+    from luxpower import status_server as ss
+
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_health(**_kw):
+        entered.set()
+        release.wait(timeout=5.0)
+        return 200, {"ok": True}
+
+    monkeypatch.setattr(ss, "health_payload", slow_health)
+
+    srv = ss.create_server("127.0.0.1", 0, max_concurrent_requests=1)
+    port = srv.server_address[1]
+    base = f"http://127.0.0.1:{port}"
+    server_thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    server_thread.start()
+    try:
+        first_result: dict[str, int] = {}
+
+        def _req1():
+            code, _, _ = _request(f"{base}/health")
+            first_result["code"] = code
+
+        t1 = threading.Thread(target=_req1)
+        t1.start()
+        assert entered.wait(timeout=5.0), "first request did not enter handler"
+
+        # Second concurrent request must be shed immediately with 503 + Retry-After.
+        code2, headers2, body2 = _request(f"{base}/health")
+        assert code2 == 503
+        assert "busy" in json.loads(body2.decode("utf-8")).get("error", "").lower()
+        assert headers2.get("retry-after") is not None
+
+        release.set()
+        t1.join(timeout=5.0)
+        assert first_result.get("code") == 200
+
+        # Slot must be released after request 1 finishes.
+        code3, _, _ = _request(f"{base}/health")
+        assert code3 == 200
+    finally:
+        release.set()
+        srv.shutdown()
+        srv.server_close()
+        server_thread.join(timeout=5.0)
+
+
+# --- Issue #111: reject future last_good_at in /health --------------------------
+
+def test_health_rejects_future_last_good_at_beyond_tolerance_and_allows_minor_skew(tmp_path):
+    """#111: last_good_at > 2m in the future returns 503; minor NTP skew (<=2m) stays 200."""
+    from luxpower import db as ldb
+    from luxpower import status_server as ss
+
+    db_file = str(tmp_path / "future_sync.db")
+    con = ldb.connect(db_file)
+    try:
+        ldb.ensure_schema(con)
+    finally:
+        con.close()
+
+    now = dt.datetime(2026, 11, 20, 12, 0, tzinfo=dt.UTC)
+
+    # 5 minutes in the future -> 503 unhealthy
+    ldb.write("sync_state", {
+        "last_good_at": (now + dt.timedelta(minutes=5)).isoformat(),
+        "last_good_soc": 60.0,
+        "consecutive_rejections": 0,
+        "alert_sent": False,
+    }, path=db_file)
+    code_fut, body_fut = ss.health_payload(db_path=db_file, now=now)
+    assert code_fut == 503
+    assert body_fut["ok"] is False
+    assert any("future" in r.lower() for r in body_fut["reasons"])
+
+    # 1 minute in the future (within 2m NTP skew tolerance) -> 200 healthy
+    ldb.write("sync_state", {
+        "last_good_at": (now + dt.timedelta(minutes=1)).isoformat(),
+        "last_good_soc": 60.0,
+        "consecutive_rejections": 0,
+        "alert_sent": False,
+    }, path=db_file)
+    code_skew, body_skew = ss.health_payload(db_path=db_file, now=now)
+    assert code_skew == 200
+    assert body_skew["ok"] is True

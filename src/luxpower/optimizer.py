@@ -112,14 +112,12 @@ WRITE_ALLOWLIST = ["ac_charge_enable", "ac_charge_window", "ac_charge_soc_limit"
                    "forced_discharge_window"]
 
 VIRTUAL_STATE_FILE = _cfg.DEFAULT_VIRTUAL_STATE_FILE
-BACKUP_DIR = _cfg.DEFAULT_BACKUP_DIR
 
 # Backward-compatible private alias kept for callers/tests referencing it directly.
 _simulate_morning_to_1530 = _planner.simulate_morning_to_1530
 
 __all__ = [
     "ANCHOR_SOURCE_PHYSICAL",
-    "BACKUP_DIR",
     "BATTERY_CAPACITY_KWH",
     "CHARGE_SEARCH_STEP_KWH",
     "DEFAULT_HOURLY_LOAD_KWH",
@@ -154,7 +152,6 @@ __all__ = [
     "VIRTUAL_STATE_FILE",
     "WRITE_ALLOWLIST",
     "arbitrage_savings_gbp",
-    "create_timestamped_backup",
     "effective_export_kwh",
     "fetch_forecast_entries",
     "fetch_physical_soc",
@@ -192,32 +189,6 @@ def get_live_tariffs(today=None):
         export_peak_override=float(env_export) if env_export is not None else None,
         import_peak_override=float(env_peak_import) if env_peak_import is not None else None,
     )
-
-
-def create_timestamped_backup(dest_dir=None, source=None):
-    """Verified timestamped backup copy of this module (src/luxpower/optimizer.py) in BACKUP_DIR."""
-    if dest_dir is None:
-        dest_dir = _cfg.backup_dir(module_value=BACKUP_DIR)
-    if source is None:
-        source = os.path.abspath(__file__)
-    try:
-        os.makedirs(dest_dir, exist_ok=True)
-        timestamp = datetime.datetime.now().strftime("%Y%m%dT%H%M%S")
-        backup_filename = f"{os.path.basename(source)}.bak.{timestamp}"
-        backup_path = os.path.join(dest_dir, backup_filename)
-
-        with open(source, "rb") as src, open(backup_path, "wb") as dst:
-            content = src.read()
-            dst.write(content)
-
-        if (os.path.exists(backup_path)
-                and os.path.getsize(backup_path) == os.path.getsize(source)):
-            return backup_path
-        else:
-            raise OSError("Backup file size mismatch or missing after copy")
-    except Exception as e:
-        print(f"Warning: Failed to create timestamped backup: {e}", file=sys.stderr)
-        return None
 
 
 def load_virtual_state():
@@ -771,7 +742,6 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True, now=None):
         raise ValueError(
             f"Unsupported optimization mode: {mode!r}; expected one of {sorted(VALID_PASS_MODES)}"
         )
-    create_timestamped_backup()
     ha_env = load_ha_env()
     now = _resolve_run_now(now)
     operating_day = lpc.operating_day_for(now)

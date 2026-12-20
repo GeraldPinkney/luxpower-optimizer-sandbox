@@ -144,7 +144,6 @@ def run_scenario(name, monkeypatch):
     _, mode, dry_run, physical_soc, virtual_state, solar, load, calibration, now, tariffs = SCENARIO_BY_NAME[name]
     captured = {"saved_state": None, "csv_rows": [], "plans": [], "ha_publishes": []}
 
-    monkeypatch.setattr(lpo, "create_timestamped_backup", lambda *a, **k: None)
     monkeypatch.setattr(lpo, "load_ha_env", lambda *a, **k: dict(HA_ENV))
     monkeypatch.setattr(lpo, "fetch_physical_soc", lambda *a, **k: physical_soc)
     monkeypatch.setattr(lpo, "load_virtual_state",

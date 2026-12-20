@@ -576,3 +576,30 @@ def test_liveness_warns_on_flat_soc_with_majority_missing_power_while_keeping_re
     assert rep_moving.ok is True
     assert by_key(rep_moving)["liveness"].status == "OK"
 
+
+# --- Issue #111: reject future last_good_at in preflight._check_sync ------------
+
+def test_sync_check_rejects_future_last_good_at_beyond_2m_and_tolerates_minor_skew():
+    """#111: preflight._check_sync fails on >2m future timestamps, tolerates <=2m NTP skew."""
+    import datetime as _dt
+
+    now_dt = _dt.datetime.fromisoformat(NOW)
+    future_5m = (now_dt + _dt.timedelta(minutes=5)).isoformat()
+    skew_1m = (now_dt + _dt.timedelta(minutes=1)).isoformat()
+
+    rep_fut = pf.evaluate(
+        good_state(sync={"last_good_at": future_5m, "consecutive_rejections": 0}),
+        NOW,
+    )
+    assert rep_fut.ok is False
+    c_fut = by_key(rep_fut)["sync"]
+    assert c_fut.status == "FAIL"
+    assert "future" in c_fut.detail.lower()
+
+    rep_skew = pf.evaluate(
+        good_state(sync={"last_good_at": skew_1m, "consecutive_rejections": 0}),
+        NOW,
+    )
+    assert rep_skew.ok is True
+    assert by_key(rep_skew)["sync"].status == "OK"
+

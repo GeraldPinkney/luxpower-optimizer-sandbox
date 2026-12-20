@@ -191,3 +191,62 @@ def test_stdlib_logging_not_shadowed_by_luxpower_logging():
 
     assert hasattr(stdlib_logging, "getLogger")
     assert hasattr(lp_log, "log_event")
+
+
+# --- Issue #110: validate SSH host and separate options with `--` ---------------
+
+@pytest.mark.parametrize(
+    "bad_host",
+    [
+        "",
+        "   ",
+        "-oProxyCommand=id",
+        "--help",
+        "pi@10.0.0.5 extra",
+        "pi@10.0.0.5\n",
+        "pi@10.0.0.5\x00",
+        "pi@-oProxyCommand=id",
+        "-user@10.0.0.5",
+        "@10.0.0.5",
+        "pi@",
+    ],
+)
+def test_build_ssh_command_rejects_unsafe_hosts(bad_host):
+    """#110: unsafe hosts (leading -, empty, whitespace, control chars) raise ValueError."""
+    with pytest.raises(ValueError, match="invalid ssh host"):
+        kiosk_ssh.build_ssh_command(bad_host, "/tmp/id_ed25519", "/var/www/page.html")
+
+
+@pytest.mark.parametrize(
+    "valid_host",
+    ["kiosk.local", "pi@10.0.0.5", "[::1]", "pi@[2001:db8::1]", "2001:db8::1"],
+)
+def test_build_ssh_command_accepts_valid_hosts_and_inserts_double_dash(valid_host):
+    """#110: valid hosts are preceded by `--` while preserving argv[-2] == host."""
+    argv = kiosk_ssh.build_ssh_command(valid_host, "/tmp/id_ed25519", "/var/www/page.html")
+    assert argv[-3] == "--"
+    assert argv[-2] == valid_host
+
+
+def test_publish_html_catches_invalid_host_logs_and_never_runs_ssh(tmp_path, monkeypatch, capsys):
+    """#110: publish_html catches ValueError on unsafe host, logs failure_event, returns False."""
+    key = tmp_path / "id_ed25519"
+    key.write_text("PRIVATE KEY\n", encoding="utf-8")
+
+    def _must_not_run(*_args, **_kwargs):
+        raise AssertionError("ssh must never be spawned for an invalid host")
+
+    monkeypatch.setattr(subprocess, "run", _must_not_run)
+    ok = kiosk_ssh.publish_html(
+        PAGE,
+        host="-oProxyCommand=touch /tmp/pwned",
+        key=str(key),
+        remote_path="/var/www/page.html",
+        success_event="kiosk_ok",
+        failure_event="kiosk_bad_host",
+        warn_stderr_prefix="Warning: kiosk publish failed",
+    )
+    assert ok is False
+    assert "Warning: kiosk publish failed" in capsys.readouterr().err
+    events = _read_log_events(tmp_path)
+    assert any(e["event"] == "kiosk_bad_host" for e in events)

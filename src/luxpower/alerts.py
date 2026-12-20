@@ -25,8 +25,7 @@ import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any
 
 from luxpower import common as lpc
@@ -114,6 +113,33 @@ def append_alert(record: dict[str, Any], *, path: str | None = None) -> bool:
         return False
 
 
+TAIL_CHUNK_BYTES = 65536
+
+
+def iter_lines_reverse(path: str, chunk_size: int = TAIL_CHUNK_BYTES) -> Iterator[str]:
+    """Yield lines from *path* in reverse order using bounded backward reads (#89).
+
+    Operates on raw bytes before decoding so multi-byte UTF-8 sequences split
+    across chunk boundaries are never corrupted.
+    """
+    step = max(1, int(chunk_size))
+    with open(path, "rb") as fh:
+        fh.seek(0, os.SEEK_END)
+        pos = fh.tell()
+        remainder = b""
+        while pos > 0:
+            read_size = min(step, pos)
+            pos -= read_size
+            fh.seek(pos)
+            buf = fh.read(read_size) + remainder
+            parts = buf.split(b"\n")
+            remainder = parts[0]
+            for line_bytes in reversed(parts[1:]):
+                yield line_bytes.rstrip(b"\r").decode("utf-8", errors="replace")
+        if remainder:
+            yield remainder.rstrip(b"\r").decode("utf-8", errors="replace")
+
+
 def read_alerts(
     *,
     path: str | None = None,
@@ -134,27 +160,28 @@ def read_alerts(
     target = _cfg.alerts_path(path)
     if not os.path.isfile(target):
         return []
-    records: deque[dict[str, Any]] = deque(maxlen=cap)
+    out: list[dict[str, Any]] = []
     try:
-        with open(target, encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                text = line.strip()
-                if not text:
+        for line in iter_lines_reverse(target):
+            text = line.strip()
+            if not text:
+                continue
+            try:
+                rec = json.loads(text)
+            except ValueError:
+                continue
+            if not isinstance(rec, dict):
+                continue
+            if since_dt is not None:
+                ts = ldb.parse_ts(rec.get("ts"))
+                if ts is None or ts < since_dt:
                     continue
-                try:
-                    rec = json.loads(text)
-                except ValueError:
-                    continue
-                if not isinstance(rec, dict):
-                    continue
-                if since_dt is not None:
-                    ts = ldb.parse_ts(rec.get("ts"))
-                    if ts is None or ts < since_dt:
-                        continue
-                records.append(rec)
+            out.append(rec)
+            if len(out) >= cap:
+                break
     except OSError:
         return []
-    return list(reversed(records))
+    return out
 
 
 _NOTIFY_TARGET_RE = re.compile(r"^[A-Za-z0-9_-]+$")

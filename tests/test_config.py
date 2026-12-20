@@ -256,9 +256,10 @@ def test_modules_route_paths_into_tmp_path_when_dir_envs_set(clean_env, tmp_path
     assert written_plan == os.path.join(str(data), "luxpower_optimizer_plan.json")
     assert pathlib.Path(written_plan).is_file()
 
-    backup_file = lpo.create_timestamped_backup()
-    assert backup_file is not None
-    assert os.path.dirname(backup_file) == os.path.join(str(data), "backups")
+    from luxpower import config as _cfg
+
+    assert _cfg.backup_dir() == os.path.join(str(data), "backups")
+    assert not hasattr(lpo, "create_timestamped_backup")
 
     sp.render_solar_page({"solar_forecast": {12: 1.0}, "actual_solar": {12: 0.5}})
     assert (data / "solar_kiosk.html").is_file()
