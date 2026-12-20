@@ -138,17 +138,7 @@ def evaluate_day(env, day, db_path=None, events=None):
     tariffs = lpc.tariff_for(day)
     expected_solar = tl.fnum(p1, "solar_forecast_today_kwh", None)
     expected_soc = tl.fnum(p1, "expected_soc_1530", None)
-    gbp_parts = []
-    for r in (p1, p2):
-        v = tl.fnum(r, "estimated_savings_gbp")
-        if v is not None:
-            gbp_parts.append(v)
-    expected_gbp = round(sum(gbp_parts), 2) if gbp_parts else None
-
-    gbp_eff_parts = []
-    p1_gbp = tl.fnum(p1, "estimated_savings_gbp")
-    if p1_gbp is not None:
-        gbp_eff_parts.append(p1_gbp)
+    eff_export = None
     if p2 is not None:
         p2_exportable = tl.fnum(p2, "exportable_surplus_kwh")
         p2_soc = tl.fnum(p2, "virtual_soc")
@@ -156,13 +146,9 @@ def evaluate_day(env, day, db_path=None, events=None):
             p2_soc = tl.fnum(p2, "expected_soc_1530")
         floor = tl.export_floor_percent(ldb.reserve_by_day(db_path).get(day.isoformat()))
         eff_export = opt.effective_export_kwh(p2_exportable, p2_soc, floor)
-        if eff_export is not None:
-            gbp_eff_parts.append(
-                opt.arbitrage_savings_gbp(
-                    eff_export, tariffs["export_peak_p"], tariffs["import_offpeak_p"]
-                )
-            )
-    expected_gbp_effective = round(sum(gbp_eff_parts), 2) if gbp_eff_parts else None
+    expected_gbp, expected_gbp_effective = tl.expected_arbitrage_cash_gbp(
+        p1, p2, eff_export, tariffs
+    )
 
     load_profile = opt.get_historical_load_profile(env, now=day_start)
     expected_load = round(sum(load_profile.values()), 3)

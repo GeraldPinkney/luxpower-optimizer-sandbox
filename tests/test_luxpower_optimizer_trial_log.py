@@ -648,7 +648,7 @@ def test_evaluate_faulted_day_stores_faulted_and_nulls_derived_fields(trial_csv,
         assert rec["actual_soc_1530"] == 20.0
         assert rec["expected_export_kwh"] == 5.0
         assert rec["actual_export_kwh_peak"] == 2.0
-        assert rec["expected_savings_gbp"] == 1.2
+        assert rec["expected_savings_gbp"] == 0.7
         assert rec["actual_cash_gbp"] is not None
         assert rec["peak_import_kwh"] is not None
         assert rec["min_soc_evening"] == 20.0
@@ -1220,3 +1220,129 @@ def test_evaluate_surfaces_non_measured_load_profile_source_in_notes(trial_csv, 
     )
     row_p2 = t.evaluate({}, day_p2, events=[])
     assert "LOAD_PROFILE_HA_PARTIAL_DEFAULT" in row_p2["notes"]
+
+
+# --- Wave 2C: #67 (cash metric alignment), #82 (ok/considered), #83 (log keys) ---
+
+def test_expected_arbitrage_cash_eliminates_p1_p2_double_count_and_double_eta(trial_csv, monkeypatch):
+    """#67: trial_log and post_analysis agree on raw & effective cash without P1+P2 double-count or double ETA_DISCHARGE."""
+    from luxpower import db as ldb
+    from luxpower import post_analysis as pa
+
+    day = datetime.date(2026, 10, 15)  # pre-Oct 19 tariff: export=29.005p, import_offpeak=14.608p
+    local = t.lpc.LONDON_TZ
+    # Seed P1=0.50, P2=0.70 with exportable_surplus_kwh=5.63, eval_soc=99.0 -> floor=70% -> eff_export=2.668 kWh AC.
+    ldb.write("history", {
+        "timestamp": datetime.datetime.combine(day, datetime.time(2, 0), tzinfo=local).isoformat(),
+        "execution_pass": "PASS_1_MORNING",
+        "physical_soc": 40.0,
+        "virtual_soc": 40.0,
+        "expected_soc_1530": 99.0,
+        "solar_forecast_today_kwh": 12.0,
+        "solar_calibration_factor": 1.0,
+        "target_cutoff_soc": 40.0,
+        "ac_charge_action": "ENABLED",
+        "exportable_surplus_kwh": 0.0,
+        "export_target_watts": 0,
+        "arbitrage_viable": True,
+        "estimated_savings_gbp": 0.50,
+        "status": "DRY_RUN_SUCCESS",
+        "forecast_parser_version": str(t.lpc.FORECAST_PARSER_VERSION),
+    })
+    ldb.write("history", {
+        "timestamp": datetime.datetime.combine(day, datetime.time(15, 30), tzinfo=local).isoformat(),
+        "execution_pass": "PASS_2_EVENING",
+        "physical_soc": 99.0,
+        "virtual_soc": 99.0,
+        "solar_forecast_today_kwh": 12.0,
+        "target_cutoff_soc": None,
+        "ac_charge_action": "DISABLED",
+        "exportable_surplus_kwh": 5.63,
+        "export_target_watts": 1876,
+        "arbitrage_viable": True,
+        "estimated_savings_gbp": 0.70,
+        "status": "DRY_RUN_SUCCESS",
+        "forecast_parser_version": str(t.lpc.FORECAST_PARSER_VERSION),
+    })
+
+    fetch = _healthy_ha_series(day, [(2, 0, 40.0), (15, 30, 99.0), (18, 0, 70.0)])
+    monkeypatch.setattr(t, "fetch_history", fetch)
+    monkeypatch.setattr(pa.lpc, "fetch_history", fetch)
+    monkeypatch.setattr(pa.opt, "get_historical_load_profile", lambda env, now=None: {h: 0.4 for h in range(24)})
+
+    tl_row = t.evaluate({}, day, events=[])
+    pa_row = pa.evaluate_day({}, day, events=[])
+
+    # Raw expectation must be PASS_2 (0.70), NOT P1+P2 (1.20)
+    assert tl_row["expected_savings_gbp"] == 0.70
+    assert pa_row["expected_gbp"] == 0.70
+
+    # Effective expectation for eff_export=2.668 kWh AC:
+    # (2.668 * 29.005 - (2.668 / 0.8648) * 14.608) / 100 = 0.32 (NOT 0.28 from double ETA_DISCHARGE, NOT 0.50+0.28=0.78!)
+    assert tl_row["expected_export_effective_kwh"] == pytest.approx(2.668, abs=0.001)
+    assert pa_row["expected_gbp_effective"] == 0.32
+
+    # trial_log cash_err_gbp uses the same effective expectation as post_analysis!
+    assert tl_row["actual_cash_gbp"] == pa_row["realized_gbp"]
+    assert tl_row["cash_err_gbp"] == round(tl_row["actual_cash_gbp"] - 0.32, 2)
+
+
+def test_report_stage1_gate_prints_ok_over_considered_and_main_logs_real_keys(trial_csv, monkeypatch, capsys):
+    """#82 + #83: report prints ok/considered (e.g. 2/2) with gate needs suffix; main logs non-null quality & stage1_gate once."""
+    from luxpower import db as ldb
+
+    local = t.lpc.LONDON_TZ
+    days = [datetime.date(2026, 12, 5), datetime.date(2026, 12, 6)]
+    for d in days:
+        ldb.write("history", {
+            "timestamp": datetime.datetime.combine(d, datetime.time(2, 0), tzinfo=local).isoformat(),
+            "execution_pass": "PASS_1_MORNING",
+            "physical_soc": 40.0,
+            "virtual_soc": 40.0,
+            "expected_soc_1530": 55.0,
+            "solar_forecast_today_kwh": 10.0,
+            "solar_calibration_factor": 1.0,
+            "target_cutoff_soc": 40.0,
+            "ac_charge_action": "DISABLED",
+            "exportable_surplus_kwh": 0.0,
+            "export_target_watts": 0,
+            "arbitrage_viable": True,
+            "estimated_savings_gbp": 0.50,
+            "status": "DRY_RUN_SUCCESS",
+            "forecast_parser_version": str(t.lpc.FORECAST_PARSER_VERSION),
+        })
+
+    # Seed Day 1 via evaluate()
+    monkeypatch.setattr(t, "fetch_history", _healthy_ha_series(days[0], [(2, 0, 40.0), (15, 30, 56.0), (18, 0, 35.0)]))
+    t.evaluate({}, days[0], events=[])
+    capsys.readouterr()
+
+    # Run Day 2 via main(): count stage1_gate() calls and capture trial_log_run event!
+    gate_calls = []
+    orig_gate = t.stage1_gate
+
+    def spy_gate(*a, **k):
+        gate_calls.append(True)
+        return orig_gate(*a, **k)
+
+    events: list[tuple[str, str, dict]] = []
+    monkeypatch.setattr(t, "stage1_gate", spy_gate)
+    monkeypatch.setattr(t, "load_ha_env", lambda *a, **k: {"HA_URL": "http://ha.invalid", "HA_TOKEN": "tok"})
+    monkeypatch.setattr(t, "fetch_history", _healthy_ha_series(days[1], [(2, 0, 40.0), (15, 30, 54.0), (18, 0, 35.0)]))
+    monkeypatch.setattr(t, "_fetch_portal_events", lambda: [])
+    monkeypatch.setattr(t.lpc, "log_event", lambda lvl, ev, **f: events.append((lvl, ev, f)))
+
+    rc = t.main(day=days[1])
+    out = capsys.readouterr().out
+    assert rc == 0
+
+    # #82: 2/2 days within 5 pts (gate needs 4), NOT 2/4!
+    assert "stage1_gate: 2/2 days within 5 pts (gate needs 4)" in out, out
+    assert "2/4 days within" not in out
+
+    # #83: stage1_gate() computed ONCE and reused; trial_log_run carries non-null quality & stage1_gate
+    assert len(gate_calls) == 1, f"expected stage1_gate() called once, got {len(gate_calls)}"
+    run_events = [f for _, ev, f in events if ev == "trial_log_run"]
+    assert len(run_events) == 1
+    assert run_events[0]["quality"] == "MEASURED"
+    assert run_events[0]["stage1_gate"] == {"ok": 2, "considered": 2, "required": 4, "passed": False}

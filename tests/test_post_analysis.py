@@ -480,7 +480,7 @@ def test_evaluate_day_w000_faulted_grades_faulted_and_nulls_derived_fields(tmp_p
     assert row["expected_solar_kwh"] == 6.0
     assert row["expected_load_kwh"] == 12.0
     assert row["expected_soc_pct"] == 60.0
-    assert row["expected_gbp"] == 1.2
+    assert row["expected_gbp"] == 0.7
     assert row["realized_gbp"] is not None
     assert "W000 20.0h in day (#71007422)" in row["notes"]
 
