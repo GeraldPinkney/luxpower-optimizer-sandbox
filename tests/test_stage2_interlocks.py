@@ -271,7 +271,6 @@ def test_operating_day_uses_0200_london_boundary():
 
 def test_planner_0130_run_plan_matches_store_and_passes_interlock(isolated_state, tmp_path, monkeypatch):
     monkeypatch.setattr(lpo, "PLAN_FILE", str(tmp_path / "plan.json"))
-    monkeypatch.setattr(lpo, "BACKUP_DIR", str(tmp_path / "backups"))
     monkeypatch.setattr(lpo, "FORECAST_GROUPS_JSON", str(tmp_path / "no-groups.json"))
     monkeypatch.setattr(lpo, "load_forecast_group", lambda *a, **k: ("EW", {
         "entries": ["e1"], "forecast_scale": 1.0, "cap_w": None}))

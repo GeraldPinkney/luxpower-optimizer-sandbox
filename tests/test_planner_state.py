@@ -42,32 +42,10 @@ def test_get_live_tariffs(monkeypatch):
     with pytest.raises(ValueError):
         luxpower_optimizer.get_live_tariffs()
 
-def test_create_timestamped_backup(tmp_path, capsys):
-    source_file = tmp_path / "dummy_source.py"
-    source_file.write_text("dummy content")
-    dest_dir = tmp_path / "backups"
-    
-    backup_path = luxpower_optimizer.create_timestamped_backup(dest_dir=str(dest_dir), source=str(source_file))
-    assert backup_path is not None
-    assert os.path.exists(backup_path)
-    assert os.path.basename(backup_path).startswith("dummy_source.py.bak.")
-    with open(backup_path) as f:
-        assert f.read() == "dummy content"
-        
-    # Destination that cannot be created returns None, warns stderr, doesn't raise
-    bad_dir = tmp_path / "bad_dir"
-    bad_dir.touch()
-    res = luxpower_optimizer.create_timestamped_backup(dest_dir=str(bad_dir), source=str(source_file))
-    assert res is None
-    captured = capsys.readouterr()
-    assert "Warning: Failed to create timestamped backup" in captured.err
-    
-    # Missing source
-    missing_source = tmp_path / "missing.py"
-    res2 = luxpower_optimizer.create_timestamped_backup(dest_dir=str(dest_dir), source=str(missing_source))
-    assert res2 is None
-    captured2 = capsys.readouterr()
-    assert "Warning: Failed to create timestamped backup" in captured2.err
+def test_per_run_py_backup_is_retired():
+    """#118: create_timestamped_backup and optimizer.BACKUP_DIR are retired."""
+    assert not hasattr(luxpower_optimizer, "create_timestamped_backup")
+    assert not hasattr(luxpower_optimizer, "BACKUP_DIR")
 
 def test_virtual_state_roundtrip(tmp_db, capsys):
     res_empty = luxpower_optimizer.load_virtual_state()

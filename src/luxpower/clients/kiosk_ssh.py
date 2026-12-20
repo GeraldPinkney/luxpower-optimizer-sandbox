@@ -70,6 +70,19 @@ def load_kiosk_env(
     return values
 
 
+def _validate_ssh_host(host: str) -> str:
+    """Validate an SSH destination (`host` or `user@host`), rejecting option injection (#110)."""
+    if not isinstance(host, str) or not host or host != host.strip():
+        raise ValueError(f"invalid ssh host: {host!r}")
+    if host.startswith("-") or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in host):
+        raise ValueError(f"invalid ssh host: {host!r}")
+    if "@" in host:
+        user, hostname = host.rsplit("@", 1)
+        if not user or not hostname or user.startswith("-") or hostname.startswith("-"):
+            raise ValueError(f"invalid ssh host: {host!r}")
+    return host
+
+
 def build_ssh_command(
     host: str,
     key: str,
@@ -79,6 +92,7 @@ def build_ssh_command(
     connect_timeout: int = DEFAULT_CONNECT_TIMEOUT_S,
 ) -> list[str]:
     """Build the single-invocation atomic SSH command argv for streaming HTML."""
+    safe_host = _validate_ssh_host(host)
     remote_dir = posixpath.dirname(remote_path) or "."
     tmp_path = f"{remote_path}.tmp"
     remote_cmd = (
@@ -109,7 +123,8 @@ def build_ssh_command(
     argv.extend([
         "-o",
         f"ConnectTimeout={connect_timeout}",
-        host,
+        "--",
+        safe_host,
         remote_cmd,
     ])
     return argv
@@ -148,13 +163,25 @@ def publish_html(
         )
         return False
 
-    argv = build_ssh_command(
-        host,
-        key,
-        remote_path,
-        known_hosts=known_hosts,
-        connect_timeout=connect_timeout,
-    )
+    try:
+        argv = build_ssh_command(
+            host,
+            key,
+            remote_path,
+            known_hosts=known_hosts,
+            connect_timeout=connect_timeout,
+        )
+    except ValueError as exc:
+        if warn_stderr_prefix:
+            print(f"{warn_stderr_prefix} ({exc})", file=sys.stderr)
+        _lplog.log_event(
+            failure_level,
+            failure_event,
+            host=host,
+            path=remote_path,
+            error=str(exc),
+        )
+        return False
     payload = html.encode("utf-8")
     try:
         res = subprocess.run(argv, input=payload, capture_output=True, timeout=timeout)
