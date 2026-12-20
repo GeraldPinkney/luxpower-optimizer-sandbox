@@ -78,6 +78,7 @@ ANCHOR_SOURCE_PHYSICAL: str = "physical"
 
 # Operating windows and local timezone
 OFFPEAK_WINDOW: tuple[int, int] = (2, 5)
+AC_CHARGE_START_OFFSET_MINUTES: int = 5  # Inverter AC charge starts at 02:05 so Pass 1 writes at 02:00 (#64)
 PEAK_WINDOW: tuple[int, int] = (16, 19)
 LONDON_TZ: ZoneInfo = ZoneInfo("Europe/London")
 
@@ -866,7 +867,7 @@ def plan_pass1(
         anchor_soc=start_soc,
         target_cutoff_soc=target_cutoff_soc,
         charge_window={
-            "start": f"{offpeak_window[0]:02d}:00",
+            "start": f"{offpeak_window[0]:02d}:{AC_CHARGE_START_OFFSET_MINUTES:02d}",
             "end": f"{offpeak_window[1]:02d}:00",
         },
         expected_soc_1530=virtual_soc_1530,

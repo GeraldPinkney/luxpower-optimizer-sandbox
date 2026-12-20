@@ -179,8 +179,8 @@ def test_clean_drill_apply_readback_revert_and_verify():
     assert report.aborted is False
     assert report.interlock_result is not None
     assert report.interlock_result.allowed is True
-    assert report.writes_attempted == ["HOLD_AC_CHARGE_SOC_LIMIT"]
-    assert report.revert_attempted == ["HOLD_AC_CHARGE_SOC_LIMIT"]
+    assert report.writes_attempted == ["HOLD_AC_CHARGE_START_MINUTE", "HOLD_AC_CHARGE_SOC_LIMIT"]
+    assert report.revert_attempted == ["HOLD_AC_CHARGE_SOC_LIMIT", "HOLD_AC_CHARGE_START_MINUTE"]
     assert report.post_write_diff == {}
     assert report.reverted is True
     assert report.post_revert_diff == {}
@@ -188,8 +188,10 @@ def test_clean_drill_apply_readback_revert_and_verify():
     assert report.error is None
     assert report.revert_error is None
     assert inverter.write_calls == [
+        ("HOLD_AC_CHARGE_START_MINUTE", "05"),
         ("HOLD_AC_CHARGE_SOC_LIMIT", 46),
         ("HOLD_AC_CHARGE_SOC_LIMIT", 100),
+        ("HOLD_AC_CHARGE_START_MINUTE", "00"),
     ]
     assert inverter.state == initial
     # Report must serialise cleanly to JSON.
@@ -245,6 +247,7 @@ def test_clean_drill_multi_parameter_and_wmanage_readonly_client_integration():
 
 def test_clean_drill_accepts_mutable_dict_snapshot_and_noop_changeset():
     state = load_fixture("wmanage_remote_read_0_127.json")
+    state["HOLD_AC_CHARGE_START_MINUTE"] = "05"
     plan = fresh_plan("pass1_infeasible_low_solar")
     cs = s2.build_change_set(plan, state)
     assert cs.noop is True
@@ -316,12 +319,12 @@ def test_post_write_mismatch_triggers_auto_revert_even_when_auto_revert_false():
     )
 
     assert report.post_write_diff == {
-        "HOLD_AC_CHARGE_SOC_LIMIT": {"expected": 46, "actual": 100}
+        "HOLD_AC_CHARGE_START_MINUTE": {"expected": "05", "actual": "00"},
     }
     assert report.reverted is True
     assert report.post_revert_diff == {}
     assert report.verified_clean is False
-    assert len(inverter.write_calls) == 2
+    assert len(inverter.write_calls) == 4
     assert inverter.state == initial
 
 
@@ -349,7 +352,7 @@ def test_collateral_change_during_write_is_detected_and_marked_unclean_if_not_re
         "FUNC_FEED_IN_GRID_EN": {"expected": True, "actual": False},
         "HOLD_AC_CHARGE_SOC_LIMIT": {"expected": 46, "actual": 61},
     }
-    assert report.reverted is True
+    assert report.reverted is False
     # Collateral key was not part of changeset revert targets, so post_revert_diff catches it.
     assert report.post_revert_diff == {
         "FUNC_FEED_IN_GRID_EN": {"expected": True, "actual": False}
@@ -374,7 +377,7 @@ def test_dirty_post_revert_state_marks_verified_clean_false():
     )
 
     assert report.post_write_diff == {}
-    assert report.reverted is True
+    assert report.reverted is False
     assert report.post_revert_diff == {
         "HOLD_AC_CHARGE_SOC_LIMIT": {"expected": 100, "actual": 46}
     }
@@ -392,7 +395,7 @@ def test_exception_mid_write_triggers_finally_auto_revert_and_restores_state():
 
     plan = fresh_plan("pass1_dry_run_typical")
     cs = s2.build_change_set(plan, initial)
-    assert len(cs.changes) == 3
+    assert len(cs.changes) == 4
 
     report = s2r.run_rollback_drill(
         inverter.read,
@@ -657,8 +660,221 @@ def test_run_rollback_drill_invalid_callables_and_revert_failures():
         now=SAFE_NOW,
         auto_revert=True,
     )
-    assert report.reverted is True
+    assert report.reverted is False
     assert report.verified_clean is False
     assert report.revert_error is not None
     assert "revert transport failed" in report.revert_error
     assert "read_back: RuntimeError: readback offline" in report.revert_error
+
+
+# --- Wave 5: #92 (writer response check), #91 (pre-write journal), #102 (gate token) ---
+
+@pytest.mark.parametrize(
+    "bad_resp",
+    [
+        False,
+        {"success": False, "http": 500, "msg": "write rejected"},
+        {"code": 1001, "msg": "missing success key"},
+        {"success": "false"},
+        "unexpected-string",
+    ],
+)
+def test_forward_writer_rejection_aborts_writes_and_triggers_revert(bad_resp):
+    """#92: rejected forward writer return value aborts subsequent writes, records error, and reverts."""
+    initial = load_fixture("wmanage_remote_read_0_127.json")
+    initial["FUNC_AC_CHARGE"] = False
+    initial["HOLD_AC_CHARGE_START_HOUR"] = "01"
+    inverter = MockInverter(initial)
+    plan = fresh_plan("pass1_dry_run_typical")
+    cs = s2.build_change_set(plan, initial)
+    assert len(cs.changes) >= 2
+
+    calls: list[tuple[str, object]] = []
+
+    def rejecting_writer(param, val):
+        calls.append((param, val))
+        if len(calls) == 1:
+            inverter.write(param, val)
+            return {"success": True}
+        if len(calls) == 2:
+            return bad_resp
+        inverter.write(param, val)
+        return True
+
+    report = s2r.run_rollback_drill(
+        inverter.read,
+        cs,
+        plan=plan,
+        writer=rejecting_writer,
+        active_events=[],
+        now=SAFE_NOW,
+        auto_revert=True,
+    )
+    assert report.error is not None
+    assert len(report.writes_attempted) == 2, "must abort remaining forward writes after rejection"
+    assert report.revert_attempted == list(reversed(report.writes_attempted))
+    assert report.reverted is True
+    assert report.verified_clean is False
+
+
+def test_revert_writer_rejection_records_revert_error_and_marks_unreverted():
+    """#92 + #91: rejected revert writer response populates revert_error, reverted=False, verified_clean=False."""
+    initial = load_fixture("wmanage_remote_read_0_127.json")
+    inverter = MockInverter(initial)
+    plan = fresh_plan("pass1_dry_run_typical")
+    cs = s2.build_change_set(plan, initial)
+    first_param = cs.changes[0].param
+
+    call_n = {"n": 0}
+
+    def revert_rejecting_writer(param, val):
+        call_n["n"] += 1
+        if call_n["n"] <= len(cs.changes):
+            inverter.write(param, val)
+            return {"success": True}
+        if param == first_param:
+            return {"success": False, "msg": "revert denied"}
+        inverter.write(param, val)
+        return {"success": True}
+
+    report = s2r.run_rollback_drill(
+        inverter.read,
+        cs,
+        plan=plan,
+        writer=revert_rejecting_writer,
+        active_events=[],
+        now=SAFE_NOW,
+        auto_revert=True,
+    )
+    assert report.revert_error is not None and "revert denied" in report.revert_error
+    assert report.reverted is False
+    assert report.verified_clean is False
+
+
+def test_prewrite_journal_written_before_write_removed_on_clean_revert_and_retained_on_failure(tmp_path):
+    """#91: atomic pre-write journal exists during write, deleted on clean revert, retained on dirty/failed revert."""
+    initial = load_fixture("wmanage_remote_read_0_127.json")
+    plan = fresh_plan("pass1_dry_run_typical")
+    cs = s2.build_change_set(plan, initial)
+
+    # 1. Clean drill: journal exists BEFORE first write and is removed after clean verified revert.
+    journal_clean = tmp_path / "clean_journal.json"
+    inv_clean = MockInverter(initial)
+    saw_journal_before_write: list[dict] = []
+
+    def observing_writer(param, val):
+        if not saw_journal_before_write:
+            assert journal_clean.is_file(), "journal must be written BEFORE first writer call"
+            saw_journal_before_write.append(json.loads(journal_clean.read_text(encoding="utf-8")))
+        inv_clean.write(param, val)
+
+    rep_clean = s2r.run_rollback_drill(
+        inv_clean.read,
+        cs,
+        plan=plan,
+        writer=observing_writer,
+        active_events=[],
+        now=SAFE_NOW,
+        auto_revert=True,
+        journal_path=journal_clean,
+    )
+    assert rep_clean.reverted is True and rep_clean.verified_clean is True
+    assert len(saw_journal_before_write) == 1
+    assert saw_journal_before_write[0]["pre_snapshot"]["HOLD_AC_CHARGE_SOC_LIMIT"] == 100
+    assert saw_journal_before_write[0]["revert_targets"]
+    assert not journal_clean.exists(), "journal must be removed after clean verified revert"
+
+    # 2. Dirty revert: journal MUST be retained on disk for operator recovery.
+    journal_dirty = tmp_path / "dirty_journal.json"
+    inv_dirty = MockInverter(initial, ignore_revert_for={"HOLD_AC_CHARGE_SOC_LIMIT"})
+    rep_dirty = s2r.run_rollback_drill(
+        inv_dirty.read,
+        cs,
+        plan=plan,
+        writer=inv_dirty.write,
+        active_events=[],
+        now=SAFE_NOW,
+        auto_revert=True,
+        journal_path=journal_dirty,
+    )
+    assert rep_dirty.reverted is False and rep_dirty.verified_clean is False
+    assert journal_dirty.is_file(), "journal must be retained when revert is dirty"
+    retained = json.loads(journal_dirty.read_text(encoding="utf-8"))
+    assert "pre_snapshot" in retained and "revert_targets" in retained
+
+    # 3. No-op changeset (changes == []): no journal file created.
+    journal_noop = tmp_path / "noop_journal.json"
+    noop_cs = s2.ChangeSet(
+        dry_run=True,
+        mode="PASS_1_MORNING",
+        operating_day=plan["operating_day"],
+        inverter_sn="2232005016",
+        changes=[],
+        unchanged=[],
+        noop=True,
+    )
+    rep_noop = s2r.run_rollback_drill(
+        inv_clean.read,
+        noop_cs,
+        plan=plan,
+        writer=inv_clean.write,
+        active_events=[],
+        now=SAFE_NOW,
+        auto_revert=True,
+        journal_path=journal_noop,
+    )
+    assert rep_noop.verified_clean is True
+    assert rep_noop.reverted is False
+    assert not journal_noop.exists()
+
+
+def test_stage2_write_boundary_refuses_raw_ungated_changeset_and_forged_token():
+    """#102: execute_approved_drill rejects raw ChangeSet, dict, or forged ApprovedChangeSet."""
+    initial = load_fixture("wmanage_remote_read_0_127.json")
+    inv = MockInverter(initial)
+    plan = fresh_plan("pass1_dry_run_typical")
+    raw_cs = s2.build_change_set(plan, initial)
+
+    # Raw ChangeSet and dict must be refused before any writer call.
+    def _must_not_write(*_a):
+        raise AssertionError("writer must not be called for ungated ChangeSet")
+
+    with pytest.raises(s2r.Stage2RollbackError, match="ApprovedChangeSet"):
+        s2r.execute_approved_drill(
+            raw_cs,  # type: ignore[arg-type]
+            snapshot_source=inv.read,
+            writer=_must_not_write,
+            pre_snapshot=initial,
+        )
+    with pytest.raises(s2r.Stage2RollbackError, match="ApprovedChangeSet"):
+        s2r.execute_approved_drill(
+            raw_cs.to_dict(),  # type: ignore[arg-type]
+            snapshot_source=inv.read,
+            writer=_must_not_write,
+            pre_snapshot=initial,
+        )
+
+    # Forging ApprovedChangeSet directly without private module sentinel must raise InterlockError.
+    fake_res = s2i.InterlockResult(
+        allowed=True, reasons=[], checked_at=SAFE_NOW.isoformat(), operating_day=plan["operating_day"], checks={}
+    )
+    with pytest.raises(s2i.InterlockError, match="ApprovedChangeSet"):
+        s2i.ApprovedChangeSet(
+            changeset=raw_cs,
+            interlock_result=fake_res,
+            changes=tuple(raw_cs.changes),
+            inverter_sn=raw_cs.inverter_sn,
+            _token=object(),
+        )
+
+    # Genuine token issued by enforce_interlocks succeeds through execute_approved_drill.
+    approved = s2i.enforce_interlocks(plan, raw_cs, active_events=[], now=SAFE_NOW, snapshot=initial)
+    assert isinstance(approved, s2i.ApprovedChangeSet)
+    assert approved.allowed is True
+    rep = s2r.execute_approved_drill(
+        approved,
+        snapshot_source=inv.read,
+        writer=inv.write,
+        pre_snapshot=initial,
+    )
+    assert rep.verified_clean is True and rep.reverted is True
