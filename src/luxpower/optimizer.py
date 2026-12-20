@@ -434,12 +434,16 @@ def load_forecast_group(path=None, name=None):
         return group
 
 
-def get_hourly_solar_forecast(ha_env, day=None, return_detail=False):
+def get_hourly_solar_forecast(ha_env, day=None, return_detail=False, raise_on_error=False):
     """Hourly solar energy forecast (kWh) for `day` (default today, local).
 
     Fetches raw per-entry forecasts from Home Assistant WebSocket and delegates
     deterministic P-46/P-65 filtering, scaling, and AC capping to
     ``luxpower.planner.parse_forecast_entries``.
+
+    When ``raise_on_error=True`` (#74), exceptions from the forecast fetch/parse
+    propagate instead of silently returning ``{}``. Default ``False`` preserves
+    read-only diagnostic callers (``shadow_forecast.py``, ``charts.py``).
     """
     day = day or datetime.datetime.now(lpc.LONDON_TZ).date()
     group_name, group_spec = load_forecast_group()
@@ -452,6 +456,8 @@ def get_hourly_solar_forecast(ha_env, day=None, return_detail=False):
         hourly, detail = _planner.parse_forecast_entries(raw_entries, day, group_name, group_spec)
     except Exception as e:
         print(f"Warning: Forecast.Solar WebSocket query failed ({e}).", file=sys.stderr)
+        if raise_on_error:
+            raise
         return ({}, base_detail) if return_detail else {}
     return (hourly, detail) if return_detail else hourly
 
@@ -510,7 +516,7 @@ def write_plan_artifact(plan, path=None):
         return lpc.atomic_write_json(_cfg.plan_file(path, module_value=PLAN_FILE), plan)
     except OSError as e:
         print(f"Warning: failed to write plan artifact: {e}", file=sys.stderr)
-        return None
+        raise
 
 
 def log_execution_csv(record):
@@ -538,6 +544,29 @@ def fetch_physical_soc(ha_env):
     return float(payload["state"])
 
 
+VALID_PASS_MODES: frozenset[str] = frozenset({"PASS_1_MORNING", "PASS_2_EVENING"})
+
+
+def _publish_ha_sensors_checked(ha_env, updates):
+    """Publish HA sensor updates and raise if any explicitly return False (#77).
+
+    Checks ``result is False`` (not ``not result``) so test stubs returning ``None``
+    (e.g. ``list.append`` in ``tests/test_planner_golden.py``) remain compatible.
+    """
+    failed: list[str] = []
+    for entity_id, state_val, attrs in updates:
+        result = update_ha_sensor(ha_env, entity_id, state_val, attrs)
+        if result is False:
+            failed.append(entity_id)
+    if failed:
+        print(
+            f"ERROR: Failed to publish HA sensor(s): {', '.join(failed)}",
+            file=sys.stderr,
+        )
+        lpc.log_event("ERROR", "ha_sensor_publish_failed", entities=failed)
+        raise RuntimeError(f"Failed to publish HA sensor(s): {', '.join(failed)}")
+
+
 def _record_soc_fallback(ha_env, mode, timestamp, exc):
     """Persist and publish the emergency fallback record when physical SoC cannot be read."""
     print(f"API TIMEOUT / FALLBACK TRIGGERED: Failed to fetch physical SoC ({exc})", file=sys.stderr)
@@ -550,9 +579,14 @@ def _record_soc_fallback(ha_env, mode, timestamp, exc):
         "status": "API_TIMEOUT_FALLBACK",
     }
     log_execution_csv(fallback_record)
-    update_ha_sensor(ha_env, "sensor.luxpower_optimizer_status", "API_TIMEOUT_FALLBACK", {
-        "friendly_name": "LuxPower Optimizer Status",
-    })
+    _publish_ha_sensors_checked(
+        ha_env,
+        [(
+            "sensor.luxpower_optimizer_status",
+            "API_TIMEOUT_FALLBACK",
+            {"friendly_name": "LuxPower Optimizer Status"},
+        )],
+    )
     return fallback_record
 
 
@@ -610,49 +644,95 @@ def _run_pass2(ctx):
 
 
 def _persist_and_publish(ha_env, mode, dry_run, plan, record, virtual_state=None):
-    """Write the plan artifact, store the execution row, and publish HA sensors."""
-    write_plan_artifact(plan)
+    """Persist durable DB rows first, then write plan artifact, then publish HA sensors (#76, #77)."""
     log_execution_csv(record)
     # Mirror virtual state after the history row lands so db.upsert_virtual_state
     # resolves virtual_battery_state.run_id against the committed run.
     if virtual_state is not None:
         save_virtual_state(virtual_state)
+    write_plan_artifact(plan)
+
+    updates: list[tuple[str, object, dict]] = []
     # #73: Publish target_soc only when target_cutoff_soc is set (PASS_1), so the
     # owner-facing "Target Cutoff SoC" sensor keeps one meaning all day.
     if record.get("target_cutoff_soc") is not None:
-        update_ha_sensor(ha_env, "sensor.luxpower_optimizer_target_soc", record["target_cutoff_soc"], {
-            "friendly_name": "LuxPower Optimizer Target Cutoff SoC",
-            "unit_of_measurement": "%",
-            "device_class": "battery",
-            "virtual_soc": record["virtual_soc"],
-            "physical_soc": record["physical_soc"],
-        })
-    update_ha_sensor(ha_env, "sensor.luxpower_optimizer_status", record["status"], {
-        "friendly_name": "LuxPower Optimizer Status",
-        "mode": mode,
-        "ac_action": record["ac_charge_action"],
-        "export_watts": record["export_target_watts"],
-        "is_dry_run": dry_run,
-    })
-    update_ha_sensor(ha_env, "sensor.luxpower_optimizer_estimated_savings",
-                     record["estimated_savings_gbp"], {
-        "friendly_name": "LuxPower Optimizer Estimated Savings",
-        "unit_of_measurement": "£",
-        "device_class": "monetary",
-    })
+        updates.append((
+            "sensor.luxpower_optimizer_target_soc",
+            record["target_cutoff_soc"],
+            {
+                "friendly_name": "LuxPower Optimizer Target Cutoff SoC",
+                "unit_of_measurement": "%",
+                "device_class": "battery",
+                "virtual_soc": record["virtual_soc"],
+                "physical_soc": record["physical_soc"],
+            },
+        ))
+    updates.append((
+        "sensor.luxpower_optimizer_status",
+        record["status"],
+        {
+            "friendly_name": "LuxPower Optimizer Status",
+            "mode": mode,
+            "ac_action": record["ac_charge_action"],
+            "export_watts": record["export_target_watts"],
+            "is_dry_run": dry_run,
+        },
+    ))
+    updates.append((
+        "sensor.luxpower_optimizer_estimated_savings",
+        record["estimated_savings_gbp"],
+        {
+            "friendly_name": "LuxPower Optimizer Estimated Savings",
+            "unit_of_measurement": "£",
+            "device_class": "monetary",
+        },
+    ))
+    _publish_ha_sensors_checked(ha_env, updates)
 
 
-def _fetch_load_profile_for_run(ha_env):
-    """Fetch load profile + provenance (#75), tolerating narrow test monkeypatches."""
+def _fetch_tariffs_for_run(operating_day):
+    """Fetch tariffs for `operating_day` (#99), tolerating narrow test stubs."""
     try:
-        res = get_historical_load_profile(ha_env, return_detail=True)
+        return get_live_tariffs(today=operating_day)
     except TypeError as exc:
-        if "return_detail" not in str(exc):
+        if "today" not in str(exc):
             raise
-        return get_historical_load_profile(ha_env), "ha_history"
+        return get_live_tariffs()
+
+
+def _fetch_load_profile_for_run(ha_env, *, now=None):
+    """Fetch load profile + provenance for `now` (#75, #99), tolerating narrow test monkeypatches."""
+    try:
+        res = get_historical_load_profile(ha_env, now=now, return_detail=True)
+    except TypeError as exc:
+        msg = str(exc)
+        if "return_detail" not in msg and "now" not in msg:
+            raise
+        try:
+            res = get_historical_load_profile(ha_env, return_detail=True)
+        except TypeError as exc2:
+            if "return_detail" not in str(exc2):
+                raise
+            return get_historical_load_profile(ha_env), "ha_history"
     if isinstance(res, tuple) and len(res) == 2:
         return res[0], str(res[1])
     return res, "ha_history"
+
+
+def _fetch_solar_forecast_for_run(ha_env, *, operating_day):
+    """Fetch hourly solar forecast for `operating_day` (#99, #74), tolerating narrow test stubs."""
+    try:
+        return get_hourly_solar_forecast(
+            ha_env,
+            day=operating_day,
+            return_detail=True,
+            raise_on_error=True,
+        )
+    except TypeError as exc:
+        msg = str(exc)
+        if "raise_on_error" not in msg and "day" not in msg:
+            raise
+        return get_hourly_solar_forecast(ha_env, return_detail=True)
 
 
 def _run_post_pass_charts_hook():
@@ -687,9 +767,14 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True, now=None):
 
     Returns the execution record (the same row written to the history CSV).
     """
+    if mode not in VALID_PASS_MODES:
+        raise ValueError(
+            f"Unsupported optimization mode: {mode!r}; expected one of {sorted(VALID_PASS_MODES)}"
+        )
     create_timestamped_backup()
     ha_env = load_ha_env()
     now = _resolve_run_now(now)
+    operating_day = lpc.operating_day_for(now)
     timestamp = now.isoformat()
     virtual_state = load_virtual_state()
 
@@ -698,9 +783,25 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True, now=None):
     except Exception as e:
         return _record_soc_fallback(ha_env, mode, timestamp, e)
 
-    tariffs = get_live_tariffs()
-    load_profile, load_profile_source = _fetch_load_profile_for_run(ha_env)
-    solar_forecast, forecast_detail = get_hourly_solar_forecast(ha_env, return_detail=True)
+    tariffs = _fetch_tariffs_for_run(operating_day)
+    load_profile, load_profile_source = _fetch_load_profile_for_run(ha_env, now=now)
+    solar_forecast, forecast_detail = _fetch_solar_forecast_for_run(
+        ha_env,
+        operating_day=operating_day,
+    )
+    if not solar_forecast:
+        print(
+            f"ERROR: Solar forecast unavailable or empty for {operating_day.isoformat()}; aborting {mode}.",
+            file=sys.stderr,
+        )
+        lpc.log_event(
+            "ERROR",
+            "solar_forecast_unavailable",
+            operating_day=operating_day.isoformat(),
+            mode=mode,
+        )
+        raise RuntimeError(f"Solar forecast unavailable or empty for {operating_day.isoformat()}")
+
     raw_forecast_kwh = round(sum(solar_forecast.values()), 2)
     solar_factor, calibration_days, calibration_source = solar_calibration_factor()
 
@@ -708,7 +809,7 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True, now=None):
         "mode": mode,
         "dry_run": dry_run,
         "now": now,
-        "operating_day": lpc.operating_day_for(now),
+        "operating_day": operating_day,
         "timestamp": timestamp,
         "code_version": lpc.code_version(),
         "physical_soc": physical_soc,

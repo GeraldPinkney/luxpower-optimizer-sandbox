@@ -69,10 +69,11 @@ def _utc_today():
     return datetime.datetime.now(lpo.lpc.LONDON_TZ).date().isoformat()
 
 
-def _flat_solar(wh):
+def _flat_solar(wh, days=None):
     """A full-day forecast in the shape fetch_forecast_entries returns."""
+    target_days = [str(d) for d in days] if days else [_utc_today()]
     return lambda env: [("e1", {"wh_period": {
-        f"{_utc_today()}T{h:02d}:00:00+01:00": wh for h in range(8, 19)}})]
+        f"{day_str}T{h:02d}:00:00+01:00": wh for day_str in target_days for h in range(8, 19)}})]
 
 
 # --- 1. compilation ---------------------------------------------------------------
@@ -189,7 +190,7 @@ def test_the_twin_anchors_on_physical_soc(monkeypatch):
 
 def test_an_infeasible_forecast_does_not_silently_plan_nothing(monkeypatch):
     monkeypatch.setattr(lpo, "fetch_physical_soc", lambda env: 42.0)
-    monkeypatch.setattr(lpo, "fetch_forecast_entries", lambda env: [("e1", {})])  # zero solar
+    monkeypatch.setattr(lpo, "fetch_forecast_entries", _flat_solar(0.0))  # explicit zero-solar forecast
     monkeypatch.setattr(lpo, "get_historical_load_profile",
                         lambda env, days=7: {h: 2.0 for h in range(24)})  # heavy load
     rec_inf = lpo.run_optimization(mode="PASS_1_MORNING", dry_run=True)
@@ -207,7 +208,7 @@ def test_an_infeasible_forecast_does_not_silently_plan_nothing(monkeypatch):
 def test_the_plan_artifact_carries_the_allowlist(monkeypatch):
     # Stage 2 reads this artefact, so it must describe an infeasible plan as one.
     monkeypatch.setattr(lpo, "fetch_physical_soc", lambda env: 42.0)
-    monkeypatch.setattr(lpo, "fetch_forecast_entries", lambda env: [("e1", {})])
+    monkeypatch.setattr(lpo, "fetch_forecast_entries", _flat_solar(0.0))
     monkeypatch.setattr(lpo, "get_historical_load_profile",
                         lambda env, days=7: {h: 2.0 for h in range(24)})
     lpo.run_optimization(mode="PASS_1_MORNING", dry_run=True)
@@ -326,7 +327,7 @@ def test_target_cutoff_soc_accounts_for_charge_efficiency(monkeypatch):
     assert req is not None and req > 0
 
     monkeypatch.setattr(lpo, "fetch_physical_soc", lambda env: 20.0)
-    monkeypatch.setattr(lpo, "fetch_forecast_entries", lambda env: [("e1", {})])
+    monkeypatch.setattr(lpo, "fetch_forecast_entries", _flat_solar(0.0))
     monkeypatch.setattr(lpo, "get_historical_load_profile", lambda env, days=7: dict(load))
     monkeypatch.setattr(lpo, "solar_calibration_factor", lambda *a, **k: (1.0, 0, "insufficient_days"))
 
@@ -347,7 +348,7 @@ def test_full_capacity_charge_step_is_reachable(monkeypatch):
     assert req == pytest.approx(9.0)
 
     monkeypatch.setattr(lpo, "fetch_physical_soc", lambda env: 15.4)
-    monkeypatch.setattr(lpo, "fetch_forecast_entries", lambda env: [("e1", {})])
+    monkeypatch.setattr(lpo, "fetch_forecast_entries", _flat_solar(0.0))
     monkeypatch.setattr(lpo, "get_historical_load_profile", lambda env, days=7: dict(load))
     monkeypatch.setattr(lpo, "solar_calibration_factor", lambda *a, **k: (1.0, 0, "insufficient_days"))
 
@@ -362,7 +363,7 @@ def test_full_capacity_charge_step_is_reachable(monkeypatch):
 def test_run_optimization_pins_operating_day_from_injected_now(monkeypatch):
     london = ZoneInfo("Europe/London")
     monkeypatch.setattr(lpo, "fetch_physical_soc", lambda env: 42.0)
-    monkeypatch.setattr(lpo, "fetch_forecast_entries", _flat_solar(900.0))
+    monkeypatch.setattr(lpo, "fetch_forecast_entries", _flat_solar(900.0, days=("2026-11-16", "2026-11-17")))
     monkeypatch.setattr(lpo, "get_historical_load_profile",
                         lambda env, days=7: {h: 0.3 for h in range(24)})
     monkeypatch.setattr(lpo, "solar_calibration_factor",
@@ -388,7 +389,7 @@ def test_run_optimization_pins_operating_day_from_injected_now(monkeypatch):
 def test_run_optimization_populates_virtual_battery_state_run_id(monkeypatch):
     london = ZoneInfo("Europe/London")
     monkeypatch.setattr(lpo, "fetch_physical_soc", lambda env: 42.0)
-    monkeypatch.setattr(lpo, "fetch_forecast_entries", _flat_solar(900.0))
+    monkeypatch.setattr(lpo, "fetch_forecast_entries", _flat_solar(900.0, days=("2026-11-17",)))
     monkeypatch.setattr(lpo, "get_historical_load_profile",
                         lambda env, days=7: {h: 0.3 for h in range(24)})
     monkeypatch.setattr(lpo, "solar_calibration_factor",
@@ -458,9 +459,10 @@ def test_optimizer_backup_save_write_calibration_and_load_profile_paths(tmp_path
     assert "Failed to save virtual state" in capsys.readouterr().err
     monkeypatch.undo()
 
-    # 3. write_plan_artifact OSError warns and returns None
+    # 3. write_plan_artifact OSError warns and propagates (#76)
     monkeypatch.setattr(lpo.lpc, "atomic_write_json", lambda p, d: (_ for _ in ()).throw(OSError("ro fs")))
-    assert lpo.write_plan_artifact({"k": 1}, path=str(tmp_path / "plan.json")) is None
+    with pytest.raises(OSError, match="ro fs"):
+        lpo.write_plan_artifact({"k": 1}, path=str(tmp_path / "plan.json"))
     assert "failed to write plan artifact" in capsys.readouterr().err
     monkeypatch.undo()
 
@@ -697,4 +699,136 @@ def test_pass2_degraded_no_twin_skips_target_soc_sensor_and_persists_load_source
     assert stored["soc_drift_percent"] is None
     assert stored["target_cutoff_soc"] is None
     assert stored["load_profile_source"] == "static_default"
+
+
+# --- Wave 2B: #99, #74, #100, #76, #77 ----------------------------------------
+
+def test_run_optimization_rejects_unknown_mode_before_side_effects(monkeypatch):
+    """#100: unknown pass mode raises ValueError instead of silently running PASS_2."""
+    called = []
+    monkeypatch.setattr(lpo, "fetch_physical_soc", lambda env: called.append("soc") or 50.0)
+    for bad_mode in ("PASS_1", "pass_1_morning", "PASS_3", ""):
+        with pytest.raises(ValueError, match="Unsupported optimization mode"):
+            lpo.run_optimization(mode=bad_mode, dry_run=True)
+    assert called == [], "unknown mode must fail before any HA/DB side effects"
+
+
+def test_run_optimization_threads_injected_clock_through_all_data_fetches(monkeypatch):
+    """#99: injected now/operating_day is threaded into tariffs, load profile, and solar forecast."""
+    seen: dict[str, object] = {}
+    monkeypatch.setattr(lpo, "fetch_physical_soc", lambda env: 45.0)
+    monkeypatch.setattr(lpo, "solar_calibration_factor", lambda *a, **k: (1.0, 0, "insufficient_days"))
+
+    orig_tariffs = lpo.get_live_tariffs
+
+    def spy_tariffs(today=None):
+        seen["tariff_today"] = today
+        return orig_tariffs(today=today)
+
+    def spy_load(ha_env, *, now=None, return_detail=False, **k):
+        seen["load_now"] = now
+        prof = {h: 0.3 for h in range(24)}
+        return (prof, "ha_history") if return_detail else prof
+
+    def spy_solar(ha_env, day=None, return_detail=False, raise_on_error=False):
+        seen["solar_day"] = day
+        seen["solar_raise"] = raise_on_error
+        hourly = {10: 1.5, 11: 2.0, 12: 2.0}
+        detail = {"day": str(day), "entries": {"e1": {"used": True}}}
+        return (hourly, detail) if return_detail else hourly
+
+    monkeypatch.setattr(lpo, "get_live_tariffs", spy_tariffs)
+    monkeypatch.setattr(lpo, "get_historical_load_profile", spy_load)
+    monkeypatch.setattr(lpo, "get_hourly_solar_forecast", spy_solar)
+
+    # Pre-02:00 on 19 Oct 2026 belongs to operating day 18 Oct 2026 (PRE_OCT_19_2026 tariff tier!).
+    replay_now = datetime.datetime(2026, 10, 19, 1, 30, tzinfo=ZoneInfo("Europe/London"))
+    rec = lpo.run_optimization(mode="PASS_1_MORNING", dry_run=True, now=replay_now)
+
+    assert seen["tariff_today"] == datetime.date(2026, 10, 18)
+    assert seen["solar_day"] == datetime.date(2026, 10, 18)
+    assert seen["solar_raise"] is True
+    assert seen["load_now"] == replay_now.astimezone(datetime.UTC)
+    assert rec["status"] == "DRY_RUN_SUCCESS"
+
+
+def test_run_optimization_fails_loud_on_solar_forecast_error_or_empty(tmp_path, monkeypatch):
+    """#74: forecast error or empty {} raises before DB/plan/HA publish; default helper stays non-raising."""
+    plan_path = tmp_path / "plan.json"
+    monkeypatch.setattr(lpo, "PLAN_FILE", str(plan_path))
+    monkeypatch.setattr(lpo, "fetch_physical_soc", lambda env: 40.0)
+    monkeypatch.setattr(lpo, "get_historical_load_profile", lambda env, **k: ({h: 0.3 for h in range(24)}, "ha_history") if k.get("return_detail") else {h: 0.3 for h in range(24)})
+    published = []
+    monkeypatch.setattr(lpo, "update_ha_sensor", lambda *a, **k: published.append(a) or True)
+
+    # 1. WebSocket failure -> raises before persisting or publishing anything
+    monkeypatch.setattr(lpo, "fetch_forecast_entries", lambda env: (_ for _ in ()).throw(RuntimeError("ws down")))
+    with pytest.raises(RuntimeError, match="ws down"):
+        lpo.run_optimization(mode="PASS_1_MORNING", dry_run=True)
+    assert not plan_path.exists()
+    assert ldb.history_rows() == []
+    assert published == []
+
+    # Default get_hourly_solar_forecast (shadow_forecast / charts) stays non-raising!
+    assert lpo.get_hourly_solar_forecast({"HA_URL": "http://ha", "HA_TOKEN": "t"}) == {}
+
+    # 2. Empty forecast {} -> raises RuntimeError, nothing persisted or published
+    monkeypatch.setattr(lpo, "fetch_forecast_entries", lambda env: [("e1", {})])
+    with pytest.raises(RuntimeError, match="Solar forecast unavailable or empty"):
+        lpo.run_optimization(mode="PASS_1_MORNING", dry_run=True)
+    assert not plan_path.exists()
+    assert ldb.history_rows() == []
+    assert published == []
+
+
+def test_persist_and_publish_orders_db_before_plan_and_checks_ha_results(tmp_path, monkeypatch):
+    """#76 + #77: DB write precedes plan artifact; plan OSError aborts HA publish; HA False raises + logs ERROR."""
+    plan_path = tmp_path / "plan.json"
+    monkeypatch.setattr(lpo, "PLAN_FILE", str(plan_path))
+    monkeypatch.setattr(lpo, "fetch_physical_soc", lambda env: 45.0)
+    monkeypatch.setattr(lpo, "fetch_forecast_entries", _flat_solar(900.0, days=("2026-11-17",)))
+    monkeypatch.setattr(lpo, "get_historical_load_profile", lambda env, **k: ({h: 0.3 for h in range(24)}, "ha_history") if k.get("return_detail") else {h: 0.3 for h in range(24)})
+    monkeypatch.setattr(lpo, "solar_calibration_factor", lambda *a, **k: (1.0, 0, "insufficient_days"))
+    now = datetime.datetime(2026, 11, 17, 2, 0, 35, tzinfo=datetime.UTC)
+
+    # 1. DB failure leaves NO plan artifact on disk (#76)
+    orig_log = lpo.log_execution_csv
+    monkeypatch.setattr(lpo, "log_execution_csv", lambda r: (_ for _ in ()).throw(RuntimeError("sqlite locked")))
+    with pytest.raises(RuntimeError, match="sqlite locked"):
+        lpo.run_optimization(mode="PASS_1_MORNING", dry_run=True, now=now)
+    assert not plan_path.exists(), "plan artifact must not be written before DB durability succeeds"
+    monkeypatch.setattr(lpo, "log_execution_csv", orig_log)
+
+    # 2. Plan-write OSError propagates without publishing *_SUCCESS to HA (#76)
+    orig_atomic = lpo.lpc.atomic_write_json
+    published = []
+    monkeypatch.setattr(lpo, "update_ha_sensor", lambda *a, **k: published.append(a) or True)
+    monkeypatch.setattr(lpo.lpc, "atomic_write_json", lambda p, d: (_ for _ in ()).throw(OSError("disk full")))
+    with pytest.raises(OSError, match="disk full"):
+        lpo.run_optimization(mode="PASS_1_MORNING", dry_run=True, now=now)
+    assert published == [], "HA sensors must not be published when plan artifact write fails"
+
+    # 3. HA sensor publish returning False logs ERROR naming failed entities and raises (#77)
+    monkeypatch.setattr(lpo.lpc, "atomic_write_json", orig_atomic)
+    events: list[tuple[str, str, dict]] = []
+    monkeypatch.setattr(lpo.lpc, "log_event", lambda lvl, ev, **f: events.append((lvl, ev, f)))
+    monkeypatch.setattr(
+        lpo,
+        "update_ha_sensor",
+        lambda env, ent, val, attrs=None: ent != "sensor.luxpower_optimizer_status",
+    )
+    with pytest.raises(RuntimeError, match="sensor.luxpower_optimizer_status"):
+        lpo.run_optimization(mode="PASS_1_MORNING", dry_run=True, now=now)
+    assert any(
+        lvl == "ERROR" and ev == "ha_sensor_publish_failed" and "sensor.luxpower_optimizer_status" in f.get("entities", [])
+        for lvl, ev, f in events
+    ), events
+
+    # 4. Also check _record_soc_fallback surfaces failed HA publish (#77)
+    events.clear()
+    monkeypatch.setattr(lpo, "fetch_physical_soc", lambda env: (_ for _ in ()).throw(TimeoutError("soc timeout")))
+    monkeypatch.setattr(lpo, "update_ha_sensor", lambda *a, **k: False)
+    with pytest.raises(RuntimeError, match="sensor.luxpower_optimizer_status"):
+        lpo.run_optimization(mode="PASS_1_MORNING", dry_run=True, now=now)
+    assert any(lvl == "ERROR" and ev == "ha_sensor_publish_failed" for lvl, ev, _ in events)
 
