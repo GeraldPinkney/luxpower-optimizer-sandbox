@@ -1131,3 +1131,175 @@ def test_persist_and_log_surfaces_skipped_job_runs_write(tmp_path, monkeypatch):
     job_run_events_ok = [f for _, ev, f in events if ev == "job_run"]
     assert len(job_run_events_ok) == 1
     assert job_run_events_ok[0]["recorded"] is True
+
+
+# --- Wave 4B: #103 (CRON_TZ), #106 (SIGTERM during bookkeeping), #107 (killpg) --
+
+def test_render_crontab_emits_cron_tz_directive_and_check_crontab_works_without_tz_env(monkeypatch):
+    """#103: render_crontab emits CRON_TZ=<tz> and --check-crontab works with TZ unset."""
+    from luxpower import job_runner as jr
+
+    monkeypatch.delenv("TZ", raising=False)
+    rendered = jr.render_crontab()
+    assert "CRON_TZ=Europe/London\n" in rendered
+    assert jr.main(["--check-crontab"]) == 0
+
+
+def test_sigterm_during_bookkeeping_preserves_completed_exit_code_and_job_run_row(tmp_path, monkeypatch):
+    """#106: SIGTERM arriving after proc.communicate() must not abort persistence or overwrite exit 0."""
+    if sys.platform == "win32":
+        pytest.skip("POSIX SIGTERM test")
+
+    import signal
+
+    from luxpower import db as ldb
+    from luxpower import job_runner as jr
+
+    db_file = tmp_path / "bookkeep.db"
+    con = ldb.connect(str(db_file))
+    try:
+        ldb.ensure_schema(con)
+    finally:
+        con.close()
+
+    fast_script = tmp_path / "fast_ok.py"
+    fast_script.write_text("print('all good')\n", encoding="utf-8")
+    sched_file = tmp_path / "schedule.json"
+    sched_file.write_text(
+        json.dumps(
+            {
+                "timezone": "Europe/London",
+                "jobs": [
+                    {
+                        "id": "fast_ok",
+                        "name": "Fast OK",
+                        "cron": "0 2 * * *",
+                        "script": str(fast_script),
+                        "args": [],
+                        "tier": 4,
+                        "enabled": True,
+                        "timeout_s": 30,
+                        "silent_on_success": True,
+                        "alert_on_stdout": False,
+                        "retention_days": 180,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    real_persist = jr._persist_and_log
+    sent_sigterm = {"done": False}
+
+    def _persist_with_sigterm(**kwargs):
+        if not sent_sigterm["done"]:
+            sent_sigterm["done"] = True
+            os.kill(os.getpid(), signal.SIGTERM)
+        return real_persist(**kwargs)
+
+    monkeypatch.setattr(jr, "_persist_and_log", _persist_with_sigterm)
+    monkeypatch.setenv("LUXPOWER_DB", str(db_file))
+    monkeypatch.setenv("LUXPOWER_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("LUXPOWER_STATUS_FILE", str(tmp_path / "status.json"))
+    monkeypatch.setenv("LUXPOWER_ALERTS_FILE", str(tmp_path / "alerts.jsonl"))
+    monkeypatch.setenv("LUXPOWER_LOG", str(tmp_path / "luxpower.log"))
+
+    rc = jr.run_job(
+        "fast_ok",
+        schedule_path=str(sched_file),
+        override_path=str(tmp_path / "none.json"),
+        db_path=str(db_file),
+        locks_dir=str(tmp_path / "locks"),
+        allow_external_scripts=True,
+    )
+    assert sent_sigterm["done"] is True
+    assert rc == 0, f"completed child exit_code must be preserved, got {rc}"
+    runs = ldb.recent_job_runs(str(db_file), job_id="fast_ok", limit=5)
+    assert len(runs) == 1
+    assert runs[0]["status"] == "ok"
+    assert runs[0]["exit_code"] == 0
+
+
+def test_timeout_kills_entire_process_group_leaving_no_orphan_grandchild(tmp_path, monkeypatch):
+    """#107: timed-out job kills its entire POSIX process group so grandchildren do not survive."""
+    if sys.platform == "win32":
+        pytest.skip("POSIX process group test")
+
+    import signal
+
+    from luxpower import db as ldb
+    from luxpower import job_runner as jr
+
+    db_file = tmp_path / "pgkill.db"
+    con = ldb.connect(str(db_file))
+    try:
+        ldb.ensure_schema(con)
+    finally:
+        con.close()
+
+    pid_file = tmp_path / "grandchild.pid"
+    spawner = tmp_path / "spawn_orphan.py"
+    spawner.write_text(
+        "import pathlib, subprocess, sys, time\n"
+        "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        f"pathlib.Path({str(pid_file)!r}).write_text(str(p.pid), encoding='utf-8')\n"
+        "time.sleep(60)\n",
+        encoding="utf-8",
+    )
+    sched_file = tmp_path / "schedule.json"
+    sched_file.write_text(
+        json.dumps(
+            {
+                "timezone": "Europe/London",
+                "jobs": [
+                    {
+                        "id": "spawn_orphan",
+                        "name": "Spawn Orphan",
+                        "cron": "0 2 * * *",
+                        "script": str(spawner),
+                        "args": [],
+                        "tier": 4,
+                        "enabled": True,
+                        "timeout_s": 1,
+                        "silent_on_success": True,
+                        "alert_on_stdout": False,
+                        "retention_days": 180,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setenv("LUXPOWER_DB", str(db_file))
+    monkeypatch.setenv("LUXPOWER_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("LUXPOWER_STATUS_FILE", str(tmp_path / "status.json"))
+    monkeypatch.setenv("LUXPOWER_ALERTS_FILE", str(tmp_path / "alerts.jsonl"))
+    monkeypatch.setenv("LUXPOWER_LOG", str(tmp_path / "luxpower.log"))
+
+    rc = jr.run_job(
+        "spawn_orphan",
+        schedule_path=str(sched_file),
+        override_path=str(tmp_path / "none.json"),
+        db_path=str(db_file),
+        locks_dir=str(tmp_path / "locks"),
+        allow_external_scripts=True,
+    )
+    assert rc == 124
+    assert pid_file.is_file(), "grandchild never started before timeout"
+    grandchild_pid = int(pid_file.read_text(encoding="utf-8").strip())
+    # Give kernel a brief moment to reap the killed grandchild.
+    alive = True
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        try:
+            os.kill(grandchild_pid, 0)
+        except ProcessLookupError:
+            alive = False
+            break
+        time.sleep(0.05)
+    if alive:
+        with contextlib.suppress(OSError):
+            os.kill(grandchild_pid, signal.SIGKILL)
+    assert not alive, f"grandchild PID {grandchild_pid} survived job timeout!"

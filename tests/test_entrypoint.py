@@ -10,6 +10,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from typing import Any
 
 from luxpower import db as ldb
 
@@ -110,11 +111,12 @@ def test_check_db_ready_fails_loud_on_missing_old_corrupt_dir_empty_or_newer_db(
 
 def test_entrypoint_rejects_execute_flag_and_delegates_subcommands(monkeypatch):
     from luxpower import entrypoint as ep
+    from luxpower import job_runner as jr
 
-    seen: list[list[str]] = []
+    seen: list[tuple[list[str], float | None]] = []
 
-    def fake_run(argv: list[str]) -> int:
-        seen.append(list(argv))
+    def fake_run(argv: list[str], *, timeout: float | None = None) -> int:
+        seen.append((list(argv), timeout))
         return 0
 
     monkeypatch.setattr(ep, "_run_child_once", fake_run)
@@ -135,7 +137,7 @@ def test_entrypoint_rejects_execute_flag_and_delegates_subcommands(monkeypatch):
     assert ep.main(["run", "--help"]) == 0
     assert seen == []
 
-    # Valid subcommands dispatch to exact targets
+    # Valid subcommands dispatch to exact targets (and `run` passes job timeout_s + 60s headroom)
     assert ep.main(["migrate"]) == 0
     assert ep.main(["migrate", "--create"]) == 0
     assert ep.main(["preflight", "--json"]) == 0
@@ -143,13 +145,16 @@ def test_entrypoint_rejects_execute_flag_and_delegates_subcommands(monkeypatch):
     assert ep.main(["run", "ha_sync"]) == 0
     assert ep.main(["run", "verify_daily_catchup", "--prune"]) == 0
 
+    jobs_by_id = {j["id"]: j for j in jr.load_schedule()["jobs"]}
     assert len(seen) == 6
-    assert seen[0][:4] == [sys.executable, "-m", "luxpower.db", "migrate"]
-    assert seen[1][:5] == [sys.executable, "-m", "luxpower.db", "migrate", "--create"]
-    assert seen[2][1].endswith("trial_preflight.py") and seen[2][2:] == ["--json"]
-    assert seen[3][1].endswith("verify_daily_catchup.py") and seen[3][2:] == ["--json"]
-    assert seen[4][1].endswith("job_runner.py") and seen[4][2:] == ["ha_sync"]
-    assert seen[5][1].endswith("job_runner.py") and seen[5][2:] == ["--prune", "verify_daily_catchup"]
+    assert seen[0][0][:4] == [sys.executable, "-m", "luxpower.db", "migrate"] and seen[0][1] is None
+    assert seen[1][0][:5] == [sys.executable, "-m", "luxpower.db", "migrate", "--create"] and seen[1][1] is None
+    assert seen[2][0][1].endswith("trial_preflight.py") and seen[2][0][2:] == ["--json"] and seen[2][1] is None
+    assert seen[3][0][1].endswith("verify_daily_catchup.py") and seen[3][0][2:] == ["--json"] and seen[3][1] is None
+    assert seen[4][0][1].endswith("job_runner.py") and seen[4][0][2:] == ["ha_sync"]
+    assert seen[4][1] == jobs_by_id["ha_sync"]["timeout_s"] + 60.0
+    assert seen[5][0][1].endswith("job_runner.py") and seen[5][0][2:] == ["--prune", "verify_daily_catchup"]
+    assert seen[5][1] == jobs_by_id["verify_daily_catchup"]["timeout_s"] + 60.0
 
 
 def test_serve_fails_loud_when_db_missing(tmp_path, monkeypatch):
@@ -259,70 +264,244 @@ def test_supervisor_tears_down_sibling_on_crash_handles_spawn_error_and_sigterm(
 # --------------------------------------------------------------------------- Packaging & Compose contracts
 
 
+def _parse_dockerfile_instructions(text: str) -> list[tuple[str, str]]:
+    """Stdlib-only Dockerfile parser joining backslash-continued lines into (INSTR, args)."""
+    instructions: list[tuple[str, str]] = []
+    buf = ""
+    for raw in text.splitlines():
+        stripped = raw.strip()
+        if not buf and (not stripped or stripped.startswith("#")):
+            continue
+        if stripped.endswith("\\"):
+            buf += stripped[:-1].rstrip() + " "
+            continue
+        full = (buf + stripped).strip()
+        buf = ""
+        parts = full.split(None, 1)
+        if parts:
+            instructions.append((parts[0].upper(), parts[1] if len(parts) > 1 else ""))
+    if buf.strip():
+        parts = buf.strip().split(None, 1)
+        instructions.append((parts[0].upper(), parts[1] if len(parts) > 1 else ""))
+    return instructions
+
+
+def _parse_compose_service_blocks(text: str) -> dict[str, Any]:
+    """Stdlib-only structural parser for deploy/docker-compose.yml luxpower-optimizer service."""
+    result: dict[str, Any] = {"scalars": {}, "lists": {}, "env": {}, "top_keys": set()}
+    in_service = False
+    current_section: str | None = None
+    for raw in text.splitlines():
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        indent = len(raw) - len(raw.lstrip(" "))
+        stripped = raw.strip()
+        if indent == 0:
+            in_service = False
+            current_section = None
+            result["top_keys"].add(stripped.split(":", 1)[0])
+            continue
+        if indent == 2 and stripped.startswith("luxpower-optimizer:"):
+            in_service = True
+            current_section = None
+            continue
+        if not in_service:
+            continue
+        if indent == 4 and ":" in stripped and not stripped.startswith("-"):
+            key, val = stripped.split(":", 1)
+            key = key.strip()
+            val = val.strip()
+            if val:
+                result["scalars"][key] = val.strip('"').strip("'")
+                current_section = None
+            else:
+                current_section = key
+                result["lists"].setdefault(key, [])
+        elif indent >= 6 and current_section:
+            if stripped.startswith("- "):
+                result["lists"].setdefault(current_section, []).append(stripped[2:].strip().strip('"').strip("'"))
+            elif current_section == "environment" and ":" in stripped:
+                ek, ev = stripped.split(":", 1)
+                result["env"][ek.strip()] = ev.strip().strip('"').strip("'")
+    return result
+
+
 def test_dockerfile_dockerignore_compose_and_release_ci_safety_contracts():
+    """#94, #95, #96, #103, #113: structural packaging, pinning, ignore, TZ, and CI contracts."""
+    import fnmatch
+    import json
+
+    from luxpower import job_runner as jr
+
     dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
     dockerignore = (REPO_ROOT / ".dockerignore").read_text(encoding="utf-8")
     compose = (REPO_ROOT / "deploy" / "docker-compose.yml").read_text(encoding="utf-8")
     env_example = (REPO_ROOT / "deploy" / ".env.example").read_text(encoding="utf-8")
     release_wf = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    dependabot = (REPO_ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8")
+    manifest_tz = jr.load_schedule()["timezone"]
 
-    # Dockerfile invariants
+    # 1. Structural Dockerfile checks (#94, #96)
+    instrs = _parse_dockerfile_instructions(dockerfile)
+    from_re = re.compile(r"^(?P<image>\S+?)(?:\s+AS\s+(?P<alias>[A-Za-z0-9_.-]+))?$", re.IGNORECASE)
+    digest_tag_re = re.compile(r"^[^@\s]+:[^@\s]+@sha256:[0-9a-f]{64}$")
+    declared_stages: set[str] = set()
+    users: list[str] = []
+    healthchecks: list[str] = []
+    env_blob = []
+    for kw, arg in instrs:
+        if kw == "FROM":
+            m = from_re.match(arg)
+            assert m, f"unparseable FROM: {arg!r}"
+            image = m.group("image")
+            alias = m.group("alias")
+            is_exempt = (
+                image.lower() == "scratch"
+                or image in declared_stages
+                or "${TARGETARCH}" in image
+            )
+            if not is_exempt:
+                assert digest_tag_re.match(image), (
+                    f"external FROM must use Dependabot-compatible image:tag@sha256:... pin: {image!r}"
+                )
+            if alias:
+                declared_stages.add(alias)
+        elif kw == "COPY":
+            m_from = re.search(r"--from=(\S+)", arg)
+            if m_from:
+                src_stage = m_from.group(1)
+                assert src_stage in declared_stages, (
+                    f"COPY --from={src_stage!r} must reference a pinned named FROM stage (got {declared_stages})"
+                )
+        elif kw == "ADD":
+            assert "--checksum=sha256:" in arg, f"ADD must pin --checksum=sha256: {arg!r}"
+        elif kw == "USER":
+            users.append(arg.strip())
+        elif kw == "HEALTHCHECK":
+            healthchecks.append(arg)
+        elif kw == "ENV":
+            env_blob.append(arg)
+
+    assert "uv" in declared_stages, "uv must be a pinned named FROM stage for Dependabot tracking"
+    assert "builder" in declared_stages and "runtime" in declared_stages
+    assert users and users[-1] not in ("root", "0"), f"final USER must be non-root, got {users}"
+
+    # Verify HEALTHCHECK flags + executable python3 probe targeting /health
+    assert len(healthchecks) == 1, f"expected 1 HEALTHCHECK, got {healthchecks}"
+    hc = healthchecks[0]
+    for flag in ("--interval=", "--timeout=", "--start-period=", "--retries="):
+        assert flag in hc, f"HEALTHCHECK missing {flag}: {hc}"
+    cmd_idx = hc.index("CMD ")
+    hc_cmd = json.loads(hc[cmd_idx + 4 :].strip())
+    assert hc_cmd[0] == "python3" and hc_cmd[1] == "-c" and len(hc_cmd) == 3
+    compile(hc_cmd[2], "<dockerfile-healthcheck>", "exec")
+    assert "/health" in hc_cmd[2] and "127.0.0.1" in hc_cmd[2]
+
+    env_text = " ".join(env_blob)
+    assert f"TZ={manifest_tz}" in env_text
+    assert "PYTHONDONTWRITEBYTECODE=1" in env_text
+    assert "LUXPOWER_GIT_SHA" in env_text
     assert "python:3.13-slim" in dockerfile
-    assert "ca-certificates" in dockerfile
-    assert "tzdata" in dockerfile
-    assert "openssh-client" in dockerfile
+    assert "ca-certificates" in dockerfile and "tzdata" in dockerfile and "openssh-client" in dockerfile
     assert "UpdateHostKeys no" in dockerfile
-    assert "supercronic" in dockerfile
-    assert "--checksum=sha256:" in dockerfile
     assert "UV_PYTHON_DOWNLOADS=never" in dockerfile
-    assert "ARG GIT_SHA" in dockerfile
-    assert "LUXPOWER_GIT_SHA" in dockerfile
-    assert "TZ=Europe/London" in dockerfile
-    assert "PYTHONDONTWRITEBYTECODE=1" in dockerfile
-    assert "HEALTHCHECK" in dockerfile
-    assert re.search(r"(?m)^USER\s+\S+", dockerfile), "Dockerfile must switch to a non-root USER"
-    assert not re.search(r"(?m)^USER\s+(root|0)\b", dockerfile), "Dockerfile USER must not be root"
     assert "--execute" not in dockerfile
 
-    # .dockerignore invariants (including recursive **/ exclusions)
+    # 2. Dependabot tracks github-actions, uv, and docker (#94)
+    ecosystems = set(re.findall(r'package-ecosystem:\s*"([^"]+)"', dependabot))
+    assert {"github-actions", "uv", "docker"} <= ecosystems, f"dependabot missing ecosystems: {ecosystems}"
+
+    # 3. GitHub Actions pinned to 40-char commit SHAs with tag comments (#95)
+    sha_pin_re = re.compile(r"uses:\s*[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}\s+#\s*v\d+")
+    for wf_path in sorted((REPO_ROOT / ".github" / "workflows").glob("*.yml")):
+        for lineno, line in enumerate(wf_path.read_text(encoding="utf-8").splitlines(), start=1):
+            stripped = line.strip()
+            if stripped.startswith("- uses:") or stripped.startswith("uses:"):
+                assert sha_pin_re.search(stripped), (
+                    f"{wf_path.name}:{lineno} must pin action to 40-char SHA with # vX comment: {stripped!r}"
+                )
+
+    # 4. .dockerignore covers suffixed secret variants and nested paths (#113)
+    ignore_patterns = [
+        ln.strip()
+        for ln in dockerignore.splitlines()
+        if ln.strip() and not ln.lstrip().startswith("#") and not ln.lstrip().startswith("!")
+    ]
+
+    def _is_ignored(rel_path: str) -> bool:
+        base = rel_path.rsplit("/", 1)[-1]
+        for pat in ignore_patterns:
+            if fnmatch.fnmatch(rel_path, pat) or fnmatch.fnmatch(base, pat):
+                return True
+            if pat.startswith("**/") and fnmatch.fnmatch(rel_path, pat[3:]):
+                return True
+        return False
+
+    for must_ignore in (
+        ".env",
+        "deploy/.env",
+        ".env.local",
+        "prod.env",
+        "prod.env.local",
+        "secrets.env.bak",
+        "nested/prod.env.local",
+        "nested/secrets.env.bak",
+        "nested/foo.pem",
+        "nested/priv.key",
+        "id_ed25519",
+        "known_hosts",
+        "sub/__pycache__",
+        "sub/mod.pyc",
+    ):
+        assert _is_ignored(must_ignore), f".dockerignore must exclude {must_ignore!r}"
     for excluded in (".git", "**/.env", "**/*.env", "logs", "backups", "tests", "**/__pycache__", "**/*.py[cod]"):
         assert excluded in dockerignore, f".dockerignore must exclude {excluded}"
 
-    # deploy/docker-compose.yml invariants
-    assert "read_only: true" in compose
-    assert "stop_grace_period:" in compose
-    assert "tmpfs:" in compose and "/tmp" in compose
-    assert "luxpower-monitor" in compose
-    assert ":/data" in compose
-    assert ":/config:ro" in compose
-    assert ":/secrets:ro" in compose
-    assert "LUXPOWER_STATUS_HOST=0.0.0.0" in compose or "LUXPOWER_STATUS_HOST: \"0.0.0.0\"" in compose or "LUXPOWER_STATUS_HOST: 0.0.0.0" in compose
-    assert "restart: unless-stopped" in compose
+    # 5. Structural deploy/docker-compose.yml invariants (#96, #103)
+    svc = _parse_compose_service_blocks(compose)
+    assert svc["scalars"].get("read_only") == "true"
+    assert svc["scalars"].get("init") == "true"
+    assert svc["scalars"].get("restart") == "unless-stopped"
+    assert "stop_grace_period" in svc["scalars"]
+    assert "ALL" in svc["lists"].get("cap_drop", [])
+    assert "no-new-privileges:true" in svc["lists"].get("security_opt", [])
+    assert any(t.startswith("/tmp") for t in svc["lists"].get("tmpfs", []))
+    assert "luxpower-monitor" in svc["lists"].get("networks", [])
+    assert svc["env"].get("TZ") == manifest_tz, (
+        f"compose TZ={svc['env'].get('TZ')!r} != schedule.json timezone={manifest_tz!r}"
+    )
+    assert svc["env"].get("LUXPOWER_STATUS_HOST") == "0.0.0.0"
+    vols = svc["lists"].get("volumes", [])
+    assert any(v.endswith(":/data") for v in vols)
+    assert any(v.endswith(":/config:ro") for v in vols)
+    assert any(v.endswith(":/secrets:ro") for v in vols)
+    assert "IMAGE_TAG" in svc["scalars"].get("image", "")
+    assert ":latest" not in svc["scalars"].get("image", "")
+    assert "ports" not in svc["lists"] and "ports" not in svc["scalars"]
     compose_code = "\n".join(
         ln for ln in compose.splitlines() if not ln.lstrip().startswith("#")
     )
-    assert "IMAGE_TAG" in compose_code
-    assert ":latest" not in compose_code, "docker-compose.yml must never deploy mutable :latest"
-    assert "docker.sock" not in compose_code, "docker-compose.yml must never mount docker.sock"
-    assert not re.search(r"(?m)^\s*ports:", compose_code), "status API must not publish LAN host ports:"
+    assert "docker.sock" not in compose_code
     assert "--execute" not in compose_code
 
-    # deploy/.env.example documents pinned IMAGE_TAG and safe defaults
-    assert "IMAGE_TAG=" in env_example
-    assert "LUXPOWER_BANK_EPOCH=" in env_example
-    assert "LUXPOWER_UID=" in env_example
-    assert "LUXPOWER_GID=" in env_example
+    # 6. deploy/.env.example documents pinned IMAGE_TAG and safe defaults
+    for key in ("IMAGE_TAG=", "LUXPOWER_BANK_EPOCH=", "LUXPOWER_UID=", "LUXPOWER_GID="):
+        assert key in env_example
 
-    # .github/workflows/release.yml enforces tests before push and multi-arch GHCR tags
-    assert "test_fixture_integrity.py" in release_wf
-    assert "test_repo_boundary.py" in release_wf
-    assert "ruff check" in release_wf
-    assert "mypy" in release_wf
-    assert "pytest" in release_wf
-    assert "-e EXPECTED_SHA" in release_wf
-    assert "linux/amd64,linux/arm64" in release_wf
-    assert "ghcr.io" in release_wf
-    assert "--read-only" in release_wf
+    # 7. .github/workflows/release.yml enforces tests, multi-arch, and both 200 & 503 health smoke (#96)
+    for token in (
+        "test_fixture_integrity.py",
+        "test_repo_boundary.py",
+        "ruff check",
+        "mypy",
+        "pytest",
+        "-e EXPECTED_SHA",
+        "linux/amd64,linux/arm64",
+        "ghcr.io",
+        "--read-only",
+        "503",
+    ):
+        assert token in release_wf, f"release.yml missing {token!r}"
     assert "--execute" not in release_wf
 
 
@@ -669,6 +848,7 @@ def test_entrypoint_alert_delivery_warning_and_require_gate(tmp_path, monkeypatc
     monkeypatch.setenv("LUXPOWER_LOG", str(log_file))
     monkeypatch.setenv("LUXPOWER_SUPERCRONIC_BIN", str(fake_sc))
     monkeypatch.setenv("LUXPOWER_CRONTAB_FILE", str(fake_tab))
+    monkeypatch.setenv("TZ", "Europe/London")
     monkeypatch.delenv("LUXPOWER_HA_NOTIFY_SERVICE", raising=False)
     monkeypatch.delenv("LUXPOWER_ALERT_WEBHOOK_URL", raising=False)
     monkeypatch.delenv("LUXPOWER_REQUIRE_ALERT_DELIVERY", raising=False)
@@ -866,3 +1046,53 @@ def test_entrypoint_supervise_empty_and_active_lock_drain_and_serve_errors(tmp_p
     assert "usage:" in capsys.readouterr().out.lower()
     assert ep.main(["unknown-subcommand"]) == 2
     assert "unknown command" in capsys.readouterr().err
+
+
+# --- Wave 4B: #103 (serve TZ enforcement) & #108 (_run_child_once timeout) ------
+
+def test_serve_refuses_mismatched_or_unset_tz(tmp_path, monkeypatch, capsys):
+    """#103: entrypoint serve must refuse startup when TZ != schedule.json timezone."""
+    from luxpower import db as ldb
+    from luxpower import entrypoint as ep
+
+    db_file = tmp_path / "tz.db"
+    con = ldb.connect(str(db_file))
+    try:
+        ldb.ensure_schema(con)
+    finally:
+        con.close()
+    fake_sc = tmp_path / "supercronic"
+    fake_sc.write_text("#!/bin/sh\n", encoding="utf-8")
+    fake_tab = tmp_path / "crontab"
+    fake_tab.write_text("CRON_TZ=Europe/London\n*/2 * * * * echo ok\n", encoding="utf-8")
+
+    monkeypatch.setenv("LUXPOWER_DB", str(db_file))
+    monkeypatch.setenv("LUXPOWER_SUPERCRONIC_BIN", str(fake_sc))
+    monkeypatch.setenv("LUXPOWER_CRONTAB_FILE", str(fake_tab))
+    monkeypatch.setattr(ep, "supervise_processes", lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("must not start")))
+
+    monkeypatch.delenv("TZ", raising=False)
+    assert ep.main(["serve"]) == 2
+    assert "TZ" in capsys.readouterr().err
+
+    monkeypatch.setenv("TZ", "UTC")
+    assert ep.main(["serve"]) == 2
+    err = capsys.readouterr().err
+    assert "UTC" in err and "Europe/London" in err
+
+
+def test_run_child_once_enforces_timeout_and_returns_124(monkeypatch, capsys):
+    """#108: _run_child_once enforces bounded timeout (env-configurable) and returns 124 on expiry."""
+    import pytest
+
+    from luxpower import entrypoint as ep
+
+    monkeypatch.setenv("LUXPOWER_ONESHOT_TIMEOUT_S", "0.2")
+    rc = ep._run_child_once([sys.executable, "-c", "import time; time.sleep(5)"])
+    assert rc == 124
+    assert "timed out" in capsys.readouterr().err.lower()
+
+    # Invalid LUXPOWER_ONESHOT_TIMEOUT_S raises ValueError
+    monkeypatch.setenv("LUXPOWER_ONESHOT_TIMEOUT_S", "not-a-number")
+    with pytest.raises(ValueError, match="LUXPOWER_ONESHOT_TIMEOUT_S"):
+        ep.oneshot_timeout_s()

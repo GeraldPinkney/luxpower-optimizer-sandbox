@@ -236,6 +236,7 @@ def render_crontab(schedule_path: str | None = None) -> str:
     lines = [
         f"# Generated from config/schedule.json (TZ={tz}) — do not edit by hand.",
         "# Verify sync: python3 bin/job_runner.py --check-crontab",
+        f"CRON_TZ={tz}",
     ]
     for job in manifest["jobs"]:
         prune_flag = "--prune " if job.get("prune") else ""
@@ -716,10 +717,24 @@ def run_job(
                     return raw.decode("utf-8", errors="replace")
                 return str(raw) if raw else ""
 
-            def _drain_stopped_child(child: subprocess.Popen[str], *, grace_s: float) -> tuple[str, str]:
-                if grace_s > 0:
+            def _signal_child_group(child: subprocess.Popen[str], sig: int) -> None:
+                pid = getattr(child, "pid", None)
+                if sys.platform != "win32" and hasattr(os, "killpg") and isinstance(pid, int) and pid > 0:
+                    try:
+                        os.killpg(pid, sig)
+                        return
+                    except OSError:
+                        pass
+                if sig == getattr(signal, "SIGKILL", 9):
+                    with contextlib.suppress(OSError):
+                        child.kill()
+                else:
                     with contextlib.suppress(OSError):
                         child.terminate()
+
+            def _drain_stopped_child(child: subprocess.Popen[str], *, grace_s: float) -> tuple[str, str]:
+                if grace_s > 0:
+                    _signal_child_group(child, signal.SIGTERM)
                     try:
                         return child.communicate(timeout=grace_s)
                     except subprocess.TimeoutExpired:
@@ -728,8 +743,7 @@ def run_job(
                         with contextlib.suppress(subprocess.TimeoutExpired, OSError):
                             child.wait(timeout=grace_s)
                 if child.poll() is None:
-                    with contextlib.suppress(OSError):
-                        child.kill()
+                    _signal_child_group(child, getattr(signal, "SIGKILL", 9))
                 try:
                     return child.communicate(timeout=5.0)
                 except subprocess.TimeoutExpired as drain_exc:
@@ -740,6 +754,13 @@ def run_job(
                     with contextlib.suppress(subprocess.TimeoutExpired, OSError):
                         child.wait(timeout=2.0)
                     return "", ""
+
+            def _disarm_sigterm_for_bookkeeping() -> None:
+                nonlocal sigterm_hit
+                sigterm_hit = True
+                if installed_sigterm:
+                    with contextlib.suppress(ValueError, OSError):
+                        signal.signal(signal.SIGTERM, signal.SIG_IGN)
 
             saved_sigterm: Any = None
             installed_sigterm = False
@@ -758,8 +779,12 @@ def run_job(
                         text=True,
                         encoding="utf-8",
                         errors="replace",
+                        start_new_session=(sys.platform != "win32"),
                     )
                     raw_out_text, raw_err_text = proc.communicate(timeout=job["timeout_s"])
+                    # Disarm SIGTERM immediately once the child has completed so a late
+                    # shutdown signal cannot overwrite exit_code or abort bookkeeping (#106).
+                    _disarm_sigterm_for_bookkeeping()
                     duration_ms = max(0, int(round((time.monotonic() - t0) * 1000)))
                     finished_dt = (
                         started_dt + dt.timedelta(milliseconds=duration_ms)
@@ -773,6 +798,7 @@ def run_job(
                     stderr_tail = _tail(raw_err_text)
                     level = "INFO" if exit_code == 0 else "ERROR"
                 except _TerminatedBySignal as term_exc:
+                    _disarm_sigterm_for_bookkeeping()
                     raw_out_text, raw_err_text = (
                         _drain_stopped_child(proc, grace_s=3.0) if proc is not None else ("", "")
                     )
@@ -789,6 +815,7 @@ def run_job(
                     stderr_tail = _tail(f"{raw_err_text}\njob_runner: terminated by SIGTERM".strip())
                     level = "ERROR"
                 except subprocess.TimeoutExpired:
+                    _disarm_sigterm_for_bookkeeping()
                     raw_out_text, raw_err_text = (
                         _drain_stopped_child(proc, grace_s=0.0) if proc is not None else ("", "")
                     )
@@ -805,10 +832,10 @@ def run_job(
                     stderr_tail = _tail(f"{raw_err_text}\njob_runner: timed out after {job['timeout_s']}s".strip())
                     level = "ERROR"
                 finally:
+                    _disarm_sigterm_for_bookkeeping()
                     if proc is not None:
                         if proc.poll() is None:
-                            with contextlib.suppress(OSError):
-                                proc.kill()
+                            _signal_child_group(proc, getattr(signal, "SIGKILL", 9))
                             with contextlib.suppress(subprocess.TimeoutExpired, OSError):
                                 proc.wait(timeout=5.0)
                         if proc.stdout is not None:
