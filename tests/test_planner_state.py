@@ -120,11 +120,11 @@ def test_write_plan_artifact(tmp_path, capsys):
     assert luxpower_optimizer.write_plan_artifact(plan, path=str(nested)) == str(nested)
     assert json.loads(nested.read_text()) == plan
 
-    # Only a destination that cannot exist at all returns None with a warning
+    # A destination that cannot exist raises OSError instead of silently returning None (#76)
     blocker = tmp_path / "blocker"
     blocker.write_text("not a directory")
-    res_bad = luxpower_optimizer.write_plan_artifact(plan, path=str(blocker / "plan.json"))
-    assert res_bad is None
+    with pytest.raises(OSError):
+        luxpower_optimizer.write_plan_artifact(plan, path=str(blocker / "plan.json"))
     captured = capsys.readouterr()
     assert "Warning: failed to write plan artifact:" in captured.err
 
