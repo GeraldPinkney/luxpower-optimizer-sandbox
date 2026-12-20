@@ -1073,3 +1073,61 @@ def test_job_runner_inprocess_sigterm_drain_and_msvcrt_lock_fallback(tmp_path, m
         allow_external_scripts=True,
     )
     assert rc == 128 + int(signal.SIGTERM)
+
+
+def test_persist_and_log_surfaces_skipped_job_runs_write(tmp_path, monkeypatch):
+    """#61: when record_job_run returns None, emit WARNING job_run_not_recorded and recorded=False."""
+    from luxpower import job_runner as jr
+
+    events: list[tuple[str, str, dict]] = []
+    monkeypatch.setattr(jr.lpc, "log_event", lambda lvl, ev, **f: events.append((lvl, ev, f)))
+
+    absent_db = str(tmp_path / "missing.db")
+    jr._persist_and_log(
+        db_path=absent_db,
+        job_id="ha_sync",
+        started_at="2026-11-20T10:00:00+00:00",
+        finished_at="2026-11-20T10:00:01+00:00",
+        duration_ms=1000,
+        status="ok",
+        exit_code=0,
+        stdout_tail="",
+        stderr_tail="",
+        code_ver="abc1234",
+        level="INFO",
+    )
+    assert any(
+        lvl == "WARNING" and ev == "job_run_not_recorded" and f.get("job_id") == "ha_sync"
+        for lvl, ev, f in events
+    ), events
+    job_run_events = [f for _, ev, f in events if ev == "job_run"]
+    assert len(job_run_events) == 1
+    assert job_run_events[0]["status"] == "ok"
+    assert job_run_events[0]["recorded"] is False
+
+    # When DB is present and migrated, recorded=True and no warning emitted.
+    events.clear()
+    valid_db = tmp_path / "valid.db"
+    con = ldb.connect(str(valid_db))
+    try:
+        ldb.ensure_schema(con)
+    finally:
+        con.close()
+
+    jr._persist_and_log(
+        db_path=str(valid_db),
+        job_id="ha_sync",
+        started_at="2026-11-20T10:02:00+00:00",
+        finished_at="2026-11-20T10:02:01+00:00",
+        duration_ms=1000,
+        status="ok",
+        exit_code=0,
+        stdout_tail="",
+        stderr_tail="",
+        code_ver="abc1234",
+        level="INFO",
+    )
+    assert not any(ev == "job_run_not_recorded" for _, ev, _ in events)
+    job_run_events_ok = [f for _, ev, f in events if ev == "job_run"]
+    assert len(job_run_events_ok) == 1
+    assert job_run_events_ok[0]["recorded"] is True

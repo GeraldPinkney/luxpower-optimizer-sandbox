@@ -151,6 +151,82 @@ def test_update_sensor_contract(ha):
         f"returns False and warns when the call raises {okfail} {stderr!r}"
 
 
+def test_ha_state_serialization_maps_none_and_empty_to_unknown_and_forwards_timeout(ha, monkeypatch):
+    """#86 + #87: None/empty serialise as 'unknown' (not 'None') on REST & MQTT; timeout is forwarded."""
+    # REST update_ha_sensor: None, "", "   " -> "unknown"; numeric 0 / 0.0 / False stay literal!
+    for missing_val in (None, "", "   "):
+        ok, calls, _ = ha(
+            lambda v=missing_val: lpc.update_ha_sensor(
+                {"HA_URL": "http://ha.local:8123", "HA_TOKEN": "tok"},
+                "sensor.luxpower_optimizer_performance",
+                v,
+                {"data_quality": "FAULTED"},
+            )
+        )
+        assert ok is True
+        assert calls[-1]["body"]["state"] == "unknown", f"expected 'unknown' for {missing_val!r}, got {calls[-1]['body']}"
+
+    for valid_val, expected_str in [(0, "0"), (0.0, "0.0"), (False, "False")]:
+        ok, calls, _ = ha(
+            lambda v=valid_val: lpc.update_ha_sensor(
+                {"HA_URL": "http://ha.local:8123", "HA_TOKEN": "tok"},
+                "sensor.test_zero",
+                v,
+            )
+        )
+        assert ok is True
+        assert calls[-1]["body"]["state"] == expected_str
+
+    # MQTT publish_mqtt_sensor: None/"" -> "unknown"
+    _, mqtt_calls, _ = ha(
+        lambda: lpc.publish_mqtt_sensor(
+            {"HA_URL": "http://ha.local:8123", "HA_TOKEN": "tok"},
+            "luxpower_optimizer_perf",
+            None,
+            {"friendly_name": "Perf"},
+        )
+    )
+    assert mqtt_calls[-1]["body"]["payload"] == "unknown"
+
+    # #87: timeout parameter forwarded to urllib.request.urlopen
+    seen_timeouts: list[float] = []
+
+    class _FakeResp:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def fake_urlopen(req, timeout=None):
+        seen_timeouts.append(timeout)
+        return _FakeResp()
+
+    from luxpower import ha as lha
+    monkeypatch.setattr(lha.urllib.request, "urlopen", fake_urlopen)
+    assert lha.update_ha_sensor({"HA_URL": "http://h", "HA_TOKEN": "t"}, "sensor.x", 1, timeout=3.5) is True
+    assert seen_timeouts == [3.5]
+
+    # #77: non-200/201 HTTP response logs WARNING ha_sensor_update_failed with status code
+    warn_events: list[tuple[str, str, dict]] = []
+    monkeypatch.setattr(lha._lplog, "log_event", lambda lvl, ev, **f: warn_events.append((lvl, ev, f)))
+
+    class _Fake500:
+        status = 500
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(lha.urllib.request, "urlopen", lambda req, timeout=None: _Fake500())
+    assert lha.update_ha_sensor({"HA_URL": "http://h", "HA_TOKEN": "t"}, "sensor.x", 1) is False
+    assert any(lvl == "WARNING" and ev == "ha_sensor_update_failed" and f.get("status") == 500 for lvl, ev, f in warn_events)
+
+
 # --- Issue #17: Comprehensive luxpower.ha coverage hardening --------------------
 
 def test_ha_load_env_ha_get_and_fetch_history(tmp_path, monkeypatch):

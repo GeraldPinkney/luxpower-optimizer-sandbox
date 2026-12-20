@@ -135,6 +135,14 @@ def _post_mqtt(base_url: str, headers: dict[str, str], payload: dict[str, Any]) 
         return exc
 
 
+def _serialize_state(state_val: Any) -> str:
+    """Format an HA sensor state, mapping None or empty strings to 'unknown' (#86)."""
+    if state_val is None:
+        return "unknown"
+    text = str(state_val)
+    return "unknown" if text.strip() == "" else text
+
+
 def publish_mqtt_sensor(
     ha_config: Mapping[str, Any],
     object_id: str,
@@ -173,7 +181,7 @@ def publish_mqtt_sensor(
         print(f"Warning: Failed MQTT discovery for {object_id}: {err}", file=sys.stderr)
         _lplog.log_event("WARNING", "mqtt_discovery_failed", object_id=object_id, error=str(err))
 
-    state_payload = {"topic": state_topic, "payload": str(state_val), "retain": True}
+    state_payload = {"topic": state_topic, "payload": _serialize_state(state_val), "retain": True}
     err = _post_mqtt(base_url, headers, state_payload)
     if err is not None:
         print(f"Warning: Failed MQTT state publish for {object_id}: {err}", file=sys.stderr)
@@ -185,6 +193,8 @@ def update_ha_sensor(
     entity_id: str,
     state_val: Any,
     attributes: Mapping[str, Any] | None = None,
+    *,
+    timeout: float = 10.0,
 ) -> bool:
     """Set a Home Assistant entity's state and attributes over the REST API.
 
@@ -197,7 +207,7 @@ def update_ha_sensor(
     base_url, token = ha_endpoint(ha_config)
     attrs = dict(attributes) if attributes else {}
 
-    payload = json.dumps({"state": str(state_val), "attributes": attrs}).encode("utf-8")
+    payload = json.dumps({"state": _serialize_state(state_val), "attributes": attrs}).encode("utf-8")
     req = urllib.request.Request(
         f"{base_url}/api/states/{entity_id}",
         data=payload,
@@ -208,8 +218,16 @@ def update_ha_sensor(
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=10) as res:
-            return res.status in (200, 201)
+        with urllib.request.urlopen(req, timeout=timeout) as res:
+            if res.status in (200, 201):
+                return True
+            _lplog.log_event(
+                "WARNING",
+                "ha_sensor_update_failed",
+                entity_id=entity_id,
+                status=res.status,
+            )
+            return False
     except Exception as exc:  # noqa: BLE001
         print(f"Failed to update HA entity {entity_id}: {exc}", file=sys.stderr)
         _lplog.log_event("WARNING", "ha_sensor_update_failed", entity_id=entity_id, error=str(exc))

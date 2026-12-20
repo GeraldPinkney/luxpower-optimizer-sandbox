@@ -552,6 +552,39 @@ def test_upsert_and_publish_withhold_faulted_ratio_and_delta_soc(tmp_path, monke
     assert posted[0][2]["delta_soc_pct"] is None
 
 
+def test_publish_performance_sensor_serializes_faulted_state_as_unknown_json(monkeypatch):
+    """#86: FAULTED publish renders JSON state 'unknown' (never 'None') over HTTP."""
+    import json
+
+    from luxpower import ha as lha
+    from luxpower import post_analysis as pa
+
+    captured_bodies: list[dict] = []
+
+    class _FakeResp:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def fake_urlopen(req, timeout=None):
+        captured_bodies.append(json.loads(req.data.decode("utf-8")))
+        return _FakeResp()
+
+    monkeypatch.setattr(lha.urllib.request, "urlopen", fake_urlopen)
+    ok = pa.publish_performance_sensor(
+        {"HA_URL": "http://ha.test", "HA_TOKEN": "tok"},
+        {"day": "2026-11-18", "data_quality": "FAULTED", "realization_ratio": 0.9, "delta_soc_pct": 1.0},
+    )
+    assert ok is True
+    assert len(captured_bodies) == 1
+    assert captured_bodies[0]["state"] == "unknown"
+    assert captured_bodies[0]["attributes"]["realization_ratio"] is None
+
+
 def test_evaluate_day_clean_day_grades_measured_with_ratio(tmp_path, monkeypatch):
     from luxpower import post_analysis as pa
 

@@ -64,6 +64,16 @@ REJECT_ALERT_AFTER = int(os.environ.get("LUXPOWER_SYNC_ALERT_AFTER", "3"))
 RETRY_ATTEMPTS = int(os.environ.get("LUXPOWER_SYNC_ATTEMPTS", "3"))
 RETRY_BACKOFF_S = (0.5, 1.5)
 RETRY_DEADLINE_S = float(os.environ.get("LUXPOWER_SYNC_RETRY_DEADLINE", "75"))
+PORTAL_CALL_TIMEOUT_S = 15.0
+HA_PUBLISH_TIMEOUT_S = 10.0
+
+
+def _pass_deadline_s() -> float:
+    """Resolve overall ha_sync pass deadline (s), defaulting to RETRY_DEADLINE_S (75 s)."""
+    raw = os.environ.get("LUXPOWER_SYNC_DEADLINE_S")
+    if raw is not None and raw.strip():
+        return float(raw)
+    return float(RETRY_DEADLINE_S)
 
 # Portal failures seen in the wild: HTTP 502 on getInverterRuntime (8 in one 24 h,
 # seven of them in a 2 h 36 m burst on 9 Nov), DNS resolution failures, read
@@ -91,8 +101,8 @@ def get_ha_config(ha_env_file=None):
     }
 
 
-def post_lux(opener, url, data):
-    return _portal.post_json(opener, url, data, timeout=15, user_agent=UA)
+def post_lux(opener, url, data, *, timeout=PORTAL_CALL_TIMEOUT_S):
+    return _portal.post_json(opener, url, data, timeout=timeout, user_agent=UA)
 
 
 # Shared with luxpower_optimizer.py and generate_solar_charts.py (luxpower.ha).
@@ -263,12 +273,43 @@ def format_event(event, state=None):
             f"sensors updating again.")
 
 
-def _fetch_runtime_http():
-    """Login and return the raw getInverterRuntime body."""
+def _fetch_runtime_http(*, deadline=None, monotonic=time.monotonic):
+    """Login and return the raw getInverterRuntime body, respecting optional pass deadline."""
     opener = _portal.build_opener()
     user, password = portal_credentials()
-    _portal.login_web(opener, user, password, login_url=LOGIN_URL, timeout=15, user_agent=UA)
-    return post_lux(opener, RUNTIME_API, {"serialNum": INVERTER_SN})
+
+    def _call_budget(stage: str) -> float:
+        if deadline is None:
+            return PORTAL_CALL_TIMEOUT_S
+        rem = deadline - monotonic()
+        if rem <= 0.0:
+            raise TimeoutError(f"ha_sync pass deadline exceeded before portal {stage}")
+        return min(PORTAL_CALL_TIMEOUT_S, rem)
+
+    _portal.login_web(
+        opener,
+        user,
+        password,
+        login_url=LOGIN_URL,
+        timeout=_call_budget("login"),
+        user_agent=UA,
+    )
+    return post_lux(
+        opener,
+        RUNTIME_API,
+        {"serialNum": INVERTER_SN},
+        timeout=_call_budget("runtime"),
+    )
+
+
+def _call_update_ha_sensor(ha_cfg, entity_id, val, attrs, *, timeout):
+    """Invoke update_ha_sensor with timeout, tolerating 4-arg test monkeypatches (#87)."""
+    try:
+        return update_ha_sensor(ha_cfg, entity_id, val, attrs, timeout=timeout)
+    except TypeError as exc:
+        if "timeout" not in str(exc):
+            raise
+        return update_ha_sensor(ha_cfg, entity_id, val, attrs)
 
 
 _BMS_QUALITY = {
@@ -313,13 +354,25 @@ def _soc_history_row(data, now=None, bms_state=None):
     }
 
 
-def sync_luxpower(state_path=None, now=None, fetch=None, ha_env_file=None):
+def sync_luxpower(
+    state_path=None,
+    now=None,
+    fetch=None,
+    ha_env_file=None,
+    *,
+    deadline_s=None,
+    monotonic=time.monotonic,
+):
     """Poll once and mirror telemetry into HA.
 
-    Returns (ok, event) where ok is False only for a hard failure (no HA token,
-    login/HTTP error). A rejected read is a successful run with nothing to write.
-    `fetch` is an injection seam for tests (defaults to the real portal call).
+    Returns (ok, event, state) where ok is False only for a hard failure (no HA token,
+    publish failure, or pass deadline expiry). A rejected read is a successful run with
+    nothing to write. `fetch` is an injection seam for tests (defaults to the real portal call).
     """
+    pass_start = monotonic()
+    pass_budget = _pass_deadline_s() if deadline_s is None else float(deadline_s)
+    pass_deadline = pass_start + pass_budget
+
     ha_cfg = get_ha_config() if ha_env_file is None else get_ha_config(ha_env_file=ha_env_file)
     if not ha_cfg['token']:
         env_path = _cfg.ha_env_file(ha_env_file, module_value=HA_ENV_FILE)
@@ -327,8 +380,17 @@ def sync_luxpower(state_path=None, now=None, fetch=None, ha_env_file=None):
         lpc.log_event("ERROR", "ha_token_missing", env_file=env_path)
         return False, None, {}
 
+    fetch_fn = (
+        fetch
+        if fetch is not None
+        else (lambda: _fetch_runtime_http(deadline=pass_deadline, monotonic=monotonic))
+    )
     try:
-        data, attempts = fetch_with_retry(fetch if fetch is not None else _fetch_runtime_http)
+        data, attempts = fetch_with_retry(
+            fetch_fn,
+            deadline_s=pass_budget,
+            monotonic=monotonic,
+        )
         usable, reason = runtime_is_usable(data)
     except FetchFailed as exc:
         # Retry ladder exhausted: treat it exactly like a rejected read - count it,
@@ -417,8 +479,31 @@ def sync_luxpower(state_path=None, now=None, fetch=None, ha_env_file=None):
     ]
 
     success_count = 0
+    deadline_expired = False
     for entity_id, val, attrs in sensors:
-        if update_ha_sensor(ha_cfg, entity_id, val, attrs):
+        remaining = pass_deadline - monotonic()
+        if remaining <= 0.0:
+            deadline_expired = True
+            print(
+                f"Warning: ha_sync pass deadline expired before publishing {entity_id} "
+                f"({success_count}/{len(sensors)} published)",
+                file=sys.stderr,
+            )
+            lpc.log_event(
+                "WARNING",
+                "sync_pass_deadline_expired",
+                published=success_count,
+                sensors=len(sensors),
+                next_entity=entity_id,
+            )
+            break
+        if _call_update_ha_sensor(
+            ha_cfg,
+            entity_id,
+            val,
+            attrs,
+            timeout=min(HA_PUBLISH_TIMEOUT_S, remaining),
+        ):
             success_count += 1
 
     try:
@@ -427,14 +512,16 @@ def sync_luxpower(state_path=None, now=None, fetch=None, ha_env_file=None):
         print(f"Warning: soc_history write failed ({exc})", file=sys.stderr)
         lpc.log_event("WARNING", "soc_history_write_failed", error=str(exc))
 
+    ok = (not deadline_expired) and (success_count == len(sensors))
     # TASK-32: the run record. Silent on success to the scheduler, but a healthy run
     # still leaves evidence here - the fault on 11 Nov looked identical to a healthy
     # sync from the outside because nothing recorded the values that were published.
-    lpc.log_event("INFO", "sync_run", ok=success_count == len(sensors),
+    lpc.log_event("INFO", "sync_run", ok=ok,
                   soc=data.get("soc"), vbat=(data.get("vBat") or 0) / 10.0,
                   ppv=data.get("ppv"), status=data.get("statusText"),
-                  published=success_count, sensors=len(sensors), attempts=attempts)
-    return success_count == len(sensors), event, state
+                  published=success_count, sensors=len(sensors), attempts=attempts,
+                  deadline_expired=deadline_expired)
+    return ok, event, state
 
 
 def run_cli(fetch=None, ha_env_file=None):
