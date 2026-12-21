@@ -1,14 +1,16 @@
 # Stage 2 — Control Path Capability Assessment (TASK-13)
 
-> **Current boundary (7 Nov 2026):** this document preserves an Oct 2026
+> **Current boundary:** this document preserves an Oct 2026
 > investigation and proofs, not permission to operate or a current equipment
 > snapshot. The original recommendations and blockers below are retained as
 > historical evidence and may be superseded. No production Stage 2 executor is
 > deployed. The current planner names six intended write categories, but that
 > list is not an enforcement mechanism for the manual probe tools. The Stage 1
-> gate is advisory and has a parser-v2/v3 mismatch. Passes and trial remain
-> paused for the battery fault; no writes or restarts without specific owner
-> approval. See [outage lifecycle](outage-lifecycle.md).
+> gate is advisory (requiring `FORECAST_PARSER_VERSION = 3` and
+> `GRADING_VERSION = 3`, never an automatic write interlock). Check live
+> telemetry and GitHub Project #4 (`OptimusPrime`) for current outage/pause
+> status; no writes or restarts without specific owner approval. See
+> [outage lifecycle](outage-lifecycle.md).
 
 ## Current policy and evidence summary
 
@@ -389,23 +391,31 @@ No live Stage 2 write executor is deployed. The offline Stage 2 stack builds and
 control pipeline against recorded snapshots (`tests/fixtures/wmanage_remote_read_*.json`) and
 in-memory mock inverter state with zero live writes:
 
-- `src/luxpower/wmanage_readonly.py` (`WManageReadOnlyClient`): read-only WManage client and
-  `VOLATILE_PARAM_FIELDS`.
+- `src/luxpower/wmanage_readonly.py` (`WManageReadOnlyClient`, `WManageProtocolError`):
+  read-only WManage client and `VOLATILE_PARAM_FIELDS`. Strictly requires boolean
+  `success is True` and non-metadata payload fields on reads, raising `WManageAuthError`
+  / `WManageApiError` on explicit `success=False` and `WManageProtocolError` on missing/
+  non-boolean `success` or metadata-only responses (`#92`).
 - `src/luxpower/stage2_executor.py` (`build_change_set`, `ChangeSet`): diffs a planner `plan`
   against a snapshot within `optimizer.WRITE_ALLOWLIST` and `FORCED_DISCHARGE_MIN_SOC_PERCENT`.
-  For `PASS_2_EVENING`, `FUNC_FORCED_DISCHG_EN` is gated on `plan["export_worthwhile"] is True`
-  (in addition to `exportable_surplus_kwh > MIN_EXPORTABLE_KWH` and a valid `export_window`),
-  so unprofitable surplus never enables forced discharge (#69). `export_target_watts` remains
-  **advisory telemetry only** (logged and published to HA status attributes) and is deliberately
-  excluded from `WRITE_ALLOWLIST` until a hardware discharge-power register is proved and
-  owner-approved for live Stage 2.
+  For `PASS_1_MORNING`, `charge_window.start` is `"02:05"` (`AC_CHARGE_START_OFFSET_MINUTES = 5`,
+  `#64`) so a 02:00 Pass 1 write sits outside the active AC-charge window and avoids window-internal
+  interlock collisions. For `PASS_2_EVENING`, `FUNC_FORCED_DISCHG_EN` is gated on
+  `plan["export_worthwhile"] is True` (in addition to `exportable_surplus_kwh > MIN_EXPORTABLE_KWH`
+  and a valid `export_window`), so unprofitable surplus never enables forced discharge (`#69`).
+  `export_target_watts` remains **advisory telemetry only** (logged and published to HA status
+  attributes) and is deliberately excluded from `WRITE_ALLOWLIST` until a hardware
+  discharge-power register is proved and owner-approved for live Stage 2.
 - `src/luxpower/stage2_interlocks.py` (`check_interlocks`, `enforce_interlocks`): enforces
   allowlist, plan freshness, active portal faults, the 25% forced-discharge floor, and
   window-internal write blocks.
-- `src/luxpower/stage2_rollback.py` (`run_rollback_drill`, `DrillReport`): executes the
-  transactional `try ... finally` drill using a read-only snapshot source (`WManageReadOnlyClient`,
-  snapshot callable, or snapshot dict), a `ChangeSet`, `stage2_interlocks.check_interlocks`, and
-  an injected `writer(param, value)` callback:
+- `src/luxpower/stage2_rollback.py` (`run_rollback_drill`, `DrillReport`, `ApprovalToken`,
+  `issue_approved_change_set`, `execute_approved_change_set`): provides content-digest-bound
+  owner approval tokens (`#93`, recording only mutated `changeset.changes` entries and rejecting
+  tampered/mismatched plans) and executes the transactional `try ... finally` drill using a
+  read-only snapshot source (`WManageReadOnlyClient`, snapshot callable, or snapshot dict), a
+  `ChangeSet`, `stage2_interlocks.check_interlocks`, and an injected `writer(param, value)`
+  callback:
   1. Capture `pre_snapshot`.
   2. Run `check_interlocks` and abort before any `writer` call if blocked (`aborted=True`).
   3. Apply each entry in `changeset.changes` via `writer`.

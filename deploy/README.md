@@ -19,7 +19,7 @@ sudo chmod 700 /opt/data/luxpower-secrets
 
 ### `/opt/data/luxpower/` (mounted RW at `/data`)
 Runtime state managed by the container (never bind-mount individual SQLite files):
-- `luxpower.db` (+ `-wal` / `-shm`) — SQLite store of record (schema v6)
+- `luxpower.db` (+ `-wal` / `-shm`) — SQLite store of record (schema v8; see `SCHEMA_VERSION` in `src/luxpower/store/migrations.py`)
 - `luxpower.log` — structured JSONL run log (auto-rotates 5 MB × 3)
 - `alerts.jsonl` — append-only alert stream (auto-rotates 5 MB × 3)
 - `status.json` — atomically updated operational summary
@@ -129,7 +129,7 @@ docker compose -f deploy/docker-compose.yml run --rm luxpower-optimizer run --pr
 
 # Take a verified online SQLite backup (no host sqlite3 CLI required)
 # Writes /data/backups/luxpower.db.bak.<YYYYMMDDTHHMMSSZ>[-<label>]
-docker compose -f deploy/docker-compose.yml run --rm luxpower-optimizer backup --label pre-v6
+docker compose -f deploy/docker-compose.yml run --rm luxpower-optimizer backup --label pre-v8
 
 # Explicit DB schema upgrade (run `backup` first)
 docker compose -f deploy/docker-compose.yml run --rm luxpower-optimizer migrate
@@ -194,7 +194,7 @@ docker build --build-arg "GIT_SHA=${SHA}" -t "luxpower-optimizer:sha-${SHA}" .
 
 | Symptom | Likely Cause | Check / Fix |
 |---|---|---|
-| Container exits immediately with code `2` (`refusing to start — database missing` or `schema v5`) | `/data/luxpower.db` is missing or behind `SCHEMA_VERSION` (`v6`). Container never auto-creates or auto-migrates. | Run `docker compose -f deploy/docker-compose.yml run --rm luxpower-optimizer backup --label pre-v6`, then `migrate` (or `migrate --create` for a fresh DB). |
+| Container exits immediately with code `2` (`refusing to start — database missing` or behind `SCHEMA_VERSION`) | `/data/luxpower.db` is missing or behind `SCHEMA_VERSION` (`v8`). Container never auto-creates or auto-migrates. | Run `docker compose -f deploy/docker-compose.yml run --rm luxpower-optimizer backup --label pre-v8`, then `migrate` (or `migrate --create` for a fresh DB). |
 | Container exits immediately with code `2` (`LUXPOWER_REQUIRE_ALERT_DELIVERY is enabled`) | `LUXPOWER_REQUIRE_ALERT_DELIVERY=1` is set in `deploy/.env` without a valid `LUXPOWER_HA_NOTIFY_SERVICE` or `LUXPOWER_ALERT_WEBHOOK_URL`. | Configure a valid HA notify target (e.g. `notify.mobile_app_phone`) or `http(s)://` webhook URL in `deploy/.env`, or set `LUXPOWER_REQUIRE_ALERT_DELIVERY=0` for local dev. |
 | Container shows `unhealthy` (`GET /health` returns `503`) | `ha_sync` `last_good_at` is missing or older than 45 min, or DB schema mismatch. | Inspect `reasons` from `GET /health` and check `docker compose -f deploy/docker-compose.yml logs --tail=100` or `/opt/data/luxpower/alerts.jsonl`. Note `restart: unless-stopped` does not auto-restart `unhealthy` containers unless an external watchdog/autoheal is configured. |
 | `kitchen_solar_publish` / `post_analysis` SSH fails | Missing `/opt/data/luxpower-secrets/known_hosts`, wrong key permissions, or runtime UID not in `/etc/passwd`. | Run `ssh-keyscan -H <pi-ip> > /opt/data/luxpower-secrets/known_hosts`, verify `id_ed25519` is mode `600` owned by `LUXPOWER_UID`, and rebuild with `APP_UID`/`APP_GID` if host UID != `1000`. |

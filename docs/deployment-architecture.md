@@ -45,7 +45,7 @@ The replacement architecture establishes four hard boundaries:
 │       │          • checks /config/jobs_override.json                 │
 │       │          • acquires per-job flock (no overlapping ticks)     │
 │       │          • runs module, captures stdout/stderr/exit/duration │
-│       │          • records row in luxpower.db (job_runs, schema v6)  │
+│       │          • records row in luxpower.db (job_runs, v6+ / v8)   │
 │       │          • logs JSONL event to /data/luxpower.log            │
 │       │          • updates /data/status.json atomically              │
 │       │          • emits alerts -> alerts.jsonl + HA notify/webhook  │
@@ -122,7 +122,7 @@ The replacement architecture establishes four hard boundaries:
     "reason": "W000 BMS fault open — parked pending HANCHU replacement (P-62)"
   }
   ```
-- **Execution store (`job_runs`, schema v6):** Every invocation through
+- **Execution store (`job_runs`, introduced in schema v6; current store schema is v8):** Every invocation through
   `bin/job_runner.py` records start time, finish time, exit code, duration, and
   truncated stdout/stderr in `job_runs` inside `luxpower.db`, with automatic
   retention pruning for high-frequency jobs (`ha_sync`). `trial_heartbeat.py`,
@@ -339,7 +339,7 @@ apply these three changes to Hermes at cutover:
    LUXPOWER_HOST_CONFIG_DIR=/opt/data/luxpower-shadow-cfg \
      docker compose -f deploy/docker-compose.yml run --rm luxpower-optimizer migrate
    ```
-   Confirm `schema v6 (expected v6)` and `PRAGMA integrity_check;` = `ok`.
+   Confirm `schema v8 (expected v8)` (matching `SCHEMA_VERSION`) and `PRAGMA integrity_check;` = `ok`.
 4. Run one-shot read-only checks against the shadow copy with the same overrides
    (`preflight`, `status_server` smoke check, `ZoneInfo("Europe/London")`, `ssh`
    connectivity check to Pi, HA REST read, LuxPower portal read, and optional
@@ -374,7 +374,7 @@ Perform live switchover inside a documented §4.2/§4.3 quiet window
    `jobs_override.json`) into `/opt/data/luxpower-cfg/` and verify secrets in
    `/opt/data/luxpower-secrets/` (mode `600`; exact `KEY=VALUE` schemas are in
    `deploy/README.md`).
-5. **Run explicit schema migration (v5 → v6):**
+5. **Run explicit schema migration (to current `SCHEMA_VERSION`, `v8`):**
    ```sh
    docker compose -f deploy/docker-compose.yml run --rm luxpower-optimizer migrate
    ```

@@ -363,6 +363,11 @@
     "owner": "optimizer",
     "reason": "P-64 dual-write invariants: disabled no-op, idempotent runs, fail-soft on bad DB/schema"
   },
+  "tests/test_doc_sync.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "Issue #162 automated doc-vs-code drift contract tests (schema version, grading/parser versions, tariff env vars, planner constants, bin entry points, ADR index)"
+  },
   "tests/test_fault_window.py": {
     "role": "test",
     "owner": "optimizer",

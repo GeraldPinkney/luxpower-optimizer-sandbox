@@ -27,7 +27,7 @@ checks.
 
 ## Known-fault window and heartbeat
 
-The heartbeat no longer reads a dated marker file. `luxpower_trial_heartbeat.py` derives the
+The heartbeat no longer reads a dated marker file. `bin/trial_heartbeat.py` derives the
 window from the portal itself: while an active event with code `W000` (battery BMS communication
 failure) is unrecovered, the conditions the fault makes *expected* — `jobs_paused`, `soc_stale`
 and `pass_missing` — are suppressed, and no alert history is carried for them. The window closes
@@ -37,9 +37,9 @@ a fault that outlives any particular day stays suppressed for the same reason an
 
 Matching is on the event code alone, not on the `code|text` mute key used for alert muting, so a
 portal text rewrite cannot switch suppression off. Other fault codes never suppress anything:
-they are reported by `luxpower_watch.py`, and any active event is named as context on a heartbeat
+they are reported by `bin/watch.py`, and any active event is named as context on a heartbeat
 alert. The portal read is the one shared with the watcher
-(`luxpower_watch.portal_active_events()`), so "the fault is open" has a single definition.
+(`luxpower.watch.portal_active_events()`), so "the fault is open" has a single definition.
 
 The suppression degrades toward alerting. A failed portal read may reuse the last successful
 observation while it is younger than three hours, so a transient blip does not flap the alerts off
@@ -73,14 +73,21 @@ percentage points. It is a report, not an enforced write interlock.
 
 A known-fault overlap of at least 1 hour (`>= 1.0 h`) over the operating day
 also marks the day `FAULTED` even when the SoC sensor moves, and `notes`
-carries the overlap hours and contributing portal event IDs.
+carries the overlap hours and contributing portal event IDs. Days also fail
+closed as `FAULTED` when any required energy series (`SOLAR`, `CONSUMPTION`,
+`EXPORT`, `IMPORT`) is empty, when `home_consumption` is held for `>= 50%` of
+the day, when SQLite `soc_history` lacks a fresh `OK` poll near the 15:30
+checkpoint, or when a pass only recorded `API_TIMEOUT_FALLBACK` (`#57`, `#58`,
+`#85`).
 
-**Parser-version filter:** `stage1_gate()` accepts rows stamped with the current
-forecast-parser version (`is_current_forecast_parser`, currently v3), so the old
-v2-versus-v3 mismatch no longer rejects qualifying days; rows stamped v1 or blank
-still do not qualify. A passing number without a healthy battery, valid data and
-explicit approval is not a write authorisation. Shadow rows live in separate
-tables and do not count.
+**Parser & grading cohort filter:** `stage1_gate()` accepts only `MEASURED` rows
+stamped with **both** the current forecast-parser version
+(`is_current_forecast_parser`, `FORECAST_PARSER_VERSION = 3`) and the current
+grading ruleset (`is_current_grading_version`, `GRADING_VERSION = 3` for Option A
+full bill-delta cash grading, `#121`/`#123`); rows stamped with earlier parser or
+grading versions (or blank) are excluded and reported in the gate summary. A
+passing number without a healthy battery, valid data and explicit approval is not
+a write authorisation. Shadow rows live in separate tables and do not count.
 
 ## Return to service: owner decision, not automatic recovery
 

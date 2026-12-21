@@ -21,7 +21,10 @@ sensors.
   `CHARGE_SEARCH_STEP_KWH` (`0.1 kWh`) steps up to the inverter's AC window limit
   (`3 h × INVERTER_MAX_POWER_W = 9.0 kWh` AC) over the full `02:00`–`02:00` operating day
   to find the smallest charge that keeps battery energy above `MIN_BUFFER_PERCENT`
-  (`20.0%`). During active AC charging (`target_charge > 0`), off-peak `02:00`–`05:00`
+  (`20.0%`). The published inverter charge window starts at `02:05`
+  (`AC_CHARGE_START_OFFSET_MINUTES = 5`, `#64`) so Pass 1 running at `02:00` sits outside
+  the active AC-charge window and never triggers Stage 2 window-internal write blocks.
+  During active AC charging (`target_charge > 0`), off-peak `02:00`–`05:00`
   house load is supplied via grid pass-through; when AC charging is disabled
   (`target_charge == 0`), the battery serves `02:00`–`05:00` load. Pass 1 then simulates
   the virtual battery trajectory to the `15:30` checkpoint (`expected_soc_1530`, from
@@ -34,7 +37,8 @@ sensors.
   on sunny days with an unavoidable post-saturation overnight shortfall it caps off-peak
   charging at the smallest target that eliminates avoidable morning deficits rather than
   importing redundant overnight grid energy. `arbitrage_viable` is computed via
-  `is_arbitrage_profitable()` in both Pass 1 and Pass 2.
+  `is_arbitrage_profitable()` in both Pass 1 and Pass 2, and Pass 1 emits the day-ahead
+  Option A `expected_bill_delta_gbp` on both `record` (`optimizer_history`) and `plan`.
 - **Pass 2 (`PASS_2_EVENING`, 15:30 local):** Validates that the morning twin
   (`virtual_soc_1530`) is present and stamped for the current operating day; if missing or
   stale, Pass 2 degrades safely (`DRY_RUN_DEGRADED_NO_TWIN` / `EXECUTED_DEGRADED_NO_TWIN`,
@@ -43,8 +47,9 @@ sensors.
   compares `virtual_soc_1530` against the live physical SoC (`sensor.luxpower_battery_soc`),
   computes `feasible` from `16:00`–`02:00` net evening coverage above the `20%` buffer,
   emits `export_worthwhile` on the plan artifact, sizes advisory `export_target_watts`
-  (capped at `INVERTER_MAX_POWER_W = 3000 W`), leaves `target_cutoff_soc = None` (so
-  `sensor.luxpower_optimizer_target_soc` keeps its morning meaning all day), and records
+  (capped at `INVERTER_MAX_POWER_W = 3000 W`), aligns `estimated_savings_gbp` onto
+  grid-side AC charge units (`exportable_kwh / ETA_CHARGE`), leaves `target_cutoff_soc = None`
+  (so `sensor.luxpower_optimizer_target_soc` keeps its morning meaning all day), and records
   stateful floor-aware `virtual_soc_end_of_day` (clamped at physical `0.0%`).
 
 ## 2. Policy Constants & Hardware Assumptions
@@ -56,13 +61,14 @@ sensors.
 | `FORCED_DISCHARGE_MIN_SOC_PERCENT` | `25.0%` | Commanded forced-discharge floor (`20%` safety floor + `5%` forecast-error margin). A future Stage 2 executor must refuse to command any discharge limit below this regardless of arithmetic. |
 | `ETA_CHARGE` / `ETA_DISCHARGE` | `0.94` / `0.92` | One-way battery charge and discharge efficiencies (`ETA_RTL = 0.8648`). |
 | `INVERTER_MAX_POWER_W` | `3000.0 W` | Maximum inverter charge/discharge power cap. |
+| `AC_CHARGE_START_OFFSET_MINUTES` | `5` (`02:05`) | Off-peak AC charge start offset (`charge_window.start = "02:05"`, `#64`) so Pass 1 at `02:00` sits outside the active charge window for Stage 2 interlocks. |
 | `DRIFT_THRESHOLD_PCT` | `5.0%` | Absolute 15:30 SoC drift threshold that triggers Pass 2 recalibration and aligns with the Stage 1 exit gate. |
 | `MIN_EXPORTABLE_KWH` | `0.5 kWh` | Minimum surplus below which peak export is not attempted. |
 
 Policy floors are software constraints, not proof of a hardware BMS cut-off or
 replacement-bank usable capacity.
 
-## 3. Priority Hierarchy: Spend Before Payout
+## 3. Priority Hierarchy & Cash Metrics: Spend Before Payout
 
 The planning engine prioritizes **minimizing peak grid import spend** above
 **maximizing peak export payout**:
@@ -83,8 +89,20 @@ The planning engine prioritizes **minimizing peak grid import spend** above
 
    $$(T_{\text{export\_peak}} \cdot \eta_{\text{RTL}}) > T_{\text{import\_offpeak}}$$
 
-   Both Pass 1 and Pass 2 price arbitrage via `arbitrage_savings_gbp()` using
-   `ETA_RTL`; negative spreads are reported as real losses, never clamped to zero.
+   Both Pass 1 (`required_grid_charge`) and Pass 2 (`exportable_kwh / ETA_CHARGE`)
+   price arbitrage via `arbitrage_savings_gbp()` in grid-side AC kWh using `ETA_RTL`;
+   negative spreads are reported as real losses, never clamped to zero.
+
+3. **Option A Full Operating-Day Bill-Delta Cash Metric (`#123`, Schema v8, [ADR-0005](adr/0005-option-a-bill-delta-and-grading-cohorts.md)):**
+   Grading (`trial_log.py` and `post_analysis.py`) evaluates realised financial performance
+   over the full operating day (`02:00 D` → `02:00 D+1`, stepped in 1-hour UTC intervals
+   mapped to `Europe/London` local hours so 23h spring-forward and 25h fall-back DST days
+   are exact) via `common.compute_operating_day_bill_delta()`:
+   - **`actual_bill_gbp`:** Observed net grid bill $\sum_h (\text{imp}_h \cdot T_{\text{imp},h} - \text{exp}_h \cdot T_{\text{exp},h}) / 100$.
+   - **`baseline_bill_gbp`:** "No-battery / solar-only" counterfactual where each hour imports $\max(0, L_h - S_h)$ and exports $\max(0, S_h - L_h)$ at that hour's Flux band.
+   - **`bill_delta_gbp`:** `baseline_bill_gbp - actual_bill_gbp` (positive = savings), written to `actual_cash_gbp` (`trial_log`) and `realized_gbp` (`post_analysis`).
+   - **`expected_bill_delta_gbp`:** Day-ahead expectation computed on the identical 24h solar-only counterfactual by `planner.estimate_operating_day_bill()` in `PASS_1_MORNING` (stored on `optimizer_history`, `trial_log`, and `post_analysis`).
+   - **Apples-to-apples variance & fail-closed nulls:** `cash_err_gbp = bill_delta_gbp - expected_bill_delta_gbp` and `realization_ratio = bill_delta_gbp / expected_bill_delta_gbp`. If any of the 4 energy series (`SOLAR`, `CONSUMPTION`, `IMPORT`, `EXPORT`) is empty, `bill_delta_gbp` is `None`; for pre-v8 history rows lacking `expected_bill_delta_gbp`, `cash_err_gbp` and `realization_ratio` remain `None` rather than mixing arbitrage-only expectations with full bill-delta actuals.
 
 ## 4. Pass 2 SoC Drift Calibration
 
@@ -101,22 +119,37 @@ In `PASS_2_EVENING` (`planner.plan_pass2()` / `optimizer._run_pass2()`):
 
 ## 5. Tariffs & Environment Overrides
 
-Active Octopus Flux rates are resolved deterministically by
-`optimizer.get_live_tariffs()` → `planner.resolve_tariffs()` using:
+Active 6-band Octopus Flux rates (GSP `_H` Southern England, inc. VAT, verified via the
+Octopus Energy public API `FLUX-IMPORT-23-02-14` & `FLUX-EXPORT-23-02-14`) are resolved
+deterministically by `optimizer.get_live_tariffs()` → `planner.resolve_tariffs()` and
+mapped per local hour via `flux_rates_for_hour()`:
 
-1. **Date-tiered schedule (`OCTOPUS_FLUX_SCHEDULE`):** Selects the active tier in
-   `src/luxpower/planner.py` (mirrored in `src/luxpower/common.py` for trial scoring
-   and post-analysis) based on the operating date.
-2. **Optional runtime environment overrides:** `IMPORT_TARIFF_OFFPEAK_P`,
-   `EXPORT_TARIFF_PEAK_P`, and `IMPORT_TARIFF_PEAK_P` override the corresponding
-   schedule fields (in `p/kWh`) when set in the process environment.
+1. **Date-tiered 6-band schedule (`OCTOPUS_FLUX_SCHEDULE` / `common.FLUX_SCHEDULE`):**
+   Selects `PRE_OCT_19_2026` or `POST_OCT_19_2026` based on `TARIFF_TRANSITION_DATE`
+   (`2026-10-19`):
 
-## 6. Solar Forecast Parsing, Fallback & Calibration
+   | Band (local `Europe/London`) | `PRE_OCT_19_2026` (p/kWh) | `POST_OCT_19_2026` (p/kWh) |
+   |---|---|---|
+   | Import off-peak (`02:00–05:00`) | `14.608` | `16.088` |
+   | Import day (`05:00–16:00`, `19:00–02:00`) | `24.337` | `26.645` |
+   | Import peak (`16:00–19:00`) | `34.076` | `37.203` |
+   | Export off-peak (`02:00–05:00`) | `4.744` | `4.696` |
+   | Export day (`05:00–16:00`, `19:00–02:00`) | `10.078` | `11.060` |
+   | Export peak (`16:00–19:00`) | `29.005` | `30.164` |
 
-- **Parser versioning (`FORECAST_PARSER_VERSION = 3`):** Defined once in
-  `src/luxpower/common.py` and re-exported by `src/luxpower/optimizer.py` so the
-  planner, solar calibration, and Stage 1 exit gate always agree on which rows are
-  comparable.
+2. **Optional runtime environment overrides (in `p/kWh`):** `IMPORT_TARIFF_OFFPEAK_P`,
+   `IMPORT_TARIFF_DAY_P`, `IMPORT_TARIFF_PEAK_P`, `EXPORT_TARIFF_OFFPEAK_P`,
+   `EXPORT_TARIFF_DAY_P`, and `EXPORT_TARIFF_PEAK_P` override the corresponding
+   schedule fields when set in the process environment.
+
+## 6. Solar Forecast Parsing, Fallback, Calibration & Grading Cohorts
+
+- **Parser & grading versioning (`FORECAST_PARSER_VERSION = 3`, `GRADING_VERSION = 3`):**
+  Defined once in `src/luxpower/common.py` (with `is_current_forecast_parser()` and
+  `is_current_grading_version()`) and re-exported by `src/luxpower/optimizer.py` so the
+  planner, solar calibration, preflight, and Stage 1 exit gate always agree on which rows
+  belong to the current cohort without mixing pre-v7 (`v1`), arbitrage-only (`v2`), and
+  Option A bill-delta (`v3`) trial rows.
 - **Per-plane EW filtering (`parse_forecast_entries()`):** Forecast.Solar returns
   multiple dates and Home Assistant config entries. Parser v3 filters stamps to the
   requested local day, prefers integrated `wh_period` over `watts` (deriving `dt_hours`
@@ -133,11 +166,14 @@ Active Octopus Flux rates are resolved deterministically by
   is empty, it raises `ForecastGroupConfigError`. See
   [ADR-0002](adr/0002-fail-closed-ew-forecast-fallback.md).
 - **Rolling solar calibration (`solar_calibration_factor()`):** Computes the median
-  `actual_solar_kwh / expected_solar_kwh` ratio over up to the latest
-  `SOLAR_FACTOR_MAX_DAYS` (`14`) qualifying `trial_log` rows stamped with the current
-  parser version, excluding `NO_PASS1_ROW`, `FAULTED` rows, and near-zero forecasts or
-  actuals (`expected <= 0.5` or `actual <= 0.05`). Defaults to `1.0` below
-  `SOLAR_FACTOR_MIN_DAYS` (`3`) usable days and clamps to `[0.6, 1.8]`.
+  `actual_solar_kwh / expected_solar_raw_kwh` ratio (regressing against the raw
+  uncalibrated forecast, with pre-v7 rows dividing out their prior
+  `solar_calibration_factor` so feedback converges to true bias $r$ rather than
+  $\sqrt{r}$, `#55`) over up to the latest `SOLAR_FACTOR_MAX_DAYS` (`14`) qualifying
+  `trial_log` rows stamped with the current parser version, excluding `NO_PASS1_ROW`,
+  `FAULTED` rows, and near-zero forecasts or actuals (`expected <= 0.5` or
+  `actual <= 0.05`). Defaults to `1.0` below `SOLAR_FACTOR_MIN_DAYS` (`3`) usable days
+  and clamps to `[0.6, 1.8]`.
 
 ## 7. Historical Load Profiling
 

@@ -24,5 +24,6 @@ Consult this checklist during **Step 1 (Planning)** and again during **Step 4 (F
 ## 5. Rollback, Fixture & Upstream Promotion Risks
 - Is `tests/fixtures/planner_golden.json` untouched (`tests/test_fixture_integrity.py`)?
 - Is every new tracked `.py`/`.sh` file classified in `tests/repo_boundary_allowlist.json`?
+- **Docs & contract sync (`tests/test_doc_sync.py`):** If `SCHEMA_VERSION`, `GRADING_VERSION`, `FORECAST_PARSER_VERSION`, tariff env overrides, planner constants, or `bin/*.py` entry points changed, have active docs (`README.md`, `deploy/README.md`, `docs/`) been updated in the same commit?
 - Does the diff avoid unrelated edits/reformatting that would cause rebase conflicts against `upstream/main`?
 - If deployed and reverted via `git revert`, does it leave behind any irreversible schema or state mutation?
