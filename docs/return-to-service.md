@@ -273,8 +273,9 @@ Source facts: `AGENTS.md`, `README.md`, `src/luxpower/db.py`,
   skipped frozen-SoC test in the pytest gate is still skipped or unparked
   before deploy]`); `test_repo_boundary.py` prints `ALL BOUNDARY CHECKS PASSED`.
 - `db.py migrate` prints:
-  `/opt/data/scripts/logs/luxpower.db: schema v5 (expected v5)`
-  (`SCHEMA_VERSION = 5` in `src/luxpower/db.py`).
+  `/opt/data/scripts/logs/luxpower.db: schema v8 (expected v8)`
+  (`SCHEMA_VERSION = 8` in `src/luxpower/store/migrations.py`, re-exported from
+  `src/luxpower/db.py`).
 - `bin/verify_daily_catchup.py` exits `0` (or only flags daily jobs that have
   not reached their scheduled time yet today).
 - `bin/trial_preflight.py` must print `PREFLIGHT OK 9/9` before Stage 5 is
@@ -285,9 +286,9 @@ Source facts: `AGENTS.md`, `README.md`, `src/luxpower/db.py`,
 - If `pytest` or `test_repo_boundary.py` fails in the worktree, **do not
   deploy** to `/opt/data/scripts`. Fix the failing code or allowlist entry in
   the worktree first.
-- If `db.py migrate` reports a schema version higher than `4`, or fails with
-  SQLite lock/error: stop, do not run any jobs, and restore from the backup
-  taken in step 2.
+- If `db.py migrate` reports a schema version higher than `SCHEMA_VERSION` (`8`),
+  or fails with SQLite lock/error: stop, do not run any jobs, and restore from
+  the backup taken in step 2.
 
 ### How to undo
 
@@ -302,13 +303,14 @@ Source facts: `AGENTS.md`, `README.md`, `src/luxpower/db.py`,
 
 ## Stage 5: Resume scheduled jobs in dependency order
 
-Source facts: `README.md` ("Scheduled jobs", all 17 jobs),
+Source facts: `README.md` ("Scheduled jobs", 14 solar jobs in `config/schedule.json`),
 `tests/repo_boundary_allowlist.json`, `src/luxpower/verify_daily_catchup.py`,
 `src/luxpower/optimizer.py`, `src/luxpower/trial_log.py`,
 `src/luxpower/post_analysis.py`.
 
-Resume or verify jobs in `/opt/data/cron/jobs.json` in the four tiers below. Do
-not resume Tier 4 until Stages 1-4 are complete.
+Resume or verify jobs in dependency order below (`jobs_override.json` in standalone
+Docker, or `/opt/data/cron/jobs.json` on the legacy host; Tier 1 non-solar shims apply
+only to the legacy host deployment). Do not resume Tier 4 until Stages 1-4 are complete.
 
 ### What you do (dependency order)
 
@@ -352,12 +354,13 @@ not resume Tier 4 until Stages 1-4 are complete.
     from Tier 4); read-only display publish.
 
 **Tier 4 — Two-pass dry-run optimizer and trial/post-pass consumers (after 24 h
-liveness proof and schema v5)**
+liveness proof and schema v8)**
 13. `luxpower_sim_pass1.sh` (`02:00 daily`, job `3b8531604bb2`, runs
     `bin/optimizer.py PASS_1_MORNING`): resume **before** Pass 2 and Trial Log.
-    Requires live physical SoC (`ha_sync.py`), schema v5 (`expected_soc_1530`, `expected_export_effective_kwh`),
-    and `trial_log` for `solar_calibration_factor()`. Remains **dry-run** (no
-    `--execute`).
+    Requires live physical SoC (`ha_sync.py`), schema v8 (`expected_soc_1530`,
+    `expected_export_effective_kwh`, `expected_solar_raw_kwh`, `grading_version`,
+    `expected_bill_delta_gbp`, `bill_delta_gbp`), and `trial_log` for
+    `solar_calibration_factor()`. Remains **dry-run** (no `--execute`).
 14. `luxpower_sim_pass2.sh` (`15:30 daily`, job `cad8602a8489`, runs
     `bin/optimizer.py PASS_2_EVENING`): depends on Pass 1's
     `virtual_battery_state.virtual_soc_1530` and live 15:30 physical SoC.
@@ -444,25 +447,28 @@ Source facts: `src/luxpower/trial_log.py`, `src/luxpower/fault_window.py`,
 
 **On any `FAULTED` row** (left in place or re-checked on a swap/overlap day):
 - `data_quality` = `'FAULTED'`.
-- Raw measurements preserved: `expected_solar_kwh`, `actual_solar_kwh`,
-  `expected_soc_1530`, `actual_soc_1530`, `expected_export_kwh`,
-  `actual_export_kwh_peak`, `actual_export_total_kwh`,
-  `export_outside_peak_kwh`, `expected_savings_gbp`, `actual_cash_gbp`,
+- Raw measurements preserved: `expected_solar_kwh`, `expected_solar_raw_kwh`,
+  `actual_solar_kwh`, `expected_soc_1530`, `actual_soc_1530`, `expected_export_kwh`,
+  `actual_export_kwh_peak`, `actual_export_total_kwh`, `export_outside_peak_kwh`,
+  `expected_savings_gbp`, `expected_bill_delta_gbp`, `actual_bill_gbp`,
+  `baseline_bill_gbp`, `bill_delta_gbp`, `actual_cash_gbp`,
   `peak_import_kwh`, `min_soc_evening`, `floor_breach` (NULL when
   `min_soc_evening` is NULL), `ac_charge_action_expected`,
-  `forecast_parser_version`, `soc_liveness`.
+  `forecast_parser_version`, `grading_version`, `soc_liveness`.
 - `notes` carries the reason(s): e.g. `SOC_FROZEN`, `SOC_MISSING`,
-  `SOC_UNSCORED`, `NO_PASS1_ROW`, `NO_PASS2_ROW`, and/or the fault-window text
+  `SOC_UNSCORED`, `NO_PASS1_ROW`, `NO_PASS2_ROW`, `API_TIMEOUT_FALLBACK`,
+  `EMPTY_*_SERIES`, `CONSUMPTION_HELD`, `SOC_1530_*`, and/or the fault-window text
   `W000 <X.X>h in day (#<event_id>, ...)` (or `PORTAL_UNREADABLE: ...`).
 - Derived judgements **NULL by design** (`src/luxpower/trial_log.py`):
-  `solar_err_pct`, `soc_err_pts`, `export_err_pct`, `cash_err_gbp`,
-  `forecast_ok`, `stage1_gate`.
+  `solar_err_pct`, `soc_err_pts`, `export_err_pct`, `expected_export_effective_kwh`,
+  `export_err_effective_pct`, `cash_err_gbp`, `forecast_ok`, `stage1_gate`.
 
 **On the first clean post-replacement `MEASURED` row (`D1`):**
 - `data_quality` = `'MEASURED'`.
 - `soc_liveness` starts with `MEASURED:` (with `> 1` distinct value over the
   day).
-- `forecast_parser_version` = `'3'` (`FORECAST_PARSER_VERSION = 3`).
+- `forecast_parser_version` = `'3'` (`FORECAST_PARSER_VERSION = 3`) and
+  `grading_version` = `3` (`GRADING_VERSION = 3`).
 - `notes` is empty (or contains only non-fault hold tags, never
   `NO_PASS1_ROW`, `NO_PASS2_ROW`, `SOC_FROZEN`, `SOC_MISSING`, `SOC_UNSCORED`,
   `W000 ...h in day`, or `PORTAL_UNREADABLE`).
@@ -470,15 +476,17 @@ Source facts: `src/luxpower/trial_log.py`, `src/luxpower/fault_window.py`,
   and `forecast_ok` = `1` (`True`) if `abs(soc_err_pts) <= 5.0` else `0`.
 - Fields **NULL by design** on a `MEASURED` row:
   - `stage1_gate` in the `trial_log` table is **always NULL** (`evaluate()`
-    never writes it; `report()` computes the `N/4` verdict dynamically from
-    `stage1_gate()`).
+    never writes it; `report()` computes the `ok/considered` verdict dynamically
+    from `stage1_gate()`).
   - `export_err_pct` is NULL if `expected_export_kwh` is NULL or `0.0`.
   - `solar_err_pct` is NULL if `expected_solar_kwh` is NULL or `0`.
-  - `expected_savings_gbp` and `cash_err_gbp` are NULL if neither Pass 1 nor
-    Pass 2 recorded `estimated_savings_gbp`.
-- Gate output on stdout: `stage1_gate: N/4 days within 5 pts (considering M: ...)`
-  where `M` only counts `MEASURED` parser-v3 rows (`GATE_DAYS = 4`, need not
-  be consecutive). Remember: even `4/4` is advisory, not Stage 2 write
+  - `expected_savings_gbp` is NULL if neither Pass 1 nor Pass 2 recorded
+    `estimated_savings_gbp`; `cash_err_gbp` is NULL if `expected_bill_delta_gbp`
+    (from Pass 1) or any of the four required HA energy series is absent.
+- Gate output on stdout: `stage1_gate: <ok>/<considered> days within 5 pts (gate needs 4) (considering <considered>: ...)`
+  where `<considered>` only counts `MEASURED` rows stamped with **both**
+  `forecast_parser_version = '3'` and `grading_version = 3` (`GATE_DAYS = 4`,
+  need not be consecutive). Remember: even `4/4` is advisory, not Stage 2 write
   authorisation.
 - `D1` (the earliest `MEASURED` row for `hanchu-2-2026-11`) and the Stage 1 gate
   verdict come from preflight check 8 (`counting`) in `bin/trial_preflight.py`.
@@ -531,8 +539,8 @@ leaving half-written state in SQLite, JSON artifacts, or cron.
   `luxpower_sim_pass2.sh`, and `luxpower_trial_log.sh` disabled (or dry-run
   passes explicitly parked per owner decision).
 - `PYTHONPATH=src /opt/data/venvs/luxpower-tests/bin/python src/luxpower/db.py version`
-  prints the expected integer version (`v4`) with no SQLite corruption or
-  uncommitted lock error.
+  prints the expected integer version (`v8` / `SCHEMA_VERSION`) with no SQLite
+  corruption or uncommitted lock error.
 - `sqlite3 /opt/data/scripts/logs/luxpower.db "PRAGMA integrity_check;"`
   returns `ok`.
 - No inverter settings were modified (verify with read-only

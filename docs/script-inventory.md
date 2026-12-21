@@ -1,41 +1,34 @@
-# Script inventory and repository boundary (P-37)
+# Script inventory and repository boundary (P-37 / standalone container)
 
-This directory is a **deploy target**, not a single system. Hermes cron runs
-17 jobs from 16 scripts here (19 Nov 2026), belonging to the LuxPower
-optimizer and other home infrastructure. Until P-37 that boundary was not
-documented, and the refactoring round (R1-R7) could not see it because it
-asked "is this code good?", never "is this code part of this system?".
+This repository owns **only the standalone LuxPower solar optimizer and monitoring
+system**. In the legacy `/opt/data/scripts` deployment it shared a directory with
+non-solar home-infrastructure shims; those shims were retired from this repository
+in Phase 1 (`#5`) and stay on the host under `/opt/data/ops/` and
+`/opt/data/nextcloud-tools/` (see [deployment architecture](deployment-architecture.md)).
 
-`tests/test_repo_boundary.py` now enforces the answer. Every tracked `.py`/`.sh` must be reachable
-by import from a cron entry point or classified in `tests/repo_boundary_allowlist.json` with a role
-and an owner. Drift fails in both directions: a cron job pointing at a file this repo no longer has,
-and a file nothing runs or owns.
+`tests/test_repo_boundary.py` enforces the boundary on every PR: every tracked
+`.py`/`.sh` must be classified in `tests/repo_boundary_allowlist.json` with a role
+and owner, and every scheduled job in `config/schedule.json` must resolve inside
+this repository. Drift fails in both directions.
 
-## Cron-deployed (the reason this matters)
+## Scheduled contract (`config/schedule.json` & `config/crontab`)
 
-The scheduler's contract is the README's "Scheduled jobs" table, which
-`tests/test_readme_jobs.py` fails if it drifts from `/opt/data/cron/jobs.json`,
-and the job store itself for ids, schedules and enabled state. This document
-records the boundary instead: which scripts belong to which system.
+The scheduler's source of truth is `config/schedule.json` (rendered to
+`config/crontab` for `supercronic` via `bin/job_runner.py --render-crontab` and
+enforced against `README.md`'s "Scheduled jobs" table by
+`tests/test_readme_jobs.py`). Runtime job pausing lives in host-mounted
+`jobs_override.json`.
 
-| domain | scripts |
+| Domain | Scripts in this repository |
 |---|---|
-| optimizer (solar) | `luxpower_sim_pass1.sh`, `luxpower_sim_pass2.sh`, `luxpower_trial_log.sh`, `bin/watch.py`, `bin/ha_sync.py`, `bin/trial_heartbeat.py`, `bin/optimizer.py`, `bin/trial_log.py`, `bin/shadow_forecast.py`, `forecast_plane_probe_daily.sh`, `forecast_daily_review.sh`, `bin/charts.py`, `bin/post_analysis.py`, `kitchen_solar_publish.sh`, `bin/verify_daily_catchup.py` (manual gate, no job) |
-| home-infra (shims) | `backup_watchdog.py`, `container_update_check.py`, `container_log_watchdog.py`, `bin/sync_nextcloud_log.py` |
+| Scheduled solar jobs (`config/schedule.json`, 14 jobs) | `bin/ha_sync.py`, `bin/solar_page.py`, `bin/watch.py`, `bin/trial_heartbeat.py`, `bin/forecast_plane_probe.py`, `bin/optimizer.py` (Pass 1 & Pass 2), `bin/trial_log.py`, `bin/shadow_forecast.py`, `bin/forecast_daily_review.py`, `bin/verify_daily_catchup.py`, `bin/charts.py`, `bin/post_analysis.py` (morning & evening) |
+| Container runtime & operator CLIs (`bin/`) | `bin/entrypoint.py`, `bin/job_runner.py`, `bin/status_server.py`, `bin/trial_preflight.py` |
+| Legacy cron shell wrappers (root `*.sh`) | `luxpower_sim_pass1.sh`, `luxpower_sim_pass2.sh`, `luxpower_trial_log.sh`, `forecast_plane_probe_daily.sh`, `forecast_daily_review.sh`, `kitchen_solar_publish.sh`, `verify_daily_catchup_daily.sh` |
 
-The home-infrastructure entries are **shims**: Hermes cron resolves a job's
-`script` inside this directory and rejects a target or symlink outside it. The
-original filenames, schedules and delivery targets stay unchanged;
-`runpy.run_path(..., run_name="__main__")` forwards arguments, stdout, stderr
-and exit status, and a missing target fails loudly. The logic lives in
-`/opt/data/ops/` and `/opt/data/nextcloud-tools/`, not here.
+The 09:00 `bin/shadow_forecast.py` job also runs the read-only P-60 live Open-Meteo
+comparison described in [forecast-live-shadow.md](forecast-live-shadow.md).
 
-Prompt-only jobs - the daily kanban review and the Nextcloud log reviews - run
-no script here and are out of scope. The 09:00 shadow forecast job also runs the
-read-only P-60 live Open-Meteo comparison described in
-[forecast-live-shadow.md](forecast-live-shadow.md).
-
-## Extracted — `/opt/data/ops/` (its own local git repo)
+## Extracted — `/opt/data/ops/` (its own local git repo, removed from this repo in `#5`)
 
 - `backup_watchdog.py` — local and Nextcloud backup health checks.
 - `container_log_watchdog.py` — CrowdSec stdout and NPM access-log freshness (P-53), unchanged.
@@ -71,24 +64,38 @@ All are stdlib-only with no imports from this repo, which is why the move needed
 
 ## Libraries, entry points, and tools staying here
 
-- **Entry points (`bin/`):** thin cron shims (`watch.py`, `ha_sync.py`, `optimizer.py`,
-  `trial_log.py`, `trial_heartbeat.py`, `shadow_forecast.py`, `charts.py`,
-  `sync_nextcloud_log.py`, `forecast_plane_probe.py`,
-  `forecast_daily_review.py`) and `verify_daily_catchup.py` (manual store gate;
-  no cron job, the one-shot job was removed).
-- **Libraries (`src/luxpower/`):** `planner.py` (pure deterministic planner math),
-  `optimizer.py` (planner I/O orchestration), `common.py` (history/tariff
-  primitives and re-exports), `logging.py` (structured JSONL run log), `clients/portal.py`
-  (read-only LuxPower portal client), `clients/kiosk_ssh.py` (atomic kiosk SSH HTML publisher),
-  `db.py` / `store/*` (modular SQLite store + CLI), `trial_log.py` (trial harness), `ha.py` (consolidated HA env/REST/history/MQTT),
-  `ha_sync.py`, `watch.py`, `trial_heartbeat.py`, `shadow_forecast.py`, `forecast_live_shadow.py`,
-  `forecast_plane_probe.py`, `forecast_daily_review.py`, `charts.py`,
-  `verify_daily_catchup.py` (manual store gate).
-- **CLI tools (`tools/`):** write-path probes (`probe_write_path.py`,
+- **Entry points (`bin/` — 16 scripts):**
+  - Container runtime & operator CLIs: `entrypoint.py`, `job_runner.py`,
+    `status_server.py`, `trial_preflight.py`.
+  - Scheduled solar jobs: `ha_sync.py`, `solar_page.py`, `watch.py`,
+    `trial_heartbeat.py`, `forecast_plane_probe.py`, `optimizer.py`,
+    `trial_log.py`, `shadow_forecast.py`, `forecast_daily_review.py`,
+    `verify_daily_catchup.py` (`09:40 daily`), `charts.py`, `post_analysis.py`.
+- **Libraries (`src/luxpower/`):**
+  - Core planner & runtime: `planner.py` (pure deterministic planner math),
+    `optimizer.py` (planner I/O orchestration), `common.py` (history/tariff/bill-delta
+    primitives and re-exports), `config.py` (env-driven path/config resolution),
+    `logging.py` (structured JSONL run log), `alerts.py` (alert stream + HA notify/webhook),
+    `entrypoint.py`, `job_runner.py`, `status_server.py`.
+  - Store & external clients: `db.py` / `store/*` (`connection.py`, `migrations.py`,
+    `writers.py`, `queries.py`, `legacy_import.py`), `ha.py`,
+    `clients/portal.py` (read-only LuxPower portal client),
+    `clients/kiosk_ssh.py` (atomic kiosk SSH HTML publisher), `wmanage_readonly.py`.
+  - Telemetry, forecasts, grading & reporting: `ha_sync.py`, `watch.py`,
+    `fault_window.py`, `trial_heartbeat.py`, `trial_log.py`, `post_analysis.py`,
+    `preflight.py`, `shadow_forecast.py`, `forecast_live_shadow.py`,
+    `forecast_plane_probe.py`, `forecast_daily_review.py`, `solar_history.py`,
+    `solar_page.py`, `charts.py`, `verify_daily_catchup.py`.
+  - Offline Stage 2 drill & interlocks (read-only / never scheduled):
+    `stage2_executor.py`, `stage2_interlocks.py`, `stage2_rollback.py`.
+- **CLI tools (`tools/`):** owner-approved write-path probes (`probe_write_path.py`,
   `test_write_propagation.py`, `test_forced_discharge_write.py`). The one-off CSV/SQLite
   migration and repair tools were retired in TASK-60 (`docs/archive/retired-tools.md`).
   Non-solar CLI implementations are listed under Extracted above.
-- **Tests (`tests/`):** pytest suites, including the golden planner fixture.
+- **Tests (`tests/`):** offline `pytest` suites, including the golden planner fixture
+  (`tests/fixtures/planner_golden.json`), SHA-256 integrity manifest
+  (`tests/fixture_checksums.sha256`), repo boundary allowlist, and automated doc-sync
+  contract suite (`tests/test_doc_sync.py`).
 
 ## Resolved: `whatsapp-bridge/`
 

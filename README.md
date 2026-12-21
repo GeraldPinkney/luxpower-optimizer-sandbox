@@ -18,9 +18,10 @@ and trial health.
   (`OptimusPrime`, issues in `GeraldPinkney/luxpower-optimizer`). Outage policy and
   return-to-service boundaries live in [outage lifecycle](docs/outage-lifecycle.md)
   and the [return-to-service runbook](docs/return-to-service.md).
-- **Advisory Stage 1 gate:** `stage1_gate()` evaluates recent qualifying days stamped
-  with the current forecast parser version (`is_current_forecast_parser`); it is an
-  advisory input, never an automatic write interlock.
+- **Advisory Stage 1 gate:** `stage1_gate()` evaluates recent qualifying `MEASURED` days
+  stamped with both the current forecast parser version (`is_current_forecast_parser`,
+  v3) and current grading ruleset (`is_current_grading_version`, `GRADING_VERSION = 3`);
+  it is an advisory input, never an automatic write interlock.
 
 ## Planner & Policy Overview
 
@@ -118,5 +119,5 @@ Times are scheduler-local (`Europe/London`), shifting automatically between GMT 
 - [Planner engine, policy & measurement model](docs/planner-and-policy.md) — formulas, floors, tariffs, forecast parsing, load profile, shadow scoring.
 - [Standalone Docker deployment & operations guide](deploy/README.md) & [architecture / cutover runbook](docs/deployment-architecture.md).
 - [Outage lifecycle & boundaries](docs/outage-lifecycle.md), [return-to-service runbook](docs/return-to-service.md), and [control-path evidence](docs/stage2-control-path.md).
-- [Architecture Decision Records (ADRs)](docs/adr/README.md) — container design (`0001`), fail-closed EW forecast fallback (`0002`), JSONL run log (`0003`), external credentials & rotation (`0004`).
+- [Architecture Decision Records (ADRs)](docs/adr/README.md) — container design (`0001`), fail-closed EW forecast fallback (`0002`), JSONL run log (`0003`), external credentials & rotation (`0004`), Option A bill-delta & grading cohorts (`0005`).
 - [Script inventory & repo boundary](docs/script-inventory.md), [agent & workflow brief](AGENTS.md), [dated code reviews](docs/reviews/README.md), and [historical archive](docs/archive/test-conversion-history.md).

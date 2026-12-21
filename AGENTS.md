@@ -41,7 +41,7 @@ uv run pytest -m "not live and not liveseed"
 /opt/data/venvs/luxpower-tests/bin/python tests/test_fixture_integrity.py
 /opt/data/venvs/luxpower-tests/bin/python tests/test_repo_boundary.py
 /opt/data/venvs/luxpower-tests/bin/python -m pytest -q                    # offline-safe by default (pytest.ini excludes live & liveseed)
-/opt/data/venvs/luxpower-tests/bin/python -m pytest -q -m liveseed        # opt-in live-store checks (requires schema >= v6)
+/opt/data/venvs/luxpower-tests/bin/python -m pytest -q -m liveseed        # opt-in live-store checks (requires schema == SCHEMA_VERSION, currently v8)
 /opt/data/venvs/luxpower-tests/bin/python -m pytest -q -m ""              # opt-in full suite (including live & liveseed)
 ```
 *(Production cron runs under `/opt/hermes/.venv/bin/python3` and Linux tests under `/opt/data/venvs/luxpower-tests/bin/python` using `requirements-dev.txt`. Keep production code free of new runtime dependencies.)*
