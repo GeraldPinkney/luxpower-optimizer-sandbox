@@ -297,3 +297,50 @@ def test_guard_fails_closed_on_unknown_tool_or_missing_edit_path():
     assert guard.evaluate({"toolCall": {"name": "write_file", "args": {}}})["decision"] == "force_ask"
     assert guard.evaluate({})["decision"] == "force_ask"
     assert guard.evaluate({"toolCall": "not-a-dict"})["decision"] == "force_ask"
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "cp /tmp/x tests/fixtures/planner_golden.json",
+        "sed -i 's/a/b/' tests/fixtures/planner_golden.json",
+        "rm tests/fixtures/planner_golden.json",
+        "gh api repos/GeraldPinkney/luxpower-optimizer/issues -X POST -f title=hi",
+        "gh repo delete GeraldPinkney/luxpower-optimizer",
+        "python3 - <<'PY'\nprint(open('/opt/data/.luxpower.env').read())\nPY",
+        "printenv LUX_PASS",
+        "cat ~/.ssh/id_ed25519",
+    ],
+)
+def test_guard_denies_wave1_bypass_vectors(cmd, monkeypatch):
+    """#167: block shell fixture edits, upstream gh api/repo writes, py heredocs, and env/SSH secrets."""
+    monkeypatch.delenv("LUXPOWER_ALLOW_FIXTURE_EDIT", raising=False)
+    guard = _load_guard_module()
+    result = guard.evaluate({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}})
+    assert result["decision"] == "deny", f"expected deny for {cmd!r} -> {result}"
+
+
+def test_guard_protects_checksum_manifest_and_gates_sandbox_gh_mutations(monkeypatch):
+    """#167: protect fixture_checksums.sha256 and ask on gh pr ready/close/edit & issue create."""
+    monkeypatch.delenv("LUXPOWER_ALLOW_FIXTURE_EDIT", raising=False)
+    guard = _load_guard_module()
+
+    assert guard.evaluate(
+        {"toolCall": {"name": "write_file", "args": {"Path": "tests/fixture_checksums.sha256"}}}
+    )["decision"] == "deny"
+
+    for cmd in (
+        "gh pr ready 10 -R GeraldPinkney/luxpower-optimizer-sandbox",
+        "gh pr close 10 -R GeraldPinkney/luxpower-optimizer-sandbox",
+        "gh pr edit 10 -R GeraldPinkney/luxpower-optimizer-sandbox --add-label bug",
+        "gh issue create -R GeraldPinkney/luxpower-optimizer-sandbox --title x",
+    ):
+        result = guard.evaluate({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}})
+        assert result["decision"] == "ask", f"expected ask for {cmd!r} -> {result}"
+
+    # Read-only gh api GET remains allowed.
+    get_res = guard.evaluate(
+        {"toolCall": {"name": "run_command", "args": {"CommandLine": "gh api repos/GeraldPinkney/luxpower-optimizer/issues"}}}
+    )
+    assert get_res["decision"] == "allow"
+

@@ -611,3 +611,37 @@ def test_read_parameters_rejects_metadata_only_payload_while_accepting_flat_fixt
     )
     got = client_flat.read_parameters()
     assert got["FUNC_AC_CHARGE"] is True
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "http://eu.luxpowertek.com/WManage/api/login",
+        "https://evil.example/WManage/api/login",
+        "https://luxpowertek.com.evil.example/WManage/api/login",
+        "https://user:pass@eu.luxpowertek.com/WManage/api/login",
+        "ftp://eu.luxpowertek.com/WManage/api/login",
+    ],
+)
+def test_login_rejects_untrusted_relogin_cluster_url(bad_url):
+    """#165: reloginClusterUrl must use https and an allowed luxpowertek.com host."""
+    login_redirect = {
+        "success": True,
+        "needReloginCluster": True,
+        "reloginClusterUrl": bad_url,
+        "plants": [{"inverters": [{"serialNum": "2232005016"}]}],
+    }
+    calls: list[str] = []
+
+    def handler(url, _f, _t, _i):
+        calls.append(url)
+        return login_redirect
+
+    factory, _ = make_opener_factory(handler)
+    client = wm.WManageReadOnlyClient(
+        username="u", password="p", inverter_sn="2232005016", opener_factory=factory
+    )
+    with pytest.raises(wm.WManageProtocolError):
+        client.login()
+    assert len(calls) == 1, f"credentials must never be POSTed to untrusted host {bad_url!r}"
+

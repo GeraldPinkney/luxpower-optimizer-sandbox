@@ -102,6 +102,11 @@ def test_payload_validation():
     ok, reason = sync.runtime_is_usable(payload(soc=101))
     assert not ok and reason == "soc_out_of_range", f"out-of-range SoC is rejected {reason}"
 
+    for bad_soc in (float("nan"), float("inf"), float("-inf")):
+        ok, reason = sync.runtime_is_usable(payload(soc=bad_soc))
+        assert not ok and reason == "soc_out_of_range", f"non-finite SoC {bad_soc!r} must be rejected: {reason}"
+
+
 
 # --- the counter and the alert contract ------------------------------------
 

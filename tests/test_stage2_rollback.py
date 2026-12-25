@@ -878,3 +878,27 @@ def test_stage2_write_boundary_refuses_raw_ungated_changeset_and_forged_token():
         pre_snapshot=initial,
     )
     assert rep.verified_clean is True and rep.reverted is True
+
+
+def test_rollback_drill_removes_journal_on_clean_auto_revert_false(tmp_path):
+    """#169: clean verified write with auto_revert=False must unlink the journal."""
+    initial = load_fixture("wmanage_remote_read_0_127.json")
+    inv = MockInverter(initial)
+    plan = fresh_plan("pass1_dry_run_typical")
+    cs = s2.build_change_set(plan, initial)
+    journal = tmp_path / "clean_no_revert.json"
+
+    rep = s2r.run_rollback_drill(
+        inv.read,
+        cs,
+        plan=plan,
+        writer=inv.write,
+        active_events=[],
+        now=SAFE_NOW,
+        auto_revert=False,
+        journal_path=journal,
+    )
+    assert rep.verified_clean is True
+    assert rep.reverted is False
+    assert not journal.exists(), "journal should be removed when verified_clean is True"
+

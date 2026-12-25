@@ -148,8 +148,11 @@ def review(window=7):
     v3_mae = mean_abs(recent_shadow, "solar_error_pct")
     om_mae = mean_abs([alt_by_day[r["operating_day"]] for r in recent_shadow
                        if r["operating_day"] in alt_by_day], "error_pct")
-    lines.append(f"mean |err| {window}d: v3 {v3_mae:.1f}%"
-                 + (f" vs openmeteo {om_mae:.1f}%" if om_mae is not None else ""))
+    v3_part = f"v3 {v3_mae:.1f}%" if v3_mae is not None else "v3 n/a"
+    lines.append(
+        f"mean |err| {window}d: {v3_part}"
+        + (f" vs openmeteo {om_mae:.1f}%" if om_mae is not None else "")
+    )
     streak = 0
     for r in reversed(recent_shadow):
         if r.get("notes") and "LARGE_MISS" in r["notes"]:
@@ -170,8 +173,14 @@ def main(argv):
         actual = actual_kwh(day)
         history_k = []
         for r in _read(ALT_SCORES_CSV):
-            if r["actual_kwh"] and float(r["actual_kwh"]) > 0.05:
-                history_k.append(float(r["actual_kwh"]) / float(r["ghi_kwh_m2"]))
+            raw_actual = r.get("actual_kwh")
+            raw_ghi = r.get("ghi_kwh_m2")
+            if raw_actual in (None, "") or raw_ghi in (None, ""):
+                continue
+            actual_val = float(raw_actual)
+            ghi_val = float(raw_ghi)
+            if actual_val > 0.05 and ghi_val > 0:
+                history_k.append(actual_val / ghi_val)
         score_alt_day(day, ghi, actual, history_k=history_k)
     print(review())
     return 0

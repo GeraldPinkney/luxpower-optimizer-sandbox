@@ -880,3 +880,37 @@ def test_enforce_interlocks_issues_immutable_approved_changeset_token():
     assert approved.changes == tuple(cs.changes)
     with pytest.raises(AttributeError):
         approved.changes = ()  # type: ignore[misc]
+
+
+@pytest.mark.parametrize("bad_val", [float("nan"), float("inf"), float("-inf")])
+def test_forced_discharge_floor_rejects_non_finite_soc(bad_val):
+    """#166: NaN/inf/-inf must never bypass the 25% forced-discharge floor check."""
+    base_snap = load_fixture("wmanage_remote_read_0_127.json")
+    plan = fresh_plan("pass2_execute")
+    plan["exportable_surplus_kwh"] = 2.0
+    plan["forced_discharge_reserve_soc"] = bad_val
+    cs = s2.build_change_set(fresh_plan("pass2_execute"), base_snap)
+    res = s2i.check_interlocks(plan, cs, active_events=[], now=SAFE_NOW, snapshot=base_snap)
+    assert res.allowed is False
+    assert res.checks["forced_discharge_floor"] is False
+    assert any("finite" in r.lower() for r in res.reasons)
+
+
+def test_cannot_forge_approved_changeset_from_manual_interlock_result_or_crash_unhashable_allowlist():
+    """#169: forged InterlockResult(allowed=True) cannot mint ApprovedChangeSet; unhashable allowlist refuses cleanly."""
+    snapshot = load_fixture("wmanage_remote_read_0_127.json")
+    plan = fresh_plan("pass1_dry_run_typical")
+    cs = s2.build_change_set(plan, snapshot)
+
+    forged = s2i.InterlockResult(
+        allowed=True, reasons=[], checked_at=SAFE_NOW.isoformat(), operating_day=plan["operating_day"], checks={}
+    )
+    with pytest.raises(s2i.InterlockError):
+        s2i.issue_approved_change_set(cs, forged)
+
+    bad_plan = copy.deepcopy(plan)
+    bad_plan["allowlist"] = [{"bad": "dict"}]
+    res = s2i.check_interlocks(bad_plan, cs, active_events=[], now=SAFE_NOW, snapshot=snapshot)
+    assert res.allowed is False
+    assert res.checks["allowlist"] is False
+

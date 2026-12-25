@@ -23,6 +23,7 @@ stale SoC reading. Credential errors (401/403) are not retried.
 
 import datetime
 import json
+import math
 import os
 import sys
 import time
@@ -132,7 +133,7 @@ def runtime_is_usable(data):
         vbat = float(data["vBat"] or 0)
     except (TypeError, ValueError):
         return False, "unparseable"
-    if soc < 0 or soc > 100:
+    if not math.isfinite(soc) or soc < 0 or soc > 100:
         return False, "soc_out_of_range"
     if soc == 0 and vbat == 0:
         return False, "all_zero"

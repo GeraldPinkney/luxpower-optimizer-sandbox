@@ -686,9 +686,9 @@ def upsert_post_analysis(row: dict[str, Any], db_path: str | None = None) -> Non
     con = _conn.connect(target)
     try:
         version = _mig.schema_version(con)
-        if version < 5:
+        if version < 8:
             raise RuntimeError(
-                f"database {target} is schema v{version}, expected at least v5 for post_analysis; "
+                f"database {target} is schema v{version}, expected at least v8 for post_analysis; "
                 "run `python3 -m luxpower.db migrate`"
             )
         _upsert(con, "post_analysis", cols, ("day",), values)

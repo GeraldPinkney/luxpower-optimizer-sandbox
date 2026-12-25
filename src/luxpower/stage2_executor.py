@@ -14,6 +14,7 @@ Strictly offline and dry-run only:
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -186,6 +187,8 @@ def _coerce_soc_percent(
         numeric = float(value)
     except (TypeError, ValueError) as exc:
         raise Stage2ExecutorError(f"{field_name} must be numeric, got {value!r}") from exc
+    if not math.isfinite(numeric):
+        raise Stage2ExecutorError(f"{field_name} must be finite, got {value!r}")
     if numeric < minimum:
         raise SafetyPolicyError(
             f"refusing {field_name}={numeric}% below safety floor {minimum}%"

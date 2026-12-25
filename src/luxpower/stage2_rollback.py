@@ -346,13 +346,6 @@ def execute_approved_drill(
         and post_revert_snapshot is not None
         and not post_revert_diff
     )
-    if journal_written and journal_file is not None and reverted and not post_revert_diff:
-        with contextlib.suppress(OSError):
-            os.unlink(journal_file)
-
-    if saved_exc is not None and raise_on_error:
-        raise saved_exc
-
     revert_error = "; ".join(revert_errors) if revert_errors else None
     verified_clean = (
         write_error is None
@@ -360,6 +353,12 @@ def execute_approved_drill(
         and not post_write_diff
         and (not needs_revert or reverted)
     )
+    if journal_written and journal_file is not None and verified_clean:
+        with contextlib.suppress(OSError):
+            os.unlink(journal_file)
+
+    if saved_exc is not None and raise_on_error:
+        raise saved_exc
 
     return DrillReport(
         pre_snapshot=base_snapshot,

@@ -355,11 +355,11 @@ def test_status_server_error_degraded_and_main_lifecycle(tmp_path, monkeypatch):
     code, body = ss.health_payload(db_path=str(corrupt_db))
     assert code == 503 and body["ok"] is False
 
-    # trial_payload invalid limit -> 400; corrupt DB -> 200 with 0 rows
+    # trial_payload invalid limit -> 400; corrupt DB -> 503 with sanitized error (#170)
     code_t, body_t = ss.trial_payload(db_path=str(corrupt_db), query={"limit": ["bad"]})
     assert code_t == 400 and "error" in body_t
     code_t2, body_t2 = ss.trial_payload(db_path=str(corrupt_db))
-    assert code_t2 == 200 and body_t2["count"] == 0
+    assert code_t2 == 503 and "error" in body_t2 and str(corrupt_db) not in body_t2["error"]
 
     # logs_payload invalid tail, blank lines, non-dict JSON, OSError on read
     code_l, body_l = ss.logs_payload(log_path=str(tmp_path / "none.log"), query={"tail": ["bad"]})
@@ -603,3 +603,29 @@ def test_health_rejects_future_last_good_at_beyond_tolerance_and_allows_minor_sk
     code_skew, body_skew = ss.health_payload(db_path=db_file, now=now)
     assert code_skew == 200
     assert body_skew["ok"] is True
+
+
+def test_trial_and_logs_return_503_on_read_errors(tmp_path, monkeypatch):
+    """#170: DB/log read failures must return 503 Service Unavailable, never 200 with empty arrays."""
+    from luxpower import alerts as _alerts
+    from luxpower import status_server as ss
+
+    db_file = tmp_path / "broken.db"
+    db_file.write_text("not a sqlite database", encoding="utf-8")
+    code_t, body_t = ss.trial_payload(db_path=str(db_file))
+    assert code_t == 503
+    assert "error" in body_t
+    assert str(tmp_path) not in body_t["error"]
+
+    log_file = tmp_path / "unreadable.log"
+    log_file.write_text('{"level":"INFO"}\n', encoding="utf-8")
+
+    def boom(_path):
+        raise OSError("permission denied at /secret/path")
+
+    monkeypatch.setattr(_alerts, "iter_lines_reverse", boom)
+    code_l, body_l = ss.logs_payload(log_path=str(log_file))
+    assert code_l == 503
+    assert "error" in body_l
+    assert "/secret/path" not in body_l["error"]
+
