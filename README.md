@@ -5,6 +5,8 @@ export (`PASS_2_EVENING`) for a LuxPower inverter, compares plans against measur
 Home Assistant history in SQLite (`logs/luxpower.db`), and monitors solar forecasts
 and trial health.
 
+> **New here?** Start with the **[Onboarding Guide](docs/onboarding.md)** for sandbox vs. production layout, end-to-end data flow, a credential-free offline dry-run, CLI/env-var tables, and the domain glossary.
+
 ## Safety & Operating Mode
 
 - **Strictly read-only control plane:** The scheduled optimizer passes produce plan
@@ -116,6 +118,7 @@ Times are scheduler-local (`Europe/London`), shifting automatically between GMT 
 
 ### Documentation Index
 
+- [Contributor onboarding guide](docs/onboarding.md) — sandbox vs. production, data flow, offline dry-run, CLI & env-var reference, domain glossary.
 - [Planner engine, policy & measurement model](docs/planner-and-policy.md) — formulas, floors, tariffs, forecast parsing, load profile, shadow scoring.
 - [Standalone Docker deployment & operations guide](deploy/README.md) & [architecture / cutover runbook](docs/deployment-architecture.md).
 - [Outage lifecycle & boundaries](docs/outage-lifecycle.md), [return-to-service runbook](docs/return-to-service.md), and [control-path evidence](docs/stage2-control-path.md).
