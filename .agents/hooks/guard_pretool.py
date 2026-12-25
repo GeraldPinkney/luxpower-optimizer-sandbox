@@ -38,7 +38,10 @@ _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
 _PYTHON_BIN_RE = re.compile(r"^(?:python(?:\d+(?:\.\d+)*)?|py)(?:\.exe)?$", re.IGNORECASE)
 _SHELL_C_FLAG_RE = re.compile(r"^-[A-Za-z]*c[A-Za-z]*$")
 
-_FIXTURE_PATH_RE = re.compile(r"(?:^|/)tests/fixtures(?:/|$)", re.IGNORECASE)
+_FIXTURE_PATH_RE = re.compile(
+    r"(?:^|/)tests/(?:fixtures(?:/|$)|fixture_checksums\.sha256$)",
+    re.IGNORECASE,
+)
 _UPSTREAM_REPO_RE = re.compile(r"GeraldPinkney/luxpower-optimizer(?![\w-])", re.IGNORECASE)
 _GIT_PUSH_RE = re.compile(r"(?:^|[;&|\s])git(?:\s+-\S+(?:\s+\S+)?)*\s+push\b", re.IGNORECASE)
 _GIT_PUSH_UPSTREAM_RE = re.compile(
@@ -50,14 +53,33 @@ _GIT_REMOTE_UPSTREAM_RE = re.compile(
     re.IGNORECASE,
 )
 _GH_MUTATION_RE = re.compile(
-    r"(?:^|[;&|\s])gh\s+(?:pr\s+(?:create|merge|close|edit|comment)|issue\s+(?:create|close|edit|comment)|project\s+\S+)",
+    r"(?:^|[;&|\s])gh\s+(?:"
+    r"pr\s+(?:create|merge|close|edit|comment|ready|reopen)|"
+    r"issue\s+(?:create|close|edit|comment|reopen|delete)|"
+    r"repo\s+(?:delete|edit|rename|archive|create|fork)|"
+    r"project\s+\S+"
+    r")",
     re.IGNORECASE,
 )
 _GH_APPROVAL_GATE_RE = re.compile(
-    r"(?:^|[;&|\s])gh\s+(?:pr\s+(?:create|merge)|issue\s+close)\b",
+    r"(?:^|[;&|\s])gh\s+(?:"
+    r"pr\s+(?:create|merge|ready|close|edit)|"
+    r"issue\s+(?:create|close)|"
+    r"repo\s+(?:delete|edit|rename|archive|create|fork)"
+    r")\b",
     re.IGNORECASE,
 )
 _GOLDEN_UPDATE_RE = re.compile(r"test_planner_golden\.py\b[^\n;&|]*--update\b", re.IGNORECASE)
+_SHELL_MUTATE_COMMANDS = frozenset({
+    "cp", "mv", "rm", "unlink", "truncate", "chmod", "chown",
+    "touch", "tee", "ln", "install", "dd", "patch",
+})
+_SSH_PRIVKEY_NAMES = frozenset({"id_ed25519", "id_rsa", "id_ecdsa", "id_dsa"})
+_SECRET_ENV_NAME_RE = re.compile(
+    r"^(?:LUX_|HA_TOKEN|DAV_PASS|NEXTCLOUD_|GITHUB_TOKEN|GH_TOKEN|"
+    r".*(?:TOKEN|PASS|PASSWORD|SECRET|API_KEY).*)$",
+    re.IGNORECASE,
+)
 
 _PATCH_FILE_HEADER_RE = re.compile(
     r"^(?:\*\*\*\s+(?:Update|Add|Delete)\s+File:\s*(.+)|"
@@ -67,6 +89,7 @@ _PATCH_FILE_HEADER_RE = re.compile(
 )
 _HEREDOC_START_RE = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 _REDIRECT_PREFIX_RE = re.compile(r"^(?:\d*&?>+|<+|&>|2>&1)+")
+_OUTPUT_REDIRECT_RE = re.compile(r"^(?:\d*&?>+|&>)(.*)$")
 _PYTHON_QUOTED_STR_RE = re.compile(r"""(['"])((?:\\.|(?!\1).)+)\1""")
 _DECISION_SEVERITY = {"allow": 0, "ask": 1, "force_ask": 2, "deny": 3}
 
@@ -82,8 +105,13 @@ def _is_env_secret_file(norm_path: str) -> bool:
     return name == ".env" or name.startswith(".env.") or name.endswith(".env")
 
 
+def _is_ssh_private_key_path(norm_path: str) -> bool:
+    name = posixpath.basename(norm_path.rstrip("/")).lower()
+    return name in _SSH_PRIVKEY_NAMES
+
+
 def _is_secret_path_token(raw_token: str) -> bool:
-    """Return True if a command token references a secret `.env` file or `/secrets` path."""
+    """Return True if a command token references a secret `.env`, `/secrets`, or SSH key path."""
     cleaned = raw_token.strip().strip("'\"")
     cleaned = _REDIRECT_PREFIX_RE.sub("", cleaned).strip().strip("'\"")
     if not cleaned:
@@ -102,7 +130,7 @@ def _is_secret_path_token(raw_token: str) -> bool:
         lower = norm.lower()
         if lower == "/secrets" or lower.startswith("/secrets/") or "/secrets/" in lower:
             return True
-        if _is_env_secret_file(norm):
+        if _is_env_secret_file(norm) or _is_ssh_private_key_path(norm):
             return True
         if "/opt/data/" in lower and ".env" in posixpath.basename(lower):
             return True
@@ -222,21 +250,43 @@ def _extract_command_substitutions(cmd: str) -> list[str]:
     return extracted
 
 
-def _strip_heredocs(cmd: str) -> tuple[str, list[str]]:
+def _is_python_heredoc_line(line: str) -> bool:
+    """Return True if a heredoc-starting shell line invokes a Python interpreter."""
+    prefix = _HEREDOC_START_RE.split(line, maxsplit=1)[0]
+    segs = _split_shell_segments(prefix)
+    if not segs:
+        return False
+    try:
+        tokens = shlex.split(segs[-1])
+    except ValueError:
+        tokens = segs[-1].split()
+    peeled = _peel_wrapper_tokens(tokens)
+    if not peeled:
+        return False
+    head = posixpath.basename(_normalize_path(peeled[0])).lower()
+    return bool(_PYTHON_BIN_RE.match(head))
+
+
+def _strip_heredocs(cmd: str) -> tuple[str, list[str], list[str]]:
     """Strip heredoc body lines so PR/comment text does not false-positive on `.env`/upstream.
 
-    Returns `(cleaned_cmd, extracted_unquoted_heredoc_substitutions)`.
+    Python heredoc bodies are returned separately so secret/mutation checks still
+    inspect executed Python code.
+
+    Returns `(cleaned_cmd, extracted_unquoted_heredoc_substitutions, python_heredoc_bodies)`.
     """
     lines = cmd.splitlines()
     if len(lines) <= 1:
-        return cmd, []
+        return cmd, [], []
 
     out_lines: list[str] = []
     extra_subs: list[str] = []
+    py_bodies: list[str] = []
     idx = 0
     while idx < len(lines):
         line = lines[idx]
         match = _HEREDOC_START_RE.search(line)
+        is_py_heredoc = bool(match) and _is_python_heredoc_line(line)
         out_lines.append(line)
         idx += 1
         if match:
@@ -248,9 +298,13 @@ def _strip_heredocs(cmd: str) -> tuple[str, list[str]]:
                     break
                 body_lines.append(lines[idx])
                 idx += 1
-            if not quoted and body_lines:
-                extra_subs.extend(_extract_command_substitutions("\n".join(body_lines)))
-    return "\n".join(out_lines), extra_subs
+            if body_lines:
+                joined_body = "\n".join(body_lines)
+                if is_py_heredoc:
+                    py_bodies.append(joined_body)
+                if not quoted:
+                    extra_subs.extend(_extract_command_substitutions(joined_body))
+    return "\n".join(out_lines), extra_subs, py_bodies
 
 
 def _split_shell_segments(cmd: str) -> list[str]:
@@ -439,8 +493,11 @@ def _collect_inspectables(cmd: str, *, depth: int = 0) -> list[tuple[str, list[s
     if depth > 5 or not cmd.strip():
         return []
 
-    cleaned, heredoc_subs = _strip_heredocs(cmd)
+    cleaned, heredoc_subs, py_heredoc_bodies = _strip_heredocs(cmd)
     results: list[tuple[str, list[str], bool]] = []
+
+    for py_body in py_heredoc_bodies:
+        results.append((py_body, [], True))
 
     for sub in heredoc_subs + _extract_command_substitutions(cleaned):
         results.extend(_collect_inspectables(sub, depth=depth + 1))
@@ -585,22 +642,140 @@ def _has_secret_access_in_python_code(code: str) -> bool:
     return False
 
 
+def _is_shell_fixture_mutation(non_prose: list[str]) -> bool:
+    """Return True if a tokenized shell command mutates protected fixtures or checksum manifest."""
+    if not non_prose:
+        return False
+    # Check output redirections (e.g. `> tests/fixtures/foo.json` or `>tests/fixture_checksums.sha256`).
+    for idx, tok in enumerate(non_prose):
+        match = _OUTPUT_REDIRECT_RE.match(tok)
+        if not match or tok == "2>&1":
+            continue
+        target = match.group(1).strip()
+        if not target and idx + 1 < len(non_prose):
+            target = non_prose[idx + 1]
+        if target and _FIXTURE_PATH_RE.search(_normalize_path(target)):
+            return True
+
+    head = posixpath.basename(_normalize_path(non_prose[0])).lower()
+    args = non_prose[1:]
+    is_mutator = head in _SHELL_MUTATE_COMMANDS
+    if not is_mutator and head in ("sed", "perl", "ruby"):
+        is_mutator = any(
+            tok == "--in-place"
+            or tok.startswith("--in-place=")
+            or (tok.startswith("-") and not tok.startswith("--") and "i" in tok[1:])
+            for tok in args
+        )
+    if not is_mutator:
+        return False
+    return any(_FIXTURE_PATH_RE.search(_normalize_path(tok)) for tok in args)
+
+
+def _has_secret_env_dump(raw_tokens: list[str], peeled: list[str]) -> bool:
+    """Return True if a command dumps secret environment variables via `printenv` or bare `env`."""
+    head = posixpath.basename(_normalize_path(peeled[0])).lower() if peeled else ""
+    if head in ("printenv", "printenv.exe"):
+        vars_requested = [tok for tok in peeled[1:] if not tok.startswith("-")]
+        if not vars_requested:
+            return True
+        return any(_SECRET_ENV_NAME_RE.match(var) for var in vars_requested)
+
+    # `_peel_wrapper_tokens` strips `env` completely when no command follows it.
+    if not peeled and raw_tokens:
+        raw_head = posixpath.basename(_normalize_path(raw_tokens[0])).lower()
+        if raw_head in ("env", "env.exe"):
+            return True
+    return False
+
+
+def _is_gh_api_mutation(args: list[str]) -> bool:
+    """Return True if `gh api` uses a non-GET HTTP method or sends request fields/body."""
+    explicit_method: str | None = None
+    has_payload = False
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok in ("-X", "--method"):
+            if i + 1 < len(args):
+                explicit_method = args[i + 1].upper()
+                i += 2
+                continue
+        elif tok.startswith("--method="):
+            explicit_method = tok.split("=", 1)[1].upper()
+        elif tok.startswith("-X") and len(tok) > 2:
+            explicit_method = tok[2:].upper()
+        elif (
+            tok in ("-f", "-F", "--field", "--raw-field", "--input")
+            or tok.startswith(("--field=", "--raw-field=", "--input="))
+            or (len(tok) > 2 and tok[:2] in ("-f", "-F"))
+        ):
+            has_payload = True
+        i += 1
+    if explicit_method is not None:
+        return explicit_method != "GET"
+    return has_payload
+
+
+def _classify_gh_command(non_prose: list[str]) -> tuple[bool, bool]:
+    """Return `(is_mutation, needs_sandbox_ask)` for a tokenized `gh` command."""
+    if len(non_prose) < 2:
+        return False, False
+    gh_group = non_prose[1].lower()
+    if gh_group == "project":
+        return True, False
+    if gh_group == "api":
+        return _is_gh_api_mutation(non_prose[2:]), False
+    if len(non_prose) < 3:
+        return False, False
+    gh_action = non_prose[2].lower()
+    if gh_group == "pr":
+        is_mut = gh_action in ("create", "merge", "close", "edit", "comment", "ready", "reopen")
+        is_ask = gh_action in ("create", "merge", "ready", "close", "edit")
+        return is_mut, is_ask
+    if gh_group == "issue":
+        is_mut = gh_action in ("create", "close", "edit", "comment", "reopen", "delete")
+        is_ask = gh_action in ("create", "close")
+        return is_mut, is_ask
+    if gh_group == "repo":
+        is_mut = gh_action in ("delete", "edit", "rename", "archive", "create", "fork")
+        return is_mut, is_mut
+    return False, False
+
+
 def _evaluate_tokenized_command(tokens: list[str]) -> dict[str, str]:
     peeled = _peel_wrapper_tokens(tokens)
+    if _has_secret_env_dump(tokens, peeled):
+        return {
+            "decision": "deny",
+            "reason": (
+                "Blocked shell command dumping environment variables or secret env values. "
+                "Credentials must never be read or printed (AGENTS.md)."
+            ),
+        }
     if not peeled:
         return {"decision": "allow"}
 
     non_prose = _strip_prose_flag_values(peeled)
     non_prose_text = " ".join(non_prose)
 
-    if _GOLDEN_UPDATE_RE.search(non_prose_text) and os.environ.get("LUXPOWER_ALLOW_FIXTURE_EDIT") != "1":
-        return {
-            "decision": "deny",
-            "reason": (
-                "Blocked `test_planner_golden.py --update`. "
-                "Golden fixtures require explicit owner approval (see .agents/rules/golden-fixture.md)."
-            ),
-        }
+    if os.environ.get("LUXPOWER_ALLOW_FIXTURE_EDIT") != "1":
+        if _GOLDEN_UPDATE_RE.search(non_prose_text):
+            return {
+                "decision": "deny",
+                "reason": (
+                    "Blocked `test_planner_golden.py --update`. "
+                    "Golden fixtures require explicit owner approval (see .agents/rules/golden-fixture.md)."
+                ),
+            }
+        if _is_shell_fixture_mutation(non_prose):
+            return {
+                "decision": "deny",
+                "reason": (
+                    "Blocked shell mutation targeting protected fixture or `tests/fixture_checksums.sha256`. "
+                    "See .agents/rules/golden-fixture.md (set LUXPOWER_ALLOW_FIXTURE_EDIT=1 only after approval)."
+                ),
+            }
 
     git_sub, git_args = _git_subcommand_and_args(peeled)
     is_git_upstream_target = any(
@@ -619,14 +794,9 @@ def _evaluate_tokenized_command(tokens: list[str]) -> dict[str, str]:
         }
 
     head = posixpath.basename(_normalize_path(peeled[0])).lower()
-    if head in ("gh", "gh.exe") and len(non_prose) >= 3:
-        gh_group = non_prose[1].lower()
-        gh_action = non_prose[2].lower()
-        is_gh_mutation = (
-            (gh_group == "pr" and gh_action in ("create", "merge", "close", "edit", "comment"))
-            or (gh_group == "issue" and gh_action in ("create", "close", "edit", "comment"))
-            or gh_group == "project"
-        )
+    is_gh_ask = False
+    if head in ("gh", "gh.exe"):
+        is_gh_mutation, is_gh_ask = _classify_gh_command(non_prose)
         if is_gh_mutation and any(_UPSTREAM_REPO_RE.search(arg) for arg in non_prose[2:]):
             return {
                 "decision": "deny",
@@ -640,24 +810,16 @@ def _evaluate_tokenized_command(tokens: list[str]) -> dict[str, str]:
         return {
             "decision": "deny",
             "reason": (
-                "Blocked shell command accessing secret `.env` or `/secrets` file. "
+                "Blocked shell command accessing secret `.env`, `/secrets`, or SSH private key file. "
                 "Credentials must never be read, copied, or modified (AGENTS.md)."
             ),
         }
 
-    is_sandbox_ask = git_sub == "push" or (
-        head in ("gh", "gh.exe")
-        and len(non_prose) >= 3
-        and (
-            (non_prose[1].lower() == "pr" and non_prose[2].lower() in ("create", "merge"))
-            or (non_prose[1].lower() == "issue" and non_prose[2].lower() == "close")
-        )
-    )
-    if is_sandbox_ask:
+    if git_sub == "push" or is_gh_ask:
         return {
             "decision": "ask",
             "reason": (
-                "Remote git/GitHub mutation (`git push`, `gh pr create/merge`, `gh issue close`) "
+                "Remote git/GitHub mutation (`git push`, `gh pr/issue/repo`) "
                 "requests user confirmation (AGENTS.md approval gate)."
             ),
         }

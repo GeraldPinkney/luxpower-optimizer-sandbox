@@ -173,3 +173,34 @@ def test_review_empty_and_main_first_run_plus_idempotent_rerun(monkeypatch, caps
     _ = capsys.readouterr().out
     assert calls == {"om": 1, "act": 1}
     assert len(fdr._read(fdr.ALT_SCORES_CSV)) == 2
+
+
+def test_review_and_main_handle_none_mae_and_zero_ghi(monkeypatch, capsys):
+    """#170: review() handles v3_mae=None and main() skips ghi_kwh_m2=0 rows cleanly."""
+    from luxpower import db as ldb
+
+    yesterday = datetime.date.today() - datetime.timedelta(days=1)
+    ldb.write("luxpower_shadow_score", {
+        "computed_at": "t0",
+        "operating_day": yesterday.isoformat(),
+        "solar_error_pct": None,
+        "notes": "",
+    })
+    out = fdr.review()
+    assert "n/a" in out
+
+    ldb.write("forecast_alt_scores", {
+        "scored_at": "t0",
+        "operating_day": (yesterday - datetime.timedelta(days=1)).isoformat(),
+        "ghi_kwh_m2": 0.0,
+        "k_used": 0.0,
+        "days_in_fit": 0,
+        "actual_kwh": 1.0,
+        "forecast_kwh": 0.0,
+        "error_pct": None,
+    })
+    monkeypatch.setattr(fdr, "om_historical_forecast", lambda _d: {12: 1.0})
+    monkeypatch.setattr(fdr, "actual_kwh", lambda _d: 2.0)
+    assert fdr.main([]) == 0
+    _ = capsys.readouterr()
+

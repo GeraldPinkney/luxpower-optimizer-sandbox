@@ -20,6 +20,7 @@ Enforced interlocks:
 from __future__ import annotations
 
 import datetime
+import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -87,6 +88,7 @@ class InterlockResult:
     checked_at: str = ""
     operating_day: str | None = None
     checks: dict[str, bool] = field(default_factory=dict)
+    _issued_token: object = field(default=None, repr=False, compare=False)
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-serialisable dictionary representation."""
@@ -208,12 +210,22 @@ def _check_allowlist(
             )
             plan_allowed = None
         else:
-            disallowed = [cat for cat in raw_allowlist if cat not in _ALLOWLIST_SET]
+            disallowed: list[Any] = []
+            plan_allowed_set: set[str] = set()
+            for cat in raw_allowlist:
+                try:
+                    in_set = cat in _ALLOWLIST_SET
+                except TypeError:
+                    in_set = False
+                if in_set:
+                    plan_allowed_set.add(cat)
+                else:
+                    disallowed.append(cat)
             if disallowed:
                 reasons.append(
                     f"allowlist violation: plan allowlist contains unapproved categories: {disallowed}"
                 )
-            plan_allowed = {cat for cat in raw_allowlist if cat in _ALLOWLIST_SET}
+            plan_allowed = plan_allowed_set
 
     for entry in entries:
         param = entry.param
@@ -423,6 +435,9 @@ def _check_forced_discharge_floor(
             numeric = float(raw_val)
         except (TypeError, ValueError):
             reasons.append(f"safety floor violation: {label} must be numeric, got {raw_val!r}")
+            return
+        if not math.isfinite(numeric):
+            reasons.append(f"safety floor violation: {label} must be finite, got {raw_val!r}")
             return
         if numeric < floor:
             reasons.append(
@@ -696,6 +711,7 @@ def check_interlocks(
         checked_at=now_london.isoformat(),
         operating_day=_operating_day_for(now_london),
         checks=checks,
+        _issued_token=_GATE_TOKEN,
     )
     if raise_on_failure and not result.allowed:
         raise InterlockError(result.reasons, result=result)
@@ -764,6 +780,11 @@ def issue_approved_change_set(
         raise InterlockError(
             reasons,
             result=interlock_result if isinstance(interlock_result, InterlockResult) else None,
+        )
+    if interlock_result._issued_token is not _GATE_TOKEN:
+        raise InterlockError(
+            ["InterlockResult must come from stage2_interlocks.check_interlocks"],
+            result=interlock_result,
         )
     entries, _ = _extract_changeset(changeset)
     mutations = tuple(

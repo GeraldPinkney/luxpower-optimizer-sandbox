@@ -210,7 +210,7 @@ def trial_payload(
                 for r in con.execute("select * from trial_log order by operating_day asc").fetchall()
             ]
         except sqlite3.Error:
-            all_rows = []
+            return int(HTTPStatus.SERVICE_UNAVAILABLE), {"error": "unable to read trial store"}
         finally:
             if con is not None:
                 con.close()
@@ -273,7 +273,7 @@ def logs_payload(
                 if len(collected) >= tail:
                     break
         except OSError:
-            collected.clear()
+            return int(HTTPStatus.SERVICE_UNAVAILABLE), {"error": "unable to read run log"}
     sliced = list(reversed(collected))
     return int(HTTPStatus.OK), {"count": len(sliced), "entries": sliced}
 

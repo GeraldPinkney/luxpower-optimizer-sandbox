@@ -34,6 +34,7 @@ import urllib.request
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 from luxpower import common as lpc  # noqa: E402
+from luxpower import wmanage_readonly as wm  # noqa: E402
 
 AUDIT_LOG = "/opt/data/scripts/logs/luxpower_write_audit.log"
 WRITE_PARAM = "HOLD_AC_CHARGE_SOC_LIMIT"
@@ -125,8 +126,8 @@ def main():
     for plant in login.get("plants", []):
         for inv in plant.get("inverters", []):
             inverter_sn = inv["serialNum"]
-    cluster = login.get("reloginClusterUrl") or f"{BASE_CLUSTER}/WManage/api/login"
-    cluster_host = cluster.split("/WManage")[0]
+    cluster_raw = login.get("reloginClusterUrl") or ""
+    cluster_host = wm.extract_cluster_base(cluster_raw) if cluster_raw else BASE_CLUSTER
     print(f"inverter {inverter_sn}; cluster host {cluster_host}")
 
     # the cluster host needs its own session before plant data is served

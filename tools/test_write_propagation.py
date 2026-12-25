@@ -38,6 +38,7 @@ import urllib.request
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 from luxpower import common as lpc  # noqa: E402
+from luxpower import wmanage_readonly as wm  # noqa: E402
 
 LOGS = "/opt/data/scripts/logs"
 AUDIT_LOG = f"{LOGS}/luxpower_write_audit.log"
@@ -79,7 +80,8 @@ def connect():
     """Return (opener, cluster_host, inverter_sn) on a session that serves plant data."""
     op, info = login(BASE_EU)
     inverter_sn = [i["serialNum"] for p in info.get("plants", []) for i in p.get("inverters", [])][0]
-    cluster = (info.get("reloginClusterUrl") or "").split("/WManage")[0] or BASE_CLUSTER
+    cluster_raw = info.get("reloginClusterUrl") or ""
+    cluster = wm.extract_cluster_base(cluster_raw) if cluster_raw else BASE_CLUSTER
     op, _ = login(cluster)
     return op, cluster, inverter_sn
 

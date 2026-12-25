@@ -592,3 +592,29 @@ def test_legacy_history_without_expected_bill_delta_does_not_mix_arbitrage_into_
     assert pa_row["expected_bill_delta_gbp"] is None
     assert pa_row["realized_gbp"] == tl_row["actual_cash_gbp"]
     assert pa_row["realization_ratio"] is None
+
+
+def test_upsert_post_analysis_refuses_v7_store_cleanly(tmp_path):
+    """#168: upsert_post_analysis writes v8 columns so it must refuse schema < v8."""
+    db_file = str(tmp_path / "v7_store.db")
+    con = ldb.connect(db_file)
+    try:
+        for sql_path in (ldb.SCHEMA_PATH, ldb.PHASE2_SCHEMA_PATH):
+            with open(sql_path, encoding="utf-8") as fh:
+                con.executescript(fh.read())
+        ldb.migrate_v4(con)
+        ldb.migrate_v5(con)
+        with open(ldb.SCHEMA_V5_PATH, encoding="utf-8") as fh:
+            con.executescript(fh.read())
+        ldb.migrate_v6(con)
+        ldb.migrate_v7(con)
+        assert ldb.schema_version(con) == 7
+    finally:
+        con.close()
+
+    with pytest.raises(RuntimeError, match=r"v7.*v8|at least v8"):
+        ldb.upsert_post_analysis(
+            {"day": "2026-11-16", "data_quality": "MEASURED", "realized_gbp": 0.5},
+            db_path=db_file,
+        )
+

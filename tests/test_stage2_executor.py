@@ -485,8 +485,8 @@ def test_parse_window_rejects_non_mapping():
 
 
 def test_coerce_soc_percent_validation_and_floor_guards():
-    for bad in (True, False, None, "abc"):
-        with pytest.raises(s2.Stage2ExecutorError, match="must be numeric"):
+    for bad in (True, False, None, "abc", float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(s2.Stage2ExecutorError, match="must be numeric|finite"):
             s2._coerce_soc_percent(bad, field_name="soc", minimum=25.0)
 
     with pytest.raises(s2.Stage2ExecutorError, match="exceeds maximum"):

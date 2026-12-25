@@ -99,16 +99,58 @@ def resolve_base_url(base_url: str | None = None) -> str:
     return f"{parsed.scheme}://{parsed.netloc}{path}"
 
 
-def _extract_cluster_base(relogin_url: str, *, fallback_scheme: str = "https") -> str:
-    """Extract ``scheme://host[:port]`` from a ``reloginClusterUrl`` value."""
+_ALLOWED_CLUSTER_DOMAIN = "luxpowertek.com"
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def extract_cluster_base(
+    relogin_url: str,
+    *,
+    fallback_scheme: str = "https",
+    allow_http_loopback: bool = False,
+) -> str:
+    """Extract and validate ``scheme://host[:port]`` from ``reloginClusterUrl``.
+
+    Enforces HTTPS (except optional loopback HTTP for tests), rejects embedded
+    userinfo credentials, and restricts hosts to ``luxpowertek.com`` or its
+    subdomains so login credentials can never be forwarded to an untrusted host.
+    """
     raw = (relogin_url or "").strip()
     if not raw:
         raise WManageProtocolError("reloginClusterUrl is empty")
     candidate = raw if "://" in raw else f"{fallback_scheme}://{raw}"
     parsed = urllib.parse.urlsplit(candidate)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+    if not parsed.netloc:
         raise WManageProtocolError(f"invalid reloginClusterUrl: {relogin_url!r}")
-    return f"{parsed.scheme}://{parsed.netloc}"
+    if parsed.username is not None or parsed.password is not None:
+        raise WManageProtocolError(f"reloginClusterUrl must not embed credentials: {relogin_url!r}")
+    try:
+        _ = parsed.port
+    except ValueError as exc:
+        raise WManageProtocolError(f"invalid port in reloginClusterUrl: {relogin_url!r}") from exc
+
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").rstrip(".").lower()
+    if not host:
+        raise WManageProtocolError(f"invalid host in reloginClusterUrl: {relogin_url!r}")
+
+    is_loopback = host in _LOOPBACK_HOSTS
+    if scheme != "https" and not (scheme == "http" and allow_http_loopback and is_loopback):
+        raise WManageProtocolError(
+            f"reloginClusterUrl must use https scheme, got {parsed.scheme!r}: {relogin_url!r}"
+        )
+    if not (
+        host == _ALLOWED_CLUSTER_DOMAIN
+        or host.endswith(f".{_ALLOWED_CLUSTER_DOMAIN}")
+        or (allow_http_loopback and is_loopback)
+    ):
+        raise WManageProtocolError(
+            f"reloginClusterUrl host {host!r} is outside allowed domain {_ALLOWED_CLUSTER_DOMAIN}"
+        )
+    return f"{scheme}://{parsed.netloc}"
+
+
+_extract_cluster_base = extract_cluster_base
 
 
 def _default_opener_factory() -> urllib.request.OpenerDirector:
