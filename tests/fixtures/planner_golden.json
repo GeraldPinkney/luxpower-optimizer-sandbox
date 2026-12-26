@@ -1399,7 +1399,7 @@
         "estimated_savings_gbp": 0.45,
         "execution_pass": "PASS_2_EVENING",
         "expected_bill_delta_gbp": null,
-        "export_target_watts": 1355,
+        "export_target_watts": 1246,
         "exportable_surplus_kwh": 4.07,
         "feasible": true,
         "forced_discharge_reserve_soc": 47.8,
@@ -1419,7 +1419,7 @@
       {
         "attrs": {
           "ac_action": "DISABLED",
-          "export_watts": 1355,
+          "export_watts": 1246,
           "friendly_name": "LuxPower Optimizer Status",
           "is_dry_run": true,
           "mode": "PASS_2_EVENING"
@@ -1493,7 +1493,7 @@
       "estimated_savings_gbp": 0.45,
       "execution_pass": "PASS_2_EVENING",
       "expected_bill_delta_gbp": null,
-      "export_target_watts": 1355,
+      "export_target_watts": 1246,
       "exportable_surplus_kwh": 4.07,
       "feasible": true,
       "forced_discharge_reserve_soc": 47.8,
