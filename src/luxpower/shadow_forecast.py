@@ -50,7 +50,6 @@ Daily scheduled runs report any newly scored day plus the next-day live shadow c
 """
 
 import argparse
-import csv
 import datetime
 import os
 import sys
@@ -92,10 +91,6 @@ def read_csv(path):
         raise ValueError(f"no store table for {path!r}; the CSV fallback is gone (TASK-55)")
     from luxpower import db as ldb
     return ldb.phase2_rows_safe(table) or []
-    if not os.path.exists(path):
-        return []
-    with open(path, encoding="utf-8", newline="") as f:
-        return list(csv.DictReader(f))
 
 
 def append_row(path, row, dry_run=False):

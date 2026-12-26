@@ -21,7 +21,7 @@ KIOSK_ENV_FILE = _cfg.DEFAULT_KIOSK_ENV_FILE
 SOLAR_TEMPLATE_FILE = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "templates", "solar_kiosk.html"
 )
-DEFAULT_KIOSK_SSH_HOST = "hermes@192.168.178.56"
+DEFAULT_KIOSK_SSH_HOST = _cfg.DEFAULT_KIOSK_SSH_HOST
 DEFAULT_KIOSK_SSH_KEY = _cfg.DEFAULT_KIOSK_SSH_KEY
 DEFAULT_KIOSK_REMOTE_PATH = ".local/share/kitchen-display/solar.html"
 STATE_FILENAME = _cfg.DEFAULT_SOLAR_PUBLISH_STATE_FILENAME

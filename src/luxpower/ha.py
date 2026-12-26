@@ -18,10 +18,10 @@ from luxpower import config as _cfg
 from luxpower import logging as _lplog
 
 HA_ENV_FILE = _cfg.DEFAULT_HA_ENV_FILE
-DEFAULT_HA_URL = "http://192.168.178.84"
+DEFAULT_HA_URL = _cfg.DEFAULT_HA_URL
 
 # Inverter device identity shared across MQTT discovery payloads.
-INVERTER_SERIAL = "2232005016"
+INVERTER_SERIAL = _cfg.DEFAULT_INVERTER_SERIAL
 DEVICE_IDENTIFIER = f"luxpower_inverter_{INVERTER_SERIAL}"
 DEVICE_NAME = "LuxPower Inverter"
 DEVICE_MANUFACTURER = "LuxPowerTek"

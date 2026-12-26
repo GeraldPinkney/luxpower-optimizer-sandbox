@@ -35,7 +35,7 @@ def dashboard_html_path(output_file=None):
 def load_ha_env(ha_env_file=None):
     """HA_URL/HA_TOKEN from the env file, defaulting the URL as before."""
     env = lpc.load_ha_env(_cfg.ha_env_file(ha_env_file, module_value=HA_ENV_FILE))
-    return {"HA_URL": env.get("HA_URL") or "http://192.168.178.84",
+    return {"HA_URL": env.get("HA_URL") or _cfg.DEFAULT_HA_URL,
             "HA_TOKEN": env.get("HA_TOKEN", "")}
 
 

@@ -525,17 +525,167 @@ def _render_rolling_24h_svg(rolling_24h):
     return "\n".join(parts)
 
 
-def render_performance_page(rows, rolling_24h=None, now=None) -> str:
-    """Render standalone dark-themed 1280x800 HTML page for Optimizer Performance."""
-    rows = sorted(list(rows or []), key=lambda r: str(r.get("day") or ""))
-    if now is None:
-        now_dt = datetime.datetime.now(lpc.LONDON_TZ)
-    elif isinstance(now, datetime.datetime):
-        now_dt = now if now.tzinfo else now.replace(tzinfo=lpc.LONDON_TZ)
-    else:
-        now_dt = datetime.datetime.now(lpc.LONDON_TZ)
-    stamp = now_dt.strftime("%d %b %Y %H:%M %Z")
+_PERFORMANCE_PAGE_STYLE = """        * { box-sizing: border-box; }
+        html, body {
+            width: 100%;
+            height: 100%;
+            height: 100dvh;
+            overflow: hidden;
+            margin: 0;
+            padding: 0;
+            background-color: #0f172a;
+            color: #f8fafc;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        }
+        body {
+            padding: 20px 28px;
+            display: flex;
+            flex-direction: column;
+            gap: 16px;
+        }
+        .header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            border-bottom: 1px solid #334155;
+            padding-bottom: 10px;
+        }
+        .header-title {
+            font-size: 22px;
+            font-weight: 700;
+            color: #e2e8f0;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+        .header-stamp {
+            font-size: 14px;
+            color: #94a3b8;
+            font-variant-numeric: tabular-nums;
+        }
+        .badge {
+            font-size: 12px;
+            font-weight: 700;
+            padding: 4px 10px;
+            border-radius: 999px;
+            letter-spacing: 0.06em;
+        }
+        .badge-faulted {
+            background-color: rgba(239, 68, 68, 0.2);
+            color: #fca5a5;
+            border: 1px solid #ef4444;
+        }
+        .badge-measured {
+            background-color: rgba(16, 185, 129, 0.2);
+            color: #6ee7b7;
+            border: 1px solid #10b981;
+        }
+        .kpi-grid {
+            display: grid;
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            gap: 16px;
+        }
+        .tile {
+            background-color: #1e293b;
+            border: 1px solid #334155;
+            border-radius: 14px;
+            padding: 16px 20px;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+        }
+        .tile-label {
+            font-size: 13px;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.08em;
+            color: #94a3b8;
+        }
+        .tile-value {
+            font-size: 40px;
+            font-weight: 800;
+            line-height: 1.1;
+            margin-top: 8px;
+            font-variant-numeric: tabular-nums;
+        }
+        .tile-sub {
+            font-size: 14px;
+            font-weight: 600;
+            color: #94a3b8;
+            margin-top: 8px;
+            font-variant-numeric: tabular-nums;
+        }
+        .charts-grid {
+            flex: 1;
+            min-height: 0;
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 16px;
+        }
+        .chart-card {
+            background-color: #1e293b;
+            border: 1px solid #334155;
+            border-radius: 14px;
+            padding: 14px 18px;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            min-height: 0;
+        }
+        .chart-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+        .chart-title {
+            font-size: 16px;
+            font-weight: 600;
+            color: #e2e8f0;
+        }
+        .chart-legend {
+            display: flex;
+            gap: 10px;
+            align-items: center;
+            font-size: 12px;
+            color: #cbd5e1;
+        }
+        .legend-item {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+        }
+        .legend-swatch {
+            width: 10px;
+            height: 10px;
+            border-radius: 2px;
+            display: inline-block;
+        }
+        svg {
+            width: 100%;
+            flex: 1;
+            min-height: 0;
+        }
+        .axis-label {
+            fill: #94a3b8;
+            font-size: 12px;
+            font-variant-numeric: tabular-nums;
+        }
+        .ratio-tag {
+            fill: #34d399;
+            font-size: 11px;
+            font-weight: 700;
+        }
+        .fault-tag {
+            fill: #f87171;
+            font-size: 10px;
+            font-weight: 700;
+        }"""
 
+
+def _summarize_performance_rows(rows: list[dict]) -> dict:
+    """Compute header/KPI summary values from sorted post_analysis rows."""
     latest = rows[-1] if rows else {}
     latest_day = _html.escape(str(latest.get("day") or "\u2014"))
     latest_quality = (latest.get("data_quality") or "MEASURED").upper() if latest else "MEASURED"
@@ -555,27 +705,47 @@ def render_performance_page(rows, rolling_24h=None, now=None) -> str:
     measured_gbp_rows = [
         r for r in gbp_rows if (r.get("data_quality") or "MEASURED").upper() == "MEASURED"
     ]
-    cum_expected_gbp = sum(_row_expected_cash(r) or 0.0 for r in measured_gbp_rows)
-    cum_realized_gbp = sum(_to_float(r.get("realized_gbp")) or 0.0 for r in measured_gbp_rows)
-    legacy_note = f" ({legacy_excluded} pre-v8 excl.)" if legacy_excluded else ""
     faulted_days = [
         str(r.get("day") or "")
         for r in rows
         if (r.get("data_quality") or "MEASURED").upper() == "FAULTED"
     ]
-
-    latest_solar_delta = _fmt_signed(_to_float(latest.get("delta_solar_kwh")), dp=2, unit=" kWh")
-    latest_load_delta = _fmt_signed(_to_float(latest.get("delta_load_kwh")), dp=2, unit=" kWh")
     latest_soc_delta_val = None if latest_quality == "FAULTED" else _to_float(latest.get("delta_soc_pct"))
-    latest_soc_delta = _fmt_signed(latest_soc_delta_val, dp=1, unit=" pts")
+    return {
+        "latest_day": latest_day,
+        "latest_quality": latest_quality,
+        "latest_ratio": latest_ratio,
+        "measured_recent_count": len(measured_recent),
+        "avg_7d_ratio": avg_7d_ratio,
+        "gbp_rows": gbp_rows,
+        "legacy_note": f" ({legacy_excluded} pre-v8 excl.)" if legacy_excluded else "",
+        "cum_expected_gbp": sum(_row_expected_cash(r) or 0.0 for r in measured_gbp_rows),
+        "cum_realized_gbp": sum(_to_float(r.get("realized_gbp")) or 0.0 for r in measured_gbp_rows),
+        "faulted_days": faulted_days,
+        "latest_solar_delta": _fmt_signed(_to_float(latest.get("delta_solar_kwh")), dp=2, unit=" kWh"),
+        "latest_load_delta": _fmt_signed(_to_float(latest.get("delta_load_kwh")), dp=2, unit=" kWh"),
+        "latest_soc_delta": _fmt_signed(latest_soc_delta_val, dp=1, unit=" pts"),
+    }
 
+
+def render_performance_page(rows, rolling_24h=None, now=None) -> str:
+    """Render standalone dark-themed 1280x800 HTML page for Optimizer Performance."""
+    rows = sorted(list(rows or []), key=lambda r: str(r.get("day") or ""))
+    if now is None:
+        now_dt = datetime.datetime.now(lpc.LONDON_TZ)
+    elif isinstance(now, datetime.datetime):
+        now_dt = now if now.tzinfo else now.replace(tzinfo=lpc.LONDON_TZ)
+    else:
+        now_dt = datetime.datetime.now(lpc.LONDON_TZ)
+    stamp = now_dt.strftime("%d %b %Y %H:%M %Z")
+
+    s = _summarize_performance_rows(rows)
     badge_html = (
-        f'<span class="badge badge-faulted">FAULTED ({len(faulted_days)}d quarantined)</span>'
-        if faulted_days
+        f'<span class="badge badge-faulted">FAULTED ({len(s["faulted_days"])}d quarantined)</span>'
+        if s["faulted_days"]
         else '<span class="badge badge-measured">MEASURED</span>'
     )
-
-    gbp_svg = _render_gbp_svg(gbp_rows)
+    gbp_svg = _render_gbp_svg(s["gbp_rows"])
     delta_svg = _render_delta_svg(rows)
     rolling_svg = _render_rolling_24h_svg(rolling_24h)
 
@@ -586,163 +756,7 @@ def render_performance_page(rows, rolling_24h=None, now=None) -> str:
     <meta http-equiv="refresh" content="300">
     <title>Optimizer Performance</title>
     <style>
-        * {{ box-sizing: border-box; }}
-        html, body {{
-            width: 100%;
-            height: 100%;
-            height: 100dvh;
-            overflow: hidden;
-            margin: 0;
-            padding: 0;
-            background-color: #0f172a;
-            color: #f8fafc;
-            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-        }}
-        body {{
-            padding: 20px 28px;
-            display: flex;
-            flex-direction: column;
-            gap: 16px;
-        }}
-        .header {{
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            border-bottom: 1px solid #334155;
-            padding-bottom: 10px;
-        }}
-        .header-title {{
-            font-size: 22px;
-            font-weight: 700;
-            color: #e2e8f0;
-            display: flex;
-            align-items: center;
-            gap: 12px;
-        }}
-        .header-stamp {{
-            font-size: 14px;
-            color: #94a3b8;
-            font-variant-numeric: tabular-nums;
-        }}
-        .badge {{
-            font-size: 12px;
-            font-weight: 700;
-            padding: 4px 10px;
-            border-radius: 999px;
-            letter-spacing: 0.06em;
-        }}
-        .badge-faulted {{
-            background-color: rgba(239, 68, 68, 0.2);
-            color: #fca5a5;
-            border: 1px solid #ef4444;
-        }}
-        .badge-measured {{
-            background-color: rgba(16, 185, 129, 0.2);
-            color: #6ee7b7;
-            border: 1px solid #10b981;
-        }}
-        .kpi-grid {{
-            display: grid;
-            grid-template-columns: repeat(4, minmax(0, 1fr));
-            gap: 16px;
-        }}
-        .tile {{
-            background-color: #1e293b;
-            border: 1px solid #334155;
-            border-radius: 14px;
-            padding: 16px 20px;
-            display: flex;
-            flex-direction: column;
-            justify-content: space-between;
-        }}
-        .tile-label {{
-            font-size: 13px;
-            font-weight: 600;
-            text-transform: uppercase;
-            letter-spacing: 0.08em;
-            color: #94a3b8;
-        }}
-        .tile-value {{
-            font-size: 40px;
-            font-weight: 800;
-            line-height: 1.1;
-            margin-top: 8px;
-            font-variant-numeric: tabular-nums;
-        }}
-        .tile-sub {{
-            font-size: 14px;
-            font-weight: 600;
-            color: #94a3b8;
-            margin-top: 8px;
-            font-variant-numeric: tabular-nums;
-        }}
-        .charts-grid {{
-            flex: 1;
-            min-height: 0;
-            display: grid;
-            grid-template-columns: repeat(3, minmax(0, 1fr));
-            gap: 16px;
-        }}
-        .chart-card {{
-            background-color: #1e293b;
-            border: 1px solid #334155;
-            border-radius: 14px;
-            padding: 14px 18px;
-            display: flex;
-            flex-direction: column;
-            gap: 8px;
-            min-height: 0;
-        }}
-        .chart-header {{
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            gap: 8px;
-            flex-wrap: wrap;
-        }}
-        .chart-title {{
-            font-size: 16px;
-            font-weight: 600;
-            color: #e2e8f0;
-        }}
-        .chart-legend {{
-            display: flex;
-            gap: 10px;
-            align-items: center;
-            font-size: 12px;
-            color: #cbd5e1;
-        }}
-        .legend-item {{
-            display: inline-flex;
-            align-items: center;
-            gap: 5px;
-        }}
-        .legend-swatch {{
-            width: 10px;
-            height: 10px;
-            border-radius: 2px;
-            display: inline-block;
-        }}
-        svg {{
-            width: 100%;
-            flex: 1;
-            min-height: 0;
-        }}
-        .axis-label {{
-            fill: #94a3b8;
-            font-size: 12px;
-            font-variant-numeric: tabular-nums;
-        }}
-        .ratio-tag {{
-            fill: #34d399;
-            font-size: 11px;
-            font-weight: 700;
-        }}
-        .fault-tag {{
-            fill: #f87171;
-            font-size: 10px;
-            font-weight: 700;
-        }}
+{_PERFORMANCE_PAGE_STYLE}
     </style>
 </head>
 <body>
@@ -751,28 +765,28 @@ def render_performance_page(rows, rolling_24h=None, now=None) -> str:
             <span>Optimizer Performance</span>
             {badge_html}
         </div>
-        <div class="header-stamp">Latest day {latest_day} \u00b7 Updated {stamp}</div>
+        <div class="header-stamp">Latest day {s["latest_day"]} \u00b7 Updated {stamp}</div>
     </div>
     <div class="kpi-grid">
         <div class="tile">
-            <div class="tile-label">Latest Realization ({latest_day})</div>
-            <div class="tile-value" style="color: #34d399;">{_fmt_pct(latest_ratio)}</div>
-            <div class="tile-sub">Quality: {_html.escape(latest_quality)}</div>
+            <div class="tile-label">Latest Realization ({s["latest_day"]})</div>
+            <div class="tile-value" style="color: #34d399;">{_fmt_pct(s["latest_ratio"])}</div>
+            <div class="tile-sub">Quality: {_html.escape(s["latest_quality"])}</div>
         </div>
         <div class="tile">
             <div class="tile-label">7-Day Measured Avg</div>
-            <div class="tile-value" style="color: #fbbf24;">{_fmt_pct(avg_7d_ratio)}</div>
-            <div class="tile-sub">{len(measured_recent)} measured day(s)</div>
+            <div class="tile-value" style="color: #fbbf24;">{_fmt_pct(s["avg_7d_ratio"])}</div>
+            <div class="tile-sub">{s["measured_recent_count"]} measured day(s)</div>
         </div>
         <div class="tile">
             <div class="tile-label">Cumulative GBP (Measured)</div>
-            <div class="tile-value" style="color: #10b981;">{_fmt_gbp(cum_realized_gbp)}</div>
-            <div class="tile-sub">Expected {_fmt_gbp(cum_expected_gbp)}{legacy_note}</div>
+            <div class="tile-value" style="color: #10b981;">{_fmt_gbp(s["cum_realized_gbp"])}</div>
+            <div class="tile-sub">Expected {_fmt_gbp(s["cum_expected_gbp"])}{s["legacy_note"]}</div>
         </div>
         <div class="tile">
             <div class="tile-label">Latest Deltas</div>
-            <div class="tile-value" style="font-size: 26px; color: #38bdf8;">Solar {latest_solar_delta}</div>
-            <div class="tile-sub">Load {latest_load_delta} \u00b7 SoC {latest_soc_delta}</div>
+            <div class="tile-value" style="font-size: 26px; color: #38bdf8;">Solar {s["latest_solar_delta"]}</div>
+            <div class="tile-sub">Load {s["latest_load_delta"]} \u00b7 SoC {s["latest_soc_delta"]}</div>
         </div>
     </div>
     <div class="charts-grid">
