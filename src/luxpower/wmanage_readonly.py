@@ -478,6 +478,7 @@ class WManageReadOnlyClient:
         self,
         *,
         page_size: int = DEFAULT_EVENT_PAGE_SIZE,
+        max_pages: int = 50,
         serial_num: str | None = None,
         timeout: float | None = None,
     ) -> list[dict[str, Any]]:
@@ -491,6 +492,10 @@ class WManageReadOnlyClient:
         events: list[dict[str, Any]] = []
         page = 1
         while True:
+            if page > max_pages:
+                raise WManageProtocolError(
+                    f"event/list pagination exceeded max_pages={max_pages}"
+                )
             payload = self._post_form(
                 url,
                 {"page": page, "rows": int(page_size)},

@@ -43,86 +43,93 @@ from luxpower import common as lpc  # noqa: E402
 from luxpower.optimizer import get_historical_load_profile, get_hourly_solar_forecast  # noqa: E402
 
 
-def fetch_data(ha_env_file=None):
-    """Collect forecast, actual, load and SoC series from HA for the dashboard.
-    """
+def _parse_ha_history_series(raw_json):
+    """Parse an HA history/period JSON response into UTC-sorted `(datetime, float)` tuples."""
+    pts: list[tuple[datetime.datetime, float]] = []
+    if not raw_json or not isinstance(raw_json, list) or not raw_json[0]:
+        return pts
+    for item in raw_json[0]:
+        raw_state = item.get("state")
+        raw_ts = item.get("last_updated") or item.get("last_changed")
+        if raw_state in (None, "") or not raw_ts:
+            continue
+        try:
+            val = float(raw_state)
+            ts = datetime.datetime.fromisoformat(str(raw_ts).replace("Z", "+00:00"))
+        except (ValueError, TypeError):
+            continue
+        if ts.tzinfo is None or ts.utcoffset() is None:
+            ts = ts.replace(tzinfo=datetime.UTC)
+        pts.append((ts.astimezone(datetime.UTC), val))
+    pts.sort(key=lambda p: p[0])
+    return pts
+
+
+def _fetch_ha_series(base_url, token, iso_start, entity_id, series_label):
+    url = f"{base_url}/api/history/period/{iso_start}?filter_entity_id={entity_id}"
+    req = urllib.request.Request(url, headers={"Authorization": "Bearer " + token})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as res:
+            return _parse_ha_history_series(json.loads(res.read().decode("utf-8")))
+    except Exception as e:
+        print(f"Warning: Failed to fetch {series_label} history ({e})", file=sys.stderr)
+        lpc.log_event("WARNING", "chart_history_unavailable", series=series_label, error=str(e))
+        return []
+
+
+def _hourly_kwh_from_series(samples, today_london, now_utc):
+    out: dict[int, float] = {}
+    for h in range(24):
+        w_start, w_end = lpc.window_bounds(today_london, h, h + 1, tz=lpc.LONDON_TZ)
+        w_start_utc = w_start.astimezone(datetime.UTC)
+        w_end_utc = min(w_end.astimezone(datetime.UTC), now_utc)
+        if w_end_utc <= w_start_utc:
+            out[h] = 0.0
+            continue
+        kwh, _ = lpc.integrate_kwh(samples, w_start_utc, w_end_utc)
+        out[h] = round(kwh, 3)
+    return out
+
+
+def fetch_data(ha_env_file=None, now=None):
+    """Collect forecast, actual, load and SoC series from HA for the dashboard."""
     env = load_ha_env() if ha_env_file is None else load_ha_env(ha_env_file)
     base_url = env["HA_URL"].rstrip("/")
     token = env["HA_TOKEN"]
 
-    now = datetime.datetime.now(datetime.UTC)
-    today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    iso_start = today_start.strftime("%Y-%m-%dT%H:%M:%S+00:00")
+    if now is None:
+        now_utc = datetime.datetime.now(datetime.UTC)
+    elif now.tzinfo is None or now.utcoffset() is None:
+        now_utc = now.replace(tzinfo=lpc.LONDON_TZ).astimezone(datetime.UTC)
+    else:
+        now_utc = now.astimezone(datetime.UTC)
+    now_london = now_utc.astimezone(lpc.LONDON_TZ)
+    today_london = now_london.date()
+    day_start, _day_end = lpc.window_bounds(today_london, 0, 24, tz=lpc.LONDON_TZ)
+    iso_start = day_start.astimezone(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%S+00:00")
 
     # 1. Forecasts
     solar_forecast = get_hourly_solar_forecast(env)
     load_forecast = get_historical_load_profile(env, days=7)
 
-    # 2. Actual Solar History
-    url_solar = f"{base_url}/api/history/period/{iso_start}?filter_entity_id=sensor.luxpower_solar_power"
-    req_solar = urllib.request.Request(url_solar, headers={"Authorization": "Bearer " + token})
-    actual_solar_hourly: dict[int, list[float]] = {h: [] for h in range(24)}
-    try:
-        with urllib.request.urlopen(req_solar, timeout=15) as res:
-            data = json.loads(res.read().decode())
-            if data and isinstance(data, list) and len(data) > 0:
-                for p in data[0]:
-                    if p.get("state"):
-                        try:
-                            w = float(p["state"])
-                            ts = datetime.datetime.fromisoformat(p["last_updated"].replace("Z", "+00:00"))
-                            actual_solar_hourly[ts.hour].append(w)
-                        except (ValueError, TypeError):
-                            pass
-    except Exception as e:
-        print(f"Warning: Failed to fetch actual solar history ({e})", file=sys.stderr)
-        lpc.log_event("WARNING", "chart_history_unavailable", series="actual_solar", error=str(e))
+    # 2. Actual Solar & Usage History (zero-order-hold integrated in Europe/London)
+    solar_samples = _fetch_ha_series(base_url, token, iso_start, "sensor.luxpower_solar_power", "actual solar")
+    actual_solar = _hourly_kwh_from_series(solar_samples, today_london, now_utc)
 
-    actual_solar = {h: round(sum(actual_solar_hourly[h])/len(actual_solar_hourly[h])/1000.0, 3) if actual_solar_hourly[h] else 0.0 for h in range(24)}
+    usage_samples = _fetch_ha_series(base_url, token, iso_start, "sensor.luxpower_home_consumption", "actual usage")
+    actual_usage = _hourly_kwh_from_series(usage_samples, today_london, now_utc)
 
-    # 3. Actual Usage History
-    url_usage = f"{base_url}/api/history/period/{iso_start}?filter_entity_id=sensor.luxpower_home_consumption"
-    req_usage = urllib.request.Request(url_usage, headers={"Authorization": "Bearer " + token})
-    actual_usage_hourly: dict[int, list[float]] = {h: [] for h in range(24)}
-    try:
-        with urllib.request.urlopen(req_usage, timeout=15) as res:
-            data = json.loads(res.read().decode())
-            if data and isinstance(data, list) and len(data) > 0:
-                for p in data[0]:
-                    if p.get("state"):
-                        try:
-                            w = float(p["state"])
-                            ts = datetime.datetime.fromisoformat(p["last_updated"].replace("Z", "+00:00"))
-                            actual_usage_hourly[ts.hour].append(w)
-                        except (ValueError, TypeError):
-                            pass
-    except Exception as e:
-        print(f"Warning: Failed to fetch actual usage history ({e})", file=sys.stderr)
-        lpc.log_event("WARNING", "chart_history_unavailable", series="actual_usage", error=str(e))
-
-    actual_usage = {h: round(sum(actual_usage_hourly[h])/len(actual_usage_hourly[h])/1000.0, 3) if actual_usage_hourly[h] else 0.0 for h in range(24)}
-
-    # 4. Actual Battery SoC History
-    url_soc = f"{base_url}/api/history/period/{iso_start}?filter_entity_id=sensor.luxpower_battery_soc"
-    req_soc = urllib.request.Request(url_soc, headers={"Authorization": "Bearer " + token})
+    # 3. Actual Battery SoC History (bucketed in Europe/London, latest reading in hour)
+    soc_samples = _fetch_ha_series(base_url, token, iso_start, "sensor.luxpower_battery_soc", "battery SoC")
     actual_soc_hourly: dict[int, list[float]] = {h: [] for h in range(24)}
-    try:
-        with urllib.request.urlopen(req_soc, timeout=15) as res:
-            data = json.loads(res.read().decode())
-            if data and isinstance(data, list) and len(data) > 0:
-                for p in data[0]:
-                    if p.get("state"):
-                        try:
-                            s = float(p["state"])
-                            ts = datetime.datetime.fromisoformat(p["last_updated"].replace("Z", "+00:00"))
-                            actual_soc_hourly[ts.hour].append(s)
-                        except (ValueError, TypeError):
-                            pass
-    except Exception as e:
-        print(f"Warning: Failed to fetch battery SoC history ({e})", file=sys.stderr)
-        lpc.log_event("WARNING", "chart_history_unavailable", series="battery_soc", error=str(e))
-
-    actual_soc = {h: round(sum(actual_soc_hourly[h])/len(actual_soc_hourly[h]), 1) if actual_soc_hourly[h] else None for h in range(24)}
+    for ts_utc, val in soc_samples:
+        ts_local = ts_utc.astimezone(lpc.LONDON_TZ)
+        if ts_local.date() == today_london:
+            actual_soc_hourly[ts_local.hour].append(val)
+    actual_soc = {
+        h: round(actual_soc_hourly[h][-1], 1) if actual_soc_hourly[h] else None
+        for h in range(24)
+    }
 
     # Virtual SoC Digital Twin State: the store's latest row mapped onto the day.
     # A missing, empty or unreadable store leaves the twin line off the chart
@@ -147,7 +154,7 @@ def fetch_data(ha_env_file=None):
         "actual_usage": actual_usage,
         "actual_soc": actual_soc,
         "virtual_soc": virtual_soc,
-        "current_hour": now.hour
+        "current_hour": now_london.hour,
     }
 
 def print_cli_ascii_charts(data):
@@ -201,7 +208,12 @@ def generated_at_label(now=None):
     The dashboard used to stamp a hardcoded "BST" onto local time, which is wrong
     for roughly five months of the year.
     """
-    now = now or datetime.datetime.now().astimezone()
+    if now is None:
+        now = datetime.datetime.now(lpc.LONDON_TZ)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=lpc.LONDON_TZ)
+    else:
+        now = now.astimezone(lpc.LONDON_TZ)
     return now.strftime("%Y-%m-%d %H:%M:%S %Z")
 
 
@@ -286,7 +298,7 @@ def load_comparison_history(db_path=None, days=30, today=None, live_data=None) -
         return day_map[d_str]
 
     if os.path.exists(target_db):
-        con = ldb.connect(target_db)
+        con = ldb.connect_readonly(target_db)
         try:
             # 1. Forecasts: latest generated_at per (operating_day, plane_group, model_source, curve_kind, target_ts)
             f_rows = con.execute(
@@ -474,7 +486,12 @@ def generate_html_dashboard(data, output_file=None, template_file=None):
         "{{latest_soc_text}}": latest_soc_text,
         "{{solar_svg_content}}": solar_svg,
         "{{usage_svg_content}}": usage_svg,
-        "{{comparison_json}}": json.dumps(comparison, separators=(",", ":")),
+        "{{comparison_json}}": (
+            json.dumps(comparison, separators=(",", ":"))
+            .replace("<", "\\u003c")
+            .replace(">", "\\u003e")
+            .replace("&", "\\u0026")
+        ),
     }
     for placeholder, value in replacements.items():
         html_content = html_content.replace(placeholder, value)

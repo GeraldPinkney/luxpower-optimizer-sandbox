@@ -1353,3 +1353,37 @@ def test_report_stage1_gate_prints_ok_over_considered_and_main_logs_real_keys(tr
     assert len(run_events) == 1
     assert run_events[0]["quality"] == "MEASURED"
     assert run_events[0]["stage1_gate"] == {"ok": 2, "considered": 2, "required": 4, "passed": False}
+
+
+def test_report_preserves_zero_export_and_zero_min_soc(capsys):
+    """#176: 0.0 kWh planned export and 0.0% min_soc_evening must not be treated as blank/missing."""
+    from luxpower import trial_log as tl
+    row = {
+        "expected_solar_kwh": 1.0,
+        "actual_solar_kwh": 1.0,
+        "solar_err_pct": 0.0,
+        "expected_soc_1530": 50.0,
+        "actual_soc_1530": 50.0,
+        "soc_err_pts": 0.0,
+        "forecast_ok": True,
+        "expected_export_kwh": 0.0,
+        "actual_export_kwh_peak": 0.0,
+        "export_err_pct": 0.0,
+        "actual_export_total_kwh": 0.0,
+        "export_outside_peak_kwh": 0.0,
+        "expected_savings_gbp": 0.0,
+        "actual_cash_gbp": 0.0,
+        "cash_err_gbp": 0.0,
+        "peak_import_kwh": 0.0,
+        "min_soc_evening": 0.0,
+        "floor_breach": True,
+        "data_quality": "MEASURED",
+        "forecast_parser_version": 3,
+        "notes": "",
+    }
+    tl.report(row, datetime.date(2026, 11, 20), actual_cons=5.0, gate=(1, 1, ["ok"]))
+    out = capsys.readouterr().out
+    assert "NO PLANNED TARGET" not in out
+    assert "Peak-window export predicted 0.0 kWh" in out
+    assert "Evening SoC floor: UNKNOWN" not in out
+    assert "min 0.0%" in out

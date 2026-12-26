@@ -194,7 +194,7 @@ def check_freshness(now, problems):
         stamp = parse_ts(sync[0]) if sync else None
         if stamp is None:
             problems.append("sync_state: no row")
-        elif (now - stamp.astimezone(TZ)) > dt.timedelta(minutes=45):
+        elif (now.astimezone(dt.UTC) - stamp.astimezone(dt.UTC)) > dt.timedelta(minutes=45):
             problems.append(
                 f"sync_state: last updated {stamp.astimezone(TZ):%H:%M}, "
                 "the 2-minute sync has stopped"
@@ -215,7 +215,7 @@ def check_parity(problems):
     db_file = _db_path()
     if not os.path.exists(db_file):
         return
-    con = ldb.connect(db_file)
+    con = ldb.connect_readonly(db_file)
     try:
         result, _ = ldb.parity(con, ROOT, os.path.join(ROOT, "logs"))
     finally:

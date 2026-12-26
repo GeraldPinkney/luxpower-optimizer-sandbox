@@ -164,7 +164,7 @@ def review(window=7):
 
 
 def main(argv):
-    day = datetime.date.today() - datetime.timedelta(days=1)
+    day = datetime.datetime.now(lpc.LONDON_TZ).date() - datetime.timedelta(days=1)
     done_days = {r["operating_day"] for r in _read(ALT_SCORES_CSV)}
     if day.isoformat() in done_days:
         pass  # idempotent: never re-append a scored day

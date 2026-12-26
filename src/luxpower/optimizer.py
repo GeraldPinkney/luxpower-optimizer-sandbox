@@ -278,6 +278,8 @@ def get_historical_load_profile(
         fallback = dict(DEFAULT_HOURLY_LOAD_KWH)
         return (fallback, "static_default") if return_detail else fallback
 
+    samples = sorted(samples, key=lambda pair: lpc._to_utc(pair[0]))
+    sample_ts_utc = [lpc._to_utc(ts) for ts, _ in samples]
     today = now.astimezone(local_tz).date()
     per_hour: dict[int, list[tuple[int, float]]] = {h: [] for h in range(24)}
     for day_offset in range(1, days + 1):
@@ -286,13 +288,10 @@ def get_historical_load_profile(
             w_start, w_end = lpc.window_bounds(d, h, h + 1, tz=local_tz)
             w_start_utc = w_start.astimezone(datetime.UTC)
             w_end_utc = w_end.astimezone(datetime.UTC)
-            in_window = [
-                (ts, v) for ts, v in samples
-                if w_start_utc <= ts.astimezone(datetime.UTC) < w_end_utc
-            ]
-            if len(in_window) < 2:
+            in_count = sum(1 for ts_u in sample_ts_utc if w_start_utc <= ts_u < w_end_utc)
+            if in_count < 2:
                 continue
-            kwh, _ = lpc.integrate_kwh(in_window, w_start, w_end)
+            kwh, _ = lpc.integrate_kwh(samples, w_start_utc, w_end_utc)
             per_hour[h].append((day_offset, kwh))
 
     profile = {}

@@ -469,6 +469,10 @@ def _phase2_value(value: Any, column: str, spec: dict[str, Any]) -> Any:
 def upsert_phase2_row(con: sqlite3.Connection, table: str, record: dict[str, Any]) -> int:
     spec = PHASE2[table]
     cols = list(record.keys())
+    valid_cols = {row[1] for row in con.execute(f"pragma table_info({table})")}
+    unknown_cols = [c for c in cols if c not in valid_cols]
+    if unknown_cols:
+        raise ValueError(f"{table}: unknown column(s): {', '.join(unknown_cols)}")
     key = [c for c in spec["key"] if c in cols]
     if not key:
         raise ValueError(f"{table}: record has no key column among {spec['key']}")

@@ -280,13 +280,26 @@ def ensure_schema(
     base_path = SCHEMA_PATH if schema_path is None else schema_path
     p2_path = PHASE2_SCHEMA_PATH if phase2_schema_path is None else phase2_schema_path
     v5_path = SCHEMA_V5_PATH if schema_v5_path is None else schema_v5_path
-    con.executescript(Path(base_path).read_text(encoding="utf-8"))
-    if os.path.exists(p2_path):
-        con.executescript(Path(p2_path).read_text(encoding="utf-8"))
-    migrate_v4(con, schema_version_max=schema_version_max, schema_v4_path=schema_v4_path)
-    migrate_v5(con, schema_version_max=schema_version_max)
-    if os.path.exists(v5_path):
-        con.executescript(Path(v5_path).read_text(encoding="utf-8"))
-    migrate_v6(con, schema_version_max=schema_version_max, schema_v6_path=schema_v6_path)
-    migrate_v7(con, schema_version_max=schema_version_max, schema_v7_path=schema_v7_path)
-    migrate_v8(con, schema_version_max=schema_version_max, schema_v8_path=schema_v8_path)
+    if cur_ver == 0 or cur_ver < 4:
+        con.executescript(Path(base_path).read_text(encoding="utf-8"))
+        if os.path.exists(p2_path):
+            con.executescript(Path(p2_path).read_text(encoding="utf-8"))
+        migrate_v4(con, schema_version_max=schema_version_max, schema_v4_path=schema_v4_path)
+    if cur_ver < 5:
+        migrate_v5(con, schema_version_max=schema_version_max)
+        if os.path.exists(v5_path):
+            con.executescript(Path(v5_path).read_text(encoding="utf-8"))
+    if cur_ver < 6:
+        migrate_v6(con, schema_version_max=schema_version_max, schema_v6_path=schema_v6_path)
+    if cur_ver < 7:
+        migrate_v7(con, schema_version_max=schema_version_max, schema_v7_path=schema_v7_path)
+    if cur_ver < 8:
+        migrate_v8(con, schema_version_max=schema_version_max, schema_v8_path=schema_v8_path)
+    else:
+        v8_path = SCHEMA_V8_PATH if schema_v8_path is None else schema_v8_path
+        has_view = con.execute(
+            "select 1 from sqlite_master where type='view' and name='v_trial_grading'"
+        ).fetchone()
+        if not has_view and os.path.exists(v8_path):
+            con.executescript(Path(v8_path).read_text(encoding="utf-8"))
+            con.commit()

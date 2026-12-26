@@ -139,3 +139,41 @@ def test_the_phase2_keys_match_the_archive(store, table):
     sample = spec["key"][0]
     assert sorted(str(r[sample]) for r in src) == sorted(str(r[sample]) for r in got), \
         f"{table}: same keys as the archive"
+
+
+def test_upsert_phase2_row_rejects_unknown_column(tmp_path):
+    """#183: upsert_phase2_row must validate record keys against table_info before SQL interpolation."""
+    db_file = str(tmp_path / "p2.db")
+    con = ldb.connect(db_file)
+    try:
+        ldb.ensure_schema(con)
+        with pytest.raises(ValueError, match="unknown column"):
+            ldb.upsert_phase2_row(con, "forecast_alt_scores", {"scored_at": "t1", "bad_col; DROP": 1})
+    finally:
+        con.close()
+
+
+def test_pass1_calibration_by_day_prefers_scheduled_0200_window(tmp_path):
+    """#182: ad-hoc out-of-window run must not shadow the scheduled 02:00 ±3h PASS_1 calibration factor."""
+    db_file = str(tmp_path / "cal.db")
+    con = ldb.connect(db_file)
+    try:
+        ldb.ensure_schema(con)
+        con.executemany(
+            "INSERT INTO optimizer_history"
+            " (timestamp, operating_day, execution_pass, status, solar_calibration_factor, bank_epoch)"
+            " VALUES (?, ?, 'PASS_1_MORNING', 'OK', ?, 'unassigned')",
+            [
+                ("2026-11-16T08:30:00+00:00", "2026-11-16", 7.77),
+                ("2026-11-16T02:00:35+00:00", "2026-11-16", 1.25),
+                ("2026-11-16T18:00:00+00:00", "2026-11-17", 8.88),
+                ("2026-11-17T02:00:35+00:00", "2026-11-17", 1.35),
+            ],
+        )
+        con.commit()
+    finally:
+        con.close()
+
+    cal = ldb.pass1_calibration_by_day(db_file)
+    assert cal["2026-11-16"] == 1.25
+    assert cal["2026-11-17"] == 1.35

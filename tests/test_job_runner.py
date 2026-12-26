@@ -1303,3 +1303,25 @@ def test_timeout_kills_entire_process_group_leaving_no_orphan_grandchild(tmp_pat
         with contextlib.suppress(OSError):
             os.kill(grandchild_pid, signal.SIGKILL)
     assert not alive, f"grandchild PID {grandchild_pid} survived job timeout!"
+
+
+@pytest.mark.parametrize("bad_timeout", [float("nan"), float("inf"), float("-inf")])
+def test_load_schedule_rejects_non_finite_timeout(tmp_path, bad_timeout):
+    """#183: job_runner must reject non-finite timeout_s values."""
+    sched = tmp_path / "schedule.json"
+    sched.write_text(
+        json.dumps({
+            "timezone": "Europe/London",
+            "jobs": [{
+                "id": "j1",
+                "cron": "0 * * * *",
+                "script": "bin/watch.py",
+                "timeout_s": bad_timeout,
+            }],
+        }),
+        encoding="utf-8",
+    )
+    from luxpower import job_runner as jr
+
+    with pytest.raises(ValueError, match="finite|positive"):
+        jr.load_schedule(str(sched))

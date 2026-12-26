@@ -149,7 +149,7 @@ def _append(path, row):
 def capture(day=None, env=None, fetch_fn=None, planes_fn=None, dry_run=False):
     """Snapshot each entry's curve for `day`. Skips entries already captured."""
     env = env if env is not None else load_env()
-    day = day or datetime.datetime.now().astimezone().date()
+    day = day or datetime.datetime.now(lpc.LONDON_TZ).date()
     planes = (planes_fn or entry_planes)(env)
     existing = {(r["operating_day"], r["entry_id"]) for r in _read(CAPTURE_CSV)}
     rows = []
@@ -161,7 +161,7 @@ def capture(day=None, env=None, fetch_fn=None, planes_fn=None, dry_run=False):
             continue
         plane = planes.get(entry_id, {})
         row = {
-            "captured_at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+            "captured_at": datetime.datetime.now(lpc.LONDON_TZ).isoformat(timespec="seconds"),
             "operating_day": day.isoformat(),
             "entry_id": entry_id,
             "label": label_for(entry_id, plane),
@@ -201,7 +201,7 @@ def load_groups(path=None):
     if not os.path.exists(path):
         return {}
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             raw = json.load(f)
     except (OSError, ValueError):
         return {}
@@ -229,7 +229,7 @@ def _score_curve(curve_kwh, actual_by_hour, day, entry_id, label, done, dry_run=
     total_f = round(sum(curve_kwh.values()), 3)
     total_a = round(sum(actual_by_hour.values()), 3)
     row = {
-        "scored_at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+        "scored_at": datetime.datetime.now(lpc.LONDON_TZ).isoformat(timespec="seconds"),
         "operating_day": day.isoformat(), "entry_id": entry_id, "label": label,
         "forecast_kwh": total_f, "actual_kwh": total_a,
         "error_pct": round((total_f - total_a) / total_a * 100.0, 1) if total_a > 0.05 else "",
@@ -302,30 +302,38 @@ def hourly_kwh(samples, start, end, tz=None):
     attributed one hour early during BST.
     """
     total: dict[int, float] = {}
-    tz = tz or datetime.datetime.now().astimezone().tzinfo
-    start, end = start.astimezone(tz), end.astimezone(tz)
+    tz = tz or lpc.LONDON_TZ
+    start_utc = start.astimezone(datetime.UTC)
+    end_utc = end.astimezone(datetime.UTC)
     # Never integrate past the present: a partial day would otherwise hold the
     # last reading for hours that have not happened yet and inflate the actual.
-    now = datetime.datetime.now().astimezone(tz)
-    end = min(end, now)
-    pts = sorted((ts.astimezone(tz), float(v)) for ts, v in samples if v is not None)
+    now_utc = datetime.datetime.now(datetime.UTC)
+    end_utc = min(end_utc, now_utc)
+    pts = sorted((ts.astimezone(datetime.UTC), float(v)) for ts, v in samples if v is not None)
 
-    def add(lo, hi, watts):
-        cur = lo
-        while cur < hi:
-            hour_end = cur.replace(minute=0, second=0, microsecond=0) + datetime.timedelta(hours=1)
-            seg_end = min(hi, hour_end)
-            if seg_end > cur:
+    def add(lo_utc, hi_utc, watts):
+        cur = lo_utc.astimezone(tz)
+        hi_local = hi_utc.astimezone(tz)
+        while cur.astimezone(datetime.UTC) < hi_utc:
+            next_hour_local = cur.replace(minute=0, second=0, microsecond=0) + datetime.timedelta(hours=1)
+            next_hour_utc = next_hour_local.astimezone(datetime.UTC)
+            seg_end_utc = min(hi_utc, next_hour_utc)
+            if seg_end_utc <= cur.astimezone(datetime.UTC):
+                # Fallback across unusual zone transitions: advance by 1 hour in UTC
+                seg_end_utc = min(hi_utc, cur.astimezone(datetime.UTC) + datetime.timedelta(hours=1))
+            if seg_end_utc > cur.astimezone(datetime.UTC):
                 total[cur.hour] = total.get(cur.hour, 0.0) + watts / 1000.0 * (
-                    (seg_end - cur).total_seconds() / 3600.0)
-            cur = seg_end
+                    (seg_end_utc - cur.astimezone(datetime.UTC)).total_seconds() / 3600.0)
+            cur = seg_end_utc.astimezone(tz)
+            if cur.astimezone(datetime.UTC) >= hi_utc and hi_local is not None:
+                break
 
     for i in range(len(pts) - 1):
-        lo, hi = max(pts[i][0], start), min(pts[i + 1][0], end)
+        lo, hi = max(pts[i][0], start_utc), min(pts[i + 1][0], end_utc)
         if hi > lo:
             add(lo, hi, pts[i][1])
     if pts:
-        lo, hi = max(pts[-1][0], start), end
+        lo, hi = max(pts[-1][0], start_utc), end_utc
         if hi > lo:
             add(lo, hi, pts[-1][1])
     return total
@@ -354,7 +362,7 @@ def main(argv):
     ap.add_argument("action", choices=["capture", "score", "run", "report"])
     ap.add_argument("--day")
     a = ap.parse_args(argv)
-    today = datetime.datetime.now().astimezone().date()
+    today = datetime.datetime.now(lpc.LONDON_TZ).date()
     day = datetime.date.fromisoformat(a.day) if a.day else today
     if a.action == "capture":
         for r in capture(day):

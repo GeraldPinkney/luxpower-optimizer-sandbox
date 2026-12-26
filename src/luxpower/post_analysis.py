@@ -158,7 +158,9 @@ def evaluate_day(env, day, db_path=None, events=None):
         p1, p2, eff_export, tariffs
     )
 
-    load_profile = opt.get_historical_load_profile(env, now=day_start)
+    load_profile, load_profile_source = opt._fetch_load_profile_for_run(
+        env, now=day_start
+    )
     expected_load = round(sum(load_profile.values()), 3)
 
     solar_hist = lpc.fetch_history(env, tl.ENTITY_SOLAR, solar_start, day_end)
@@ -215,6 +217,8 @@ def evaluate_day(env, day, db_path=None, events=None):
     )
 
     notes = []
+    if load_profile_source != "ha_history":
+        notes.append(f"LOAD_PROFILE_{load_profile_source.upper()}")
     if liveness_status != "MEASURED":
         notes.append(f"SOC_{liveness_status}")
     if fault_note:
@@ -439,7 +443,10 @@ def compute_rolling_24h_usage(ha_env, load_profile=None, now=None, tz=None) -> l
         samples = lpc.fetch_history(ha_env, "sensor.luxpower_home_consumption", start_dt, now_dt)
     except Exception:
         samples = []
-    samples = [(ts, v) for ts, v in (samples or []) if v <= opt.MAX_PLAUSIBLE_LOAD_W]
+    samples = sorted(
+        ((ts, v) for ts, v in (samples or []) if v <= opt.MAX_PLAUSIBLE_LOAD_W),
+        key=lambda item: lpc._to_utc(item[0]),
+    )
 
     profile = load_profile or {}
     buckets = []
@@ -447,8 +454,11 @@ def compute_rolling_24h_usage(ha_env, load_profile=None, now=None, tz=None) -> l
         w_start = start_dt + datetime.timedelta(hours=i)
         w_end = w_start + datetime.timedelta(hours=1)
         hour_int = w_start.astimezone(local_tz).hour
-        in_window = [(t, v) for t, v in samples if w_start <= t <= w_end]
-        actual_kwh, _ = lpc.integrate_kwh(in_window, w_start, w_end)
+        actual_kwh, _ = lpc.integrate_kwh(
+            samples,
+            w_start.astimezone(datetime.UTC),
+            w_end.astimezone(datetime.UTC),
+        )
         expected_kwh = round(float(profile.get(hour_int, 0.0) or 0.0), 3)
         buckets.append(
             {
@@ -539,11 +549,15 @@ def render_performance_page(rows, rolling_24h=None, now=None) -> str:
     ]
     avg_7d_ratio = (sum(measured_recent) / len(measured_recent)) if measured_recent else None
 
-    measured_rows = [
-        r for r in rows if (r.get("data_quality") or "MEASURED").upper() == "MEASURED"
+    option_a_rows = [r for r in rows if _to_float(r.get("expected_bill_delta_gbp")) is not None]
+    gbp_rows = option_a_rows if option_a_rows else rows
+    legacy_excluded = len(rows) - len(option_a_rows) if option_a_rows else 0
+    measured_gbp_rows = [
+        r for r in gbp_rows if (r.get("data_quality") or "MEASURED").upper() == "MEASURED"
     ]
-    cum_expected_gbp = sum(_row_expected_cash(r) or 0.0 for r in measured_rows)
-    cum_realized_gbp = sum(_to_float(r.get("realized_gbp")) or 0.0 for r in measured_rows)
+    cum_expected_gbp = sum(_row_expected_cash(r) or 0.0 for r in measured_gbp_rows)
+    cum_realized_gbp = sum(_to_float(r.get("realized_gbp")) or 0.0 for r in measured_gbp_rows)
+    legacy_note = f" ({legacy_excluded} pre-v8 excl.)" if legacy_excluded else ""
     faulted_days = [
         str(r.get("day") or "")
         for r in rows
@@ -561,7 +575,7 @@ def render_performance_page(rows, rolling_24h=None, now=None) -> str:
         else '<span class="badge badge-measured">MEASURED</span>'
     )
 
-    gbp_svg = _render_gbp_svg(rows)
+    gbp_svg = _render_gbp_svg(gbp_rows)
     delta_svg = _render_delta_svg(rows)
     rolling_svg = _render_rolling_24h_svg(rolling_24h)
 
@@ -743,7 +757,7 @@ def render_performance_page(rows, rolling_24h=None, now=None) -> str:
         <div class="tile">
             <div class="tile-label">Latest Realization ({latest_day})</div>
             <div class="tile-value" style="color: #34d399;">{_fmt_pct(latest_ratio)}</div>
-            <div class="tile-sub">Quality: {latest_quality}</div>
+            <div class="tile-sub">Quality: {_html.escape(latest_quality)}</div>
         </div>
         <div class="tile">
             <div class="tile-label">7-Day Measured Avg</div>
@@ -753,7 +767,7 @@ def render_performance_page(rows, rolling_24h=None, now=None) -> str:
         <div class="tile">
             <div class="tile-label">Cumulative GBP (Measured)</div>
             <div class="tile-value" style="color: #10b981;">{_fmt_gbp(cum_realized_gbp)}</div>
-            <div class="tile-sub">Expected {_fmt_gbp(cum_expected_gbp)}</div>
+            <div class="tile-sub">Expected {_fmt_gbp(cum_expected_gbp)}{legacy_note}</div>
         </div>
         <div class="tile">
             <div class="tile-label">Latest Deltas</div>

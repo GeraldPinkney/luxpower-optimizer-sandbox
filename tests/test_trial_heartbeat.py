@@ -444,3 +444,18 @@ def test_bms_held_signal_in_soc_history_or_comms_sensor_alerts_without_w000_and_
 
 
 
+
+
+def test_cached_fault_uses_utc_across_autumn_dst_fallback():
+    """#180: across UK fall-back (2026-10-25), 00:30 BST -> 01:30 GMT is 2h elapsed, not 1h."""
+    from zoneinfo import ZoneInfo
+
+    london = ZoneInfo("Europe/London")
+    seen = datetime.datetime(2026, 10, 25, 0, 30, tzinfo=london)
+    # 25 hours earlier? Actually 2026-10-25 00:30 BST = 2026-10-24 23:30 UTC.
+    # FAULT_STATE_HOURS + 0.5h later in UTC:
+    now_utc = seen.astimezone(datetime.UTC) + datetime.timedelta(hours=hb.FAULT_STATE_HOURS + 0.5)
+    now_london = now_utc.astimezone(london)
+    state = {"known_fault": {"open": True, "code": "W000", "observed_at": seen.isoformat()}}
+    # Under wall-clock subtraction on fallback day, now_london - seen is 0.5h LESS than UTC elapsed!
+    assert hb.cached_fault(state, now_london) is None

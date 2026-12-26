@@ -108,7 +108,7 @@ def write(op, host, sn, param, value):
 def audit(**rec):
     os.makedirs(LOGS, exist_ok=True)
     rec["at"] = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
-    with open(AUDIT_LOG, "a") as f:
+    with open(AUDIT_LOG, "a", encoding="utf-8") as f:
         f.write(json.dumps(rec, sort_keys=True) + "\n")
 
 
@@ -162,7 +162,8 @@ def main():
         if not os.path.exists(BEFORE_FILE):
             print(f"FAIL: {BEFORE_FILE} missing - nothing to revert to")
             return 1
-        saved = json.load(open(BEFORE_FILE))["values"]
+        with open(BEFORE_FILE, encoding="utf-8") as f:
+            saved = json.load(f)["values"]
         print(f"\nreverting slot 1 to {saved}")
         for k, v in saved.items():
             r = write(op, host, sn, k, v)
@@ -198,9 +199,18 @@ def main():
         return 0
 
     os.makedirs(LOGS, exist_ok=True)
-    json.dump({"written_at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
-               "values": before, "test_target": target, "slot": SLOT},
-              open(BEFORE_FILE, "w"), indent=1, sort_keys=True)
+    with open(BEFORE_FILE, "w", encoding="utf-8") as f:
+        json.dump(
+            {
+                "written_at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+                "values": before,
+                "test_target": target,
+                "slot": SLOT,
+            },
+            f,
+            indent=1,
+            sort_keys=True,
+        )
     print(f"saved original slot values to {BEFORE_FILE}")
 
     print("\nwriting:")

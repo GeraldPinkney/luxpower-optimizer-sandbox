@@ -74,14 +74,17 @@ def post(opener, url, data):
     return _portal.post_form(opener, url, data, timeout=TIMEOUT, user_agent=UA)
 
 
-def fetch_events(opener):
+def fetch_events(opener, *, max_pages: int = 50):
     events: list[dict[str, Any]] = []
     page = 1
     while True:
+        if page > max_pages:
+            raise RuntimeError(f"event API pagination exceeded max_pages={max_pages}")
         with post(opener, EVENT_API, {"page": page, "rows": 50}) as resp:
             payload = json.loads(resp.read().decode())
         if not payload.get("success"):
-            raise RuntimeError(f"event API success=false: {payload}")
+            detail = str(payload.get("msg") or payload.get("message") or "success=false")
+            raise RuntimeError(f"event API success=false: {detail[:200]}")
         rows = payload.get("rows") or []
         events.extend(rows)
         total = int(payload.get("total", len(events)))

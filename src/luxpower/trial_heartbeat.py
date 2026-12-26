@@ -392,9 +392,9 @@ def soc_state(env, entity=SOC_ENTITY):
     if last:
         try:
             dt = datetime.datetime.fromisoformat(last.replace("Z", "+00:00"))
-            if dt.tzinfo is None:
+            if dt.tzinfo is None or dt.utcoffset() is None:
                 dt = dt.replace(tzinfo=datetime.UTC)
-            age = (datetime.datetime.now(datetime.UTC) - dt).total_seconds() / 3600.0
+            age = (datetime.datetime.now(datetime.UTC) - dt.astimezone(datetime.UTC)).total_seconds() / 3600.0
         except (ValueError, TypeError):
             age = None
     try:
@@ -497,7 +497,7 @@ def cached_fault(state, now):
         seen = _as_london(datetime.datetime.fromisoformat(str(raw.get("observed_at") or "").replace("Z", "+00:00")))
     except ValueError:
         return None
-    age = (_as_london(now) - seen).total_seconds() / 3600.0
+    age = (_as_london(now).astimezone(datetime.UTC) - seen.astimezone(datetime.UTC)).total_seconds() / 3600.0
     if age < 0 or age > FAULT_STATE_HOURS:
         return None
     return raw
