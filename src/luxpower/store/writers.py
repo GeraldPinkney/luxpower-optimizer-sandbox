@@ -9,6 +9,7 @@ import sqlite3
 from collections.abc import Callable
 from typing import Any
 
+from luxpower import config as _cfg
 from luxpower.store import connection as _conn
 from luxpower.store import migrations as _mig
 
@@ -115,7 +116,7 @@ def upsert_history(con: sqlite3.Connection, record: dict[str, Any], epoch: str |
     ]
     _upsert(con, "optimizer_history", cols, ("timestamp", "execution_pass"), (
         ts, _text(record.get("execution_pass")) or "UNKNOWN", day,
-        _text(record.get("inverter_sn")) or "2232005016",
+        _text(record.get("inverter_sn")) or _cfg.DEFAULT_INVERTER_SERIAL,
         epoch or _epoch(record),
         coerce_float(record.get("physical_soc")), coerce_float(record.get("virtual_soc")),
         coerce_float(record.get("solar_forecast_today_kwh")), coerce_float(record.get("target_cutoff_soc")),
@@ -155,7 +156,7 @@ def upsert_virtual_state(con: sqlite3.Connection, state: dict[str, Any], epoch: 
         ("computed_at", "execution_pass"),
         (
             run[0] if run else None, day, execution_pass, computed,
-            _text(state.get("inverter_sn")) or "2232005016", epoch or _epoch(state),
+            _text(state.get("inverter_sn")) or _cfg.DEFAULT_INVERTER_SERIAL, epoch or _epoch(state),
             coerce_float(state.get("target_cutoff_soc")),
             coerce_float(state.get("virtual_soc_1530")),
             coerce_float(state.get("virtual_soc_end_of_day")),
@@ -182,7 +183,7 @@ def upsert_trial(con: sqlite3.Connection, row: dict[str, Any], epoch: str | None
         "notes", "data_quality", "soc_liveness",
     ]
     _upsert(con, "trial_log", cols, ("operating_day",), (
-        day, _text(row.get("logged_at")), _text(row.get("inverter_sn")) or "2232005016",
+        day, _text(row.get("logged_at")), _text(row.get("inverter_sn")) or _cfg.DEFAULT_INVERTER_SERIAL,
         epoch or _epoch(row),
         coerce_float(row.get("expected_solar_kwh")),
         coerce_float(row.get("expected_solar_raw_kwh")),
@@ -545,7 +546,7 @@ def upsert_solar_yield_rows(con: sqlite3.Connection, rows: Any) -> int:
                 r["timestamp"],
                 r.get("sample_source", "ha_history"),
                 r["operating_day"],
-                r.get("inverter_sn") or "2232005016",
+                r.get("inverter_sn") or _cfg.DEFAULT_INVERTER_SERIAL,
                 float(r["yield_kwh"]),
                 r.get("held_sample_seconds", 0),
                 r.get("is_held"),
@@ -585,7 +586,7 @@ def upsert_soc_history_rows(con: sqlite3.Connection, rows: Any) -> int:
                 _text(r.get("operating_day")),
                 r.get("execution_pass"),
                 r.get("run_id"),
-                _text(r.get("inverter_sn")) or "2232005016",
+                _text(r.get("inverter_sn")) or _cfg.DEFAULT_INVERTER_SERIAL,
                 _epoch(r),
                 coerce_float(r.get("physical_soc")),
                 coerce_float(r.get("virtual_soc")),
@@ -599,31 +600,6 @@ def upsert_soc_history_rows(con: sqlite3.Connection, rows: Any) -> int:
         ],
     )
     return len(rows)
-
-
-def _ensure_post_analysis_table(con: sqlite3.Connection) -> None:
-    con.execute(
-        """
-        CREATE TABLE IF NOT EXISTS post_analysis (
-            day                TEXT PRIMARY KEY,
-            expected_solar_kwh REAL,
-            actual_solar_kwh   REAL,
-            delta_solar_kwh    REAL,
-            expected_load_kwh  REAL,
-            actual_load_kwh    REAL,
-            delta_load_kwh     REAL,
-            expected_soc_pct   REAL,
-            actual_soc_pct     REAL,
-            delta_soc_pct      REAL,
-            expected_gbp           REAL,
-            expected_gbp_effective REAL,
-            realized_gbp           REAL,
-            realization_ratio      REAL,
-            data_quality           TEXT,
-            updated_at             TEXT
-        )
-        """
-    )
 
 
 def upsert_post_analysis(row: dict[str, Any], db_path: str | None = None) -> None:

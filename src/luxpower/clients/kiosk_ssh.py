@@ -18,7 +18,7 @@ from typing import Any
 from luxpower import config as _cfg
 from luxpower import logging as _lplog
 
-DEFAULT_KIOSK_SSH_HOST = "hermes@192.168.178.56"
+DEFAULT_KIOSK_SSH_HOST = _cfg.DEFAULT_KIOSK_SSH_HOST
 DEFAULT_KIOSK_SSH_KEY = _cfg.DEFAULT_KIOSK_SSH_KEY
 DEFAULT_KIOSK_REMOTE_PATH = ".local/share/kitchen-display/solar.html"
 DEFAULT_KIOSK_PERF_REMOTE_PATH = ".local/share/kitchen-display/performance.html"

@@ -64,7 +64,7 @@ _warned: set[str] = _conn._warned
 
 # Private compatibility aliases kept for existing internal callers/tests
 _rows = _conn._rows
-_MIRRORS, _ensure_post_analysis_table = _writers._MIRRORS, _writers._ensure_post_analysis_table
+_MIRRORS = _writers._MIRRORS
 _text, _epoch, _upsert = _writers._text, _writers._epoch, _writers._upsert
 _phase2_value, _phase2_writer = _writers._phase2_value, _writers._phase2_writer
 _csv_rows, _canon, _dump, _call_source = _legacy._csv_rows, _legacy._canon, _legacy._dump, _legacy._call_source
