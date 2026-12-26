@@ -51,7 +51,7 @@ def portal_credentials():
     return _portal.load_portal_credentials()
 
 
-INVERTER_SN = os.environ.get("LUX_SERIAL", "2232005016")
+INVERTER_SN = os.environ.get("LUX_SERIAL", _cfg.DEFAULT_INVERTER_SERIAL)
 
 UA = _portal.DEFAULT_USER_AGENT
 
