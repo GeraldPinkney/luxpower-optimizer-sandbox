@@ -57,7 +57,13 @@ VOLATILE = {"valueFrame", "HOLD_TIME", "inverterRuntimeDeviceTime"}
 
 def in_window(now=None):
     """True while forced discharge could act, in which case refuse to touch it."""
-    now = now or datetime.datetime.now()
+    from zoneinfo import ZoneInfo
+
+    london = ZoneInfo("Europe/London")
+    if now is None:
+        now = datetime.datetime.now(london)
+    elif now.tzinfo is not None:
+        now = now.astimezone(london)
     return 16 <= now.hour < 19
 
 
@@ -88,7 +94,7 @@ def main(argv=None):
               f"{lpo.FORCED_DISCHARGE_MIN_SOC_PERCENT}%")
         return 4
 
-    with open(SNAPSHOT_FILE, "w") as f:
+    with open(SNAPSHOT_FILE, "w", encoding="utf-8") as f:
         json.dump({"taken_at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
                    "inverter_sn": sn, "params": params}, f, indent=1)
     print(f"snapshot: {SNAPSHOT_FILE} ({len(params)} parameters)")

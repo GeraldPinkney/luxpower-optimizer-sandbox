@@ -21,6 +21,7 @@ import contextlib
 import datetime as dt
 import errno
 import json
+import math
 import os
 import pathlib
 import re
@@ -140,8 +141,8 @@ def load_schedule(path: str | None = None) -> dict[str, Any]:
         alert_on_stdout = _require_bool(entry, "alert_on_stdout", False, job_id)
         prune = _require_bool(entry, "prune", False, job_id)
         timeout_s = float(entry.get("timeout_s", DEFAULT_TIMEOUT_S))
-        if timeout_s <= 0:
-            raise ValueError(f"job {job_id!r} timeout_s must be positive")
+        if not math.isfinite(timeout_s) or timeout_s <= 0:
+            raise ValueError(f"job {job_id!r} timeout_s must be positive and finite")
         retention_days = int(entry.get("retention_days", DEFAULT_RETENTION_DAYS))
         if retention_days <= 0:
             raise ValueError(f"job {job_id!r} retention_days must be positive")
@@ -263,9 +264,14 @@ def try_job_lock(lock_path: str) -> Iterator[bool]:
         with open(lock_path, "a", encoding="utf-8") as fh:
             try:
                 fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
+            except (BlockingIOError, PermissionError):
                 yield False
                 return
+            except OSError as exc:
+                if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES):
+                    yield False
+                    return
+                raise
             try:
                 yield True
             finally:
@@ -328,8 +334,13 @@ def active_job_locks(locks_dir: str | None = None) -> list[str]:
                 with open(entry, "rb") as fh:
                     try:
                         fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    except BlockingIOError:
+                    except (BlockingIOError, PermissionError):
                         active.append(entry.stem)
+                    except OSError as exc:
+                        if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES):
+                            active.append(entry.stem)
+                        else:
+                            raise
                     else:
                         with contextlib.suppress(OSError):
                             fcntl.flock(fh, fcntl.LOCK_UN)

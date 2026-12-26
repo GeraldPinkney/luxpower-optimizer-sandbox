@@ -188,6 +188,7 @@ class PortalClient:
         *,
         event_api: str | None = None,
         page_size: int = DEFAULT_EVENT_PAGE_SIZE,
+        max_pages: int = 50,
         timeout: float | None = None,
     ) -> list[dict[str, Any]]:
         """Paginate the read-only portal event list until all rows are retrieved."""
@@ -195,13 +196,16 @@ class PortalClient:
         page = 1
         target_url = event_api or self.event_api
         while True:
+            if page > max_pages:
+                raise RuntimeError(f"event API pagination exceeded max_pages={max_pages}")
             payload = self.post_json(
                 target_url,
                 {"page": page, "rows": page_size},
                 timeout=timeout,
             )
             if not payload.get("success"):
-                raise RuntimeError(f"event API success=false: {payload}")
+                detail = str(payload.get("msg") or payload.get("message") or "success=false")
+                raise RuntimeError(f"event API success=false: {detail[:200]}")
             rows = payload.get("rows") or []
             events.extend(rows)
             total = int(payload.get("total", len(events)))

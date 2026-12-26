@@ -1075,3 +1075,53 @@ def test_post_analysis_1530_checkpoint_freshness_via_soc_history(tmp_path, monke
     assert "SOC_1530_" in row_stale["notes"]
     assert row_stale["delta_soc_pct"] is None
     assert row_stale["realization_ratio"] is None
+
+
+def test_rolling_24h_preserves_zoh_and_page_separates_cohorts_and_escapes_quality(monkeypatch):
+    """#174/#176/#183: rolling 24h ZOH carry-forward, Option A vs pre-v8 separation, HTML escaping."""
+    from luxpower import post_analysis as pa
+
+    now_dt = datetime.datetime(2026, 7, 15, 14, 0, tzinfo=pa.lpc.LONDON_TZ)  # BST
+    pre_sample = (now_dt - datetime.timedelta(hours=23, minutes=30)).astimezone(datetime.UTC)
+    monkeypatch.setattr(pa.lpc, "fetch_history", lambda *_a, **_k: [(pre_sample, 1000.0)])
+    buckets = pa.compute_rolling_24h_usage({"HA_URL": "http://ha.invalid", "HA_TOKEN": "t"}, now=now_dt)
+    # Hour index 1 starts 23h ago (after pre_sample) with zero in-window events -> must hold 1000W = 1.0 kWh!
+    assert buckets[1]["actual_kwh"] == pytest.approx(1.0, abs=0.002)
+
+    rows = [
+        {"day": "2026-11-10", "data_quality": "MEASURED", "expected_gbp": 9.99, "realized_gbp": 1.00},
+        {
+            "day": "2026-11-11",
+            "data_quality": "FAULTED",
+            "expected_bill_delta_gbp": 2.00,
+            "realized_gbp": 1.50,
+            "realization_ratio": 0.75,
+        },
+        {
+            "day": "2026-11-12",
+            "data_quality": "MEASURED",
+            "expected_bill_delta_gbp": 3.00,
+            "realized_gbp": 2.50,
+            "realization_ratio": 0.83,
+        },
+    ]
+    html = pa.render_performance_page(rows, now=now_dt)
+    # Cumulative Option A expected should be £3.00 (not £9.99 + £3.00 = £12.99!)
+    assert "£3.00" in html
+    assert "£12.99" not in html
+    assert "1 pre-v8 excl." in html
+
+    esc_html = pa.render_performance_page(
+        [
+            {
+                "day": "2026-11-12",
+                "data_quality": "<script>bad</script>",
+                "expected_bill_delta_gbp": 3.00,
+                "realized_gbp": 2.50,
+                "realization_ratio": 0.83,
+            }
+        ],
+        now=now_dt,
+    )
+    assert "<script>bad</script>" not in esc_html
+    assert "&lt;SCRIPT&gt;BAD&lt;/SCRIPT&gt;" in esc_html

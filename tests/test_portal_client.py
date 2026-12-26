@@ -158,3 +158,44 @@ def test_portal_client_is_strictly_read_only():
     src = (REPO_ROOT / "src" / "luxpower" / "clients" / "portal.py").read_text(encoding="utf-8")
     for forbidden in ("remoteSet", "write/hold", "WRITE_ALLOWLIST", "stage2_"):
         assert forbidden not in src, f"read-only portal client must never contain {forbidden!r}"
+
+
+def test_list_events_caps_pagination_and_sanitizes_api_error():
+    """#183: infinite pagination must raise and success=false must not dump raw payload secrets."""
+    class _DynamicOpener:
+        def __init__(self, handler):
+            self._handler = handler
+
+        def open(self, req, timeout=None):
+            raw_data = req.data.decode("utf-8") if getattr(req, "data", None) else ""
+            params = {k: v[0] for k, v in parse_qs(raw_data).items()}
+            return _ClosingBytesResponse(self._handler(req.full_url, params, timeout=timeout))
+
+    def infinite_handler(url, payload, timeout=None):
+        if "login" in url:
+            return {"success": True}
+        return {"success": True, "rows": [{"id": payload.get("page")}], "total": 999999}
+
+    with portal.PortalClient(
+        username="u",
+        password="p",
+        opener_factory=lambda: _DynamicOpener(infinite_handler),
+    ) as client:
+        client.login()
+        with pytest.raises(RuntimeError, match="max_pages"):
+            client.fetch_events(page_size=1, max_pages=3)
+
+    def secret_err_handler(url, payload, timeout=None):
+        if "login" in url:
+            return {"success": True}
+        return {"success": False, "msg": "bad request", "token": "SUPER_SECRET_VALUE"}
+
+    with portal.PortalClient(
+        username="u",
+        password="p",
+        opener_factory=lambda: _DynamicOpener(secret_err_handler),
+    ) as client2:
+        client2.login()
+        with pytest.raises(RuntimeError) as exc_info:
+            client2.fetch_events()
+        assert "SUPER_SECRET_VALUE" not in str(exc_info.value)

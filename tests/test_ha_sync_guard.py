@@ -525,3 +525,38 @@ def test_sync_mid_publish_deadline_aborts_remaining_writes_soc_history_and_fails
     assert ok2 is True  # rejected read returns ok=True with streak incremented
     assert post_called == [], "post_lux must not be invoked after pass deadline expired during login"
     assert st2.get("last_reason") == "transport:TimeoutError"
+
+
+def test_sync_logs_soc_history_ok_false_when_soc_history_write_fails(tmp_path, monkeypatch):
+    """#182: failing to write soc_history must surface soc_history_ok=False in sync_run telemetry."""
+    from luxpower import ha_sync as hs
+
+    events: list[tuple[str, str, dict]] = []
+    monkeypatch.setattr(hs, "get_ha_config", lambda *_a, **_k: {"url": "http://ha.invalid", "token": "t"})
+    monkeypatch.setattr(hs, "_call_update_ha_sensor", lambda *_a, **_k: True)
+    monkeypatch.setattr(hs.lpc, "log_event", lambda lvl, ev, **kw: events.append((lvl, ev, kw)))
+
+    orig_write = hs.ldb.write
+
+    def boom(table, *a, **k):
+        if table == "soc_history":
+            raise RuntimeError("disk full")
+        return orig_write(table, *a, **k)
+
+    monkeypatch.setattr(hs.ldb, "write", boom)
+    payload = {
+        "success": True,
+        "soc": 55,
+        "vBat": 520,
+        "ppv": 0,
+        "pCharge": 0,
+        "pDisCharge": 0,
+        "pToGrid": 0,
+        "pToUser": 0,
+        "consumptionPower": 300,
+        "statusText": "Normal",
+    }
+    ok, _event, _state = hs.sync_luxpower(state_path=str(tmp_path / "sync.json"), fetch=lambda: payload)
+    assert ok is True
+    assert any(ev == "soc_history_write_failed" and lvl == "WARNING" for lvl, ev, _ in events)
+    assert any(ev == "sync_run" and kw.get("soc_history_ok") is False for _, ev, kw in events)

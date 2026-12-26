@@ -507,9 +507,11 @@ def sync_luxpower(
         ):
             success_count += 1
 
+    soc_history_ok = True
     try:
         ldb.write("soc_history", [_soc_history_row(data, now=now_dt, bms_state=bms_state)])
     except Exception as exc:
+        soc_history_ok = False
         print(f"Warning: soc_history write failed ({exc})", file=sys.stderr)
         lpc.log_event("WARNING", "soc_history_write_failed", error=str(exc))
 
@@ -521,7 +523,7 @@ def sync_luxpower(
                   soc=data.get("soc"), vbat=(data.get("vBat") or 0) / 10.0,
                   ppv=data.get("ppv"), status=data.get("statusText"),
                   published=success_count, sensors=len(sensors), attempts=attempts,
-                  deadline_expired=deadline_expired)
+                  deadline_expired=deadline_expired, soc_history_ok=soc_history_ok)
     return ok, event, state
 
 

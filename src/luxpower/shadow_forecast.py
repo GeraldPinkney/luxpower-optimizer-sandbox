@@ -94,7 +94,7 @@ def read_csv(path):
     return ldb.phase2_rows_safe(table) or []
     if not os.path.exists(path):
         return []
-    with open(path, newline="") as f:
+    with open(path, encoding="utf-8", newline="") as f:
         return list(csv.DictReader(f))
 
 
@@ -119,7 +119,7 @@ def append_row(path, row, dry_run=False):
 # --------------------------------------------------------------------------
 def capture(day=None, env=None, forecast_fn=None, dry_run=False, version=None):
     """Snapshot `day`'s hourly forecast once. Returns the row, or None if already captured."""
-    day = day or datetime.datetime.now().astimezone().date()
+    day = day or datetime.datetime.now(opt.lpc.LONDON_TZ).date()
     if any((r.get("operating_day") or "").strip() == day.isoformat()
            for r in read_csv(CAPTURE_CSV)):
         return None                                   # already captured today
@@ -132,7 +132,7 @@ def capture(day=None, env=None, forecast_fn=None, dry_run=False, version=None):
     elif total <= 0:
         notes.append("ZERO_FORECAST")
     row = {
-        "captured_at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+        "captured_at": datetime.datetime.now(opt.lpc.LONDON_TZ).isoformat(timespec="seconds"),
         "operating_day": day.isoformat(),
         "data_quality": "SHADOW_CAPTURE",
         "forecast_parser_version": opt.FORECAST_PARSER_VERSION,

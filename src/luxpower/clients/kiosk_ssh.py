@@ -60,8 +60,8 @@ def load_kiosk_env(
                             env_file_known_hosts = v
                         elif k in values and v:
                             values[k] = v
-        except OSError:
-            pass
+        except OSError as exc:
+            _lplog.log_event("WARNING", "kiosk_env_read_failed", path=env_path, error=str(exc))
     for key in ("KIOSK_SSH_HOST", "KIOSK_SSH_KEY", "KIOSK_REMOTE_PATH", "KIOSK_PERF_REMOTE_PATH"):
         env_val = os.environ.get(key)
         if env_val:
@@ -98,7 +98,7 @@ def build_ssh_command(
     remote_cmd = (
         f"mkdir -p {shlex.quote(remote_dir)} "
         f"&& cat > {shlex.quote(tmp_path)} "
-        f"&& mv {shlex.quote(tmp_path)} {shlex.quote(remote_path)}"
+        f"&& mv -- {shlex.quote(tmp_path)} {shlex.quote(remote_path)}"
     )
     argv = [
         "ssh",
@@ -108,11 +108,14 @@ def build_ssh_command(
         "BatchMode=yes",
     ]
     if known_hosts:
+        if any(ch in known_hosts for ch in ('"', "\n", "\r")):
+            raise ValueError(f"invalid known_hosts path: {known_hosts!r}")
+        known_hosts_opt = f'"{known_hosts}"' if any(ch.isspace() for ch in known_hosts) else known_hosts
         argv.extend([
             "-o",
             "StrictHostKeyChecking=yes",
             "-o",
-            f"UserKnownHostsFile={known_hosts}",
+            f"UserKnownHostsFile={known_hosts_opt}",
             "-o",
             "GlobalKnownHostsFile=none",
             "-o",
@@ -148,6 +151,17 @@ def publish_html(
     if not isinstance(html, str) or not html.startswith("<!DOCTYPE html"):
         return False
     if not key or not os.path.isfile(key):
+        detail = f"SSH key not found: {key!r}"
+        if warn_stderr_prefix:
+            print(f"{warn_stderr_prefix} ({detail})", file=sys.stderr)
+        _lplog.log_event(
+            failure_level,
+            failure_event,
+            host=host,
+            path=remote_path,
+            key=key,
+            error=detail,
+        )
         return False
     if known_hosts and not os.path.isfile(known_hosts):
         detail = f"configured known_hosts file not found: {known_hosts}"

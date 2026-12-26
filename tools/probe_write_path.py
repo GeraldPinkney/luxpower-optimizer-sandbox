@@ -99,7 +99,7 @@ def write_param(op, base, inverter_sn, param, value):
 def audit(record):
     os.makedirs(os.path.dirname(AUDIT_LOG), exist_ok=True)
     record["at"] = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
-    with open(AUDIT_LOG, "a") as f:
+    with open(AUDIT_LOG, "a", encoding="utf-8") as f:
         f.write(json.dumps(record, sort_keys=True) + "\n")
 
 

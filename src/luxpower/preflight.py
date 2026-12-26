@@ -752,15 +752,20 @@ def _check_estimator(state: dict) -> Check:
             f"no MEASURED trial rows yet for epoch {env_epoch or 'unset'}",
         )
     for row in measured:
-        if (
-            row.get("expected_export_effective_kwh") is None
-            or row.get("export_err_effective_pct") is None
-        ):
+        eff_kwh = row.get("expected_export_effective_kwh")
+        if eff_kwh is None:
             return Check(
                 "estimator",
                 "FAIL",
                 f"MEASURED row {row.get('operating_day')} missing "
                 "expected_export_effective_kwh or export_err_effective_pct",
+            )
+        if float(eff_kwh) > 0 and row.get("export_err_effective_pct") is None:
+            return Check(
+                "estimator",
+                "FAIL",
+                f"MEASURED row {row.get('operating_day')} missing "
+                "export_err_effective_pct for positive expected_export_effective_kwh",
             )
     return Check(
         "estimator",

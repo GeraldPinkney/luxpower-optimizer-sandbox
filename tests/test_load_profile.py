@@ -204,3 +204,21 @@ def test_load_profile_return_detail_reports_provenance_and_logs_warnings(monkeyp
     assert prof_sparse == dict(opt.DEFAULT_HOURLY_LOAD_KWH)
     assert any(lvl == "WARNING" and ev == "load_profile_fallback" and f.get("source") == "static_default"
                for lvl, ev, f in events)
+
+
+def test_load_profile_preserves_pre_window_zoh_sample(monkeypatch):
+    """#174: a measured hour with a prior sample before w_start must carry forward ZOH into the head gap."""
+    from luxpower import optimizer as lpo
+    now = datetime.datetime(2026, 11, 17, 2, 0, tzinfo=datetime.UTC)
+    day_prev = datetime.datetime(2026, 11, 16, 0, 0, tzinfo=datetime.UTC)
+    # 09:50 UTC = 1000 W (pre-window), 10:30 UTC = 0 W, 10:45 UTC = 0 W.
+    # Hour 10 must hold 1000 W from 10:00 to 10:30 = 0.5 kWh (not 0.0 kWh!).
+    samples = [
+        (day_prev + datetime.timedelta(hours=9, minutes=50), 1000.0),
+        (day_prev + datetime.timedelta(hours=10, minutes=30), 0.0),
+        (day_prev + datetime.timedelta(hours=10, minutes=45), 0.0),
+    ]
+    monkeypatch.setattr(lpo.lpc, "fetch_history", lambda *_a, **_k: samples)
+    profile, source = lpo.get_historical_load_profile({}, days=1, now=now, return_detail=True)
+    assert profile[10] == pytest.approx(0.5, abs=0.002)
+    assert source == "ha_partial_default"

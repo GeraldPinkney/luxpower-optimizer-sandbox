@@ -19,6 +19,7 @@ import math
 import os
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.parse
 import urllib.request
@@ -220,7 +221,14 @@ def publish_nextcloud_file(
     base = dav_env.get("NEXTCLOUD_WEBDAV_URL")
     if not (user and pw and base):
         return False
-    rel_path = remote_rel_path.lstrip("/")
+    raw_parts = remote_rel_path.lstrip("/").split("/")
+    if not remote_rel_path.strip() or any(
+        part in ("", ".", "..") or "\\" in part for part in raw_parts
+    ):
+        log_event("ERROR", "nextcloud_publish_invalid_path", target=remote_rel_path)
+        return False
+    encoded_parts = [urllib.parse.quote(part, safe="") for part in raw_parts]
+    rel_path = "/".join(encoded_parts)
     remote_url = f"{base.rstrip('/')}/{rel_path}"
     payload = content.encode("utf-8") if isinstance(content, str) else content
     try:
@@ -261,7 +269,7 @@ update_ha_sensor = _ha.update_ha_sensor
 
 def _to_utc(dt: datetime.datetime) -> datetime.datetime:
     """Convert aware datetimes to UTC so PEP 495 ZoneInfo comparisons/subtractions use true instants."""
-    if dt.tzinfo is not None:
+    if dt.tzinfo is not None and dt.utcoffset() is not None:
         return dt.astimezone(datetime.UTC)
     return dt
 
@@ -338,7 +346,9 @@ def value_at(samples, when, max_age=None):
 
 
 def min_value_between(samples, start, end):
-    vals = [v for ts, v in samples if start <= ts <= end]
+    start_k = _to_utc(start)
+    end_k = _to_utc(end)
+    vals = [v for ts, v in samples if start_k <= _to_utc(ts) <= end_k]
     return min(vals) if vals else None
 
 
@@ -528,20 +538,30 @@ def atomic_write_json(path, obj):
     mid-write can never leave a torn/partial JSON artifact behind (TASK-34).
 
     The temp file lands in the same directory (same filesystem, so the rename
-    is atomic) and carries the pid to keep concurrent writers apart.
+    is atomic) with a unique name to keep concurrent threads/processes apart.
     """
-    directory = os.path.dirname(path)
+    abs_path = os.path.abspath(path)
+    directory = os.path.dirname(abs_path)
     os.makedirs(directory, exist_ok=True)
-    tmp = f"{path}.tmp.{os.getpid()}"
+    tmp = None
     try:
-        with open(tmp, "w", encoding="utf-8") as f:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=directory,
+            prefix=f".{os.path.basename(abs_path)}.",
+            suffix=".tmp",
+            delete=False,
+        ) as f:
+            tmp = f.name
             json.dump(obj, f, indent=2)
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, path)
     except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
+        if tmp is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
         raise
     return path
 

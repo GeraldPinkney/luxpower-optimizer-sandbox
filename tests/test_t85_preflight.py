@@ -603,3 +603,19 @@ def test_sync_check_rejects_future_last_good_at_beyond_2m_and_tolerates_minor_sk
     assert rep_skew.ok is True
     assert by_key(rep_skew)["sync"].status == "OK"
 
+
+
+def test_estimator_allows_none_error_pct_when_expected_export_is_zero():
+    """#176: export_err_effective_pct is legitimately None when expected_export_effective_kwh == 0.0."""
+    st = good_state()
+    st["trial_rows"] = [
+        {
+            "operating_day": "2026-11-15",
+            "bank_epoch": st["env_epoch"],
+            "data_quality": "MEASURED",
+            "expected_export_effective_kwh": 0.0,
+            "export_err_effective_pct": None,
+        }
+    ]
+    chk = pf._check_estimator(st)
+    assert chk.status == "OK", chk

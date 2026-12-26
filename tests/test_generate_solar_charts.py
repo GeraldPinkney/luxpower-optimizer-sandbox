@@ -118,15 +118,19 @@ def test_history_rows_are_averaged_into_hourly_kwh(monkeypatch):
                        ("62", "2026-11-12T10:35:00+00:00")]),
     })
 
-    data = gsc.fetch_data()
+    data = gsc.fetch_data(now=datetime.datetime(2026, 11, 12, 12, 0, tzinfo=datetime.UTC))
 
-    assert data["actual_solar"][10] == 3.0, "mean of 2000/4000 W is 3.0 kWh"
-    assert data["actual_usage"][0] == 0.5, "500 W is 0.5 kWh"
-    assert data["actual_soc"][10] == 61.0, "SoC is averaged to 1 dp"
+    # ZOH integration (#171): 2000W for 30m + 4000W for 25m = 2.667 kWh
+    assert data["actual_solar"][10] == pytest.approx(2.667, abs=0.002)
+    # 500W from 00:10 to 01:00 = 0.417 kWh
+    assert data["actual_usage"][0] == pytest.approx(0.417, abs=0.002)
+    # Latest-in-hour SoC (#171)
+    assert data["actual_soc"][10] == 62.0
     assert sorted(data["actual_solar"]) == list(range(24)), "every hour is present"
-    assert data["actual_solar"][11] == 0.0, "an hour with no rows is 0.0 kWh"
+    # Hour 11 carries forward 4000W steady reading until now=12:00 UTC
+    assert data["actual_solar"][11] == pytest.approx(4.0, abs=0.002)
     assert data["actual_soc"][11] is None, "an hour with no SoC rows is None, not 0"
-    assert 0 <= data["current_hour"] <= 23
+    assert data["current_hour"] == 12
 
 
 def test_unparseable_points_are_skipped_not_fatal(monkeypatch):
@@ -138,9 +142,10 @@ def test_unparseable_points_are_skipped_not_fatal(monkeypatch):
         SOC: _history([("unknown", "2026-11-12T10:05:00+00:00")]),
     })
 
-    data = gsc.fetch_data()
+    data = gsc.fetch_data(now=datetime.datetime(2026, 11, 12, 12, 0, tzinfo=datetime.UTC))
 
-    assert data["actual_solar"][10] == 1.0, "only the one valid point counts"
+    # 1000W from 10:35 to 11:00 = 25/60 = 0.417 kWh
+    assert data["actual_solar"][10] == pytest.approx(0.417, abs=0.002)
     assert data["actual_usage"] == {h: 0.0 for h in range(24)}
     assert data["actual_soc"] == {h: None for h in range(24)}
 
@@ -678,3 +683,65 @@ def test_load_comparison_history_faulted_beats_held_in_both_orders(tmp_path, qua
     assert res["days"][0]["day"] == "2026-11-16"
     assert res["days"][0]["actual_kwh"] == 1.0
     assert res["days"][0]["data_quality"] == "FAULTED"
+
+
+def test_fetch_data_integrates_kwh_in_london_bst_and_escapes_script_json(tmp_path, monkeypatch):
+    """#171/#183: spike-heavy change-only series integrates by duration in Europe/London, and JSON escapes <."""
+    import io
+
+    # 2026-07-15 12:00 BST == 11:00 UTC. A 3000W spike for 1 min + 100W for 59 min = 0.148 kWh (not 1.55 kWh mean!).
+    now_utc = datetime.datetime(2026, 7, 15, 13, 0, tzinfo=datetime.UTC)  # 14:00 BST
+    series_usage = [[
+        {"state": "100", "last_updated": "2026-07-15T11:00:00Z"},
+        {"state": "3000", "last_updated": "2026-07-15T11:30:00Z"},
+        {"state": "100", "last_updated": "2026-07-15T11:31:00Z"},
+    ]]
+    series_soc = [[
+        {"state": "45.0", "last_updated": "2026-07-15T11:05:00Z"},
+        {"state": "62.5", "last_updated": "2026-07-15T11:55:00Z"},
+    ]]
+    series_solar = [[
+        {"state": "1200", "last_updated": "2026-07-15T11:00:00Z"},
+    ]]
+
+    class _FakeResp:
+        def __init__(self, body):
+            self._buf = io.BytesIO(json.dumps(body).encode("utf-8"))
+
+        def read(self):
+            return self._buf.read()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            self._buf.close()
+
+    def fake_urlopen(req, timeout=15):
+        url = req.full_url if hasattr(req, "full_url") else str(req)
+        if "solar_power" in url:
+            return _FakeResp(series_solar)
+        if "home_consumption" in url:
+            return _FakeResp(series_usage)
+        if "battery_soc" in url:
+            return _FakeResp(series_soc)
+        return _FakeResp([])
+
+    monkeypatch.setattr(gsc, "load_ha_env", lambda *_a, **_k: {"HA_URL": "http://ha.invalid", "HA_TOKEN": "t"})
+    monkeypatch.setattr(gsc, "get_hourly_solar_forecast", lambda *_a, **_k: {h: 0.0 for h in range(24)})
+    monkeypatch.setattr(gsc, "get_historical_load_profile", lambda *_a, **_k: {h: 0.0 for h in range(24)})
+    monkeypatch.setattr(gsc.urllib.request, "urlopen", fake_urlopen)
+
+    data = gsc.fetch_data(now=now_utc)
+    # 11:00 UTC is hour 12 BST, NOT hour 11 UTC.
+    assert data["actual_usage"][12] == pytest.approx(0.148, abs=0.005)
+    assert data["actual_usage"][11] == 0.0
+    assert data["actual_solar"][12] == pytest.approx(1.2, abs=0.005)
+    assert data["actual_soc"][12] == 62.5
+    assert data["current_hour"] == 14
+
+    out_html = tmp_path / "dash.html"
+    data["comparison"] = {"days": [{"note": "</script><img src=x onerror=alert(1)>"}]}
+    rendered = gsc.generate_html_dashboard(data, output_file=str(out_html))
+    assert "</script><img" not in rendered
+    assert "\\u003c/script\\u003e" in rendered

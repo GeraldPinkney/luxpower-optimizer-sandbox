@@ -250,3 +250,15 @@ def test_publish_html_catches_invalid_host_logs_and_never_runs_ssh(tmp_path, mon
     assert "Warning: kiosk publish failed" in capsys.readouterr().err
     events = _read_log_events(tmp_path)
     assert any(e["event"] == "kiosk_bad_host" for e in events)
+
+
+def test_build_ssh_command_uses_mv_dashdash_and_quotes_known_hosts_spaces():
+    """#183: remote mv must use -- and UserKnownHostsFile with spaces must be quoted."""
+    argv = kiosk_ssh.build_ssh_command(
+        "pi@kiosk.local",
+        "/keys/id_ed25519",
+        "/var/www/-weird.html",
+        known_hosts="/path with spaces/known_hosts",
+    )
+    assert "mv -- " in argv[-1]
+    assert 'UserKnownHostsFile="/path with spaces/known_hosts"' in argv

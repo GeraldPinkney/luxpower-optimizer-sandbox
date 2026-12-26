@@ -8,6 +8,7 @@ import os
 import sqlite3
 from collections.abc import Callable
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from luxpower.store import connection as _conn
 from luxpower.store import migrations as _mig
@@ -172,23 +173,46 @@ def pass1_calibration_by_day(
     min_schema_version: int | None = None,
 ) -> dict[str, float]:
     """operating_day -> solar_calibration_factor for non-fallback PASS_1 rows (for pre-v7 raw reconstruction)."""
+    london = ZoneInfo("Europe/London")
+
+    def _in_scheduled_window(day_str: str, ts_str: str | None) -> bool:
+        if not ts_str:
+            return False
+        try:
+            op_day = dt.date.fromisoformat(day_str)
+            parsed = dt.datetime.fromisoformat(str(ts_str).replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            return False
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=dt.UTC)
+        local_ts = parsed.astimezone(london)
+        target = dt.datetime(op_day.year, op_day.month, op_day.day, 2, 0, tzinfo=london)
+        diff_s = abs((local_ts.astimezone(dt.UTC) - target.astimezone(dt.UTC)).total_seconds())
+        return diff_s <= 3 * 3600
 
     def run(con: sqlite3.Connection) -> dict[str, float]:
         rows = con.execute(
-            "select operating_day, solar_calibration_factor from optimizer_history"
+            "select operating_day, timestamp, solar_calibration_factor from optimizer_history"
             " where execution_pass = 'PASS_1_MORNING'"
             " and coalesce(upper(status), '') != 'API_TIMEOUT_FALLBACK'"
             " and solar_calibration_factor is not null"
             " order by timestamp asc"
         ).fetchall()
-        out: dict[str, float] = {}
-        for day, val in rows:
+        scheduled: dict[str, float] = {}
+        fallback: dict[str, float] = {}
+        for day, ts, val in rows:
             try:
                 fval = float(val)
             except (TypeError, ValueError):
                 continue
-            if fval > 0:
-                out.setdefault(str(day), fval)
+            if fval <= 0:
+                continue
+            day_str = str(day)
+            fallback.setdefault(day_str, fval)
+            if _in_scheduled_window(day_str, ts):
+                scheduled.setdefault(day_str, fval)
+        out = dict(fallback)
+        out.update(scheduled)
         return out
 
     return _query(run, path, min_schema_version=min_schema_version)
@@ -405,13 +429,14 @@ def recent_job_runs(
     job_id: str | None = None,
     since_utc: str | None = None,
     limit: int = 100,
+    min_schema_version: int | None = None,
 ) -> list[dict[str, Any]]:
     """Read recent job_runs rows in read-only mode (newest first)."""
     target = _conn.db_path(path)
     if not os.path.isfile(target):
         return []
-    con = _conn.connect_readonly(target, timeout=5.0, row_factory=sqlite3.Row)
-    try:
+
+    def run(con: sqlite3.Connection) -> list[dict[str, Any]]:
         has_table = con.execute(
             "select 1 from sqlite_master where type='table' and name='job_runs'"
         ).fetchone()
@@ -428,6 +453,6 @@ def recent_job_runs(
         where = f" where {' and '.join(clauses)}" if clauses else ""
         sql = f"select * from job_runs{where} order by started_at desc, id desc limit ?"
         params.append(int(limit))
-        return [dict(r) for r in con.execute(sql, params)]
-    finally:
-        con.close()
+        return _conn._rows(con, sql, tuple(params))
+
+    return _query(run, path, min_schema_version=min_schema_version)

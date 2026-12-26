@@ -766,7 +766,10 @@ def report(row, day, actual_cons=None, *, gate=None):
     else:
         print(f"SoC @15:30 predicted {row['expected_soc_1530']}% vs actual {row['actual_soc_1530']}% "
               f"(err {row['soc_err_pts']} pts, within 5pts: {'yes' if as_bool(row['forecast_ok']) else 'no'})")
-    if str(row.get("expected_export_kwh") or "").strip() == "":
+    def _is_blank(val: Any) -> bool:
+        return val is None or (isinstance(val, str) and val.strip() == "")
+
+    if _is_blank(row.get("expected_export_kwh")):
         print(f"Peak-window export: NO PLANNED TARGET (no Pass 2 row for this day) - actual "
               f"{row['actual_export_kwh_peak']} kWh in-window, "
               f"{row['actual_export_total_kwh']} kWh day total, "
@@ -786,7 +789,7 @@ def report(row, day, actual_cons=None, *, gate=None):
         bill_summary = f" [bill GBP{row['actual_bill_gbp']} vs no-bat GBP{row['baseline_bill_gbp']}]"
     print(f"Expected saving GBP{expected_cash_lbl} vs realised bill delta GBP{row['actual_cash_gbp']}"
           f"{bill_summary} (delta GBP{row['cash_err_gbp']}); peak-window import {row['peak_import_kwh']} kWh")
-    if str(row.get("min_soc_evening") or "").strip() == "":
+    if _is_blank(row.get("min_soc_evening")):
         print(f"Evening SoC floor: UNKNOWN - no SoC samples in the evening window "
               f"(floor {TRIAL_FLOOR_PERCENT}%); this is a data gap, not a pass")
     else:

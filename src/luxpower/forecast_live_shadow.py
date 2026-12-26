@@ -409,7 +409,7 @@ def _read(path):
             return rows
     if not os.path.exists(path):
         return []
-    with open(path, newline='') as source:
+    with open(path, encoding="utf-8", newline="") as source:
         return list(csv.DictReader(source))
 
 
