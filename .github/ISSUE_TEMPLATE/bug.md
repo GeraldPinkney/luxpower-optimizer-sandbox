@@ -27,4 +27,4 @@ assignees: ""
 - [ ] Failing regression test written first (Red) and passing after fix (Green)
 - [ ] `uv run python tests/test_fixture_integrity.py` and `uv run python tests/test_repo_boundary.py` pass
 - [ ] `uv run pytest -m "not live and not liveseed"` passes with zero `ResourceWarning` leaks
-- [ ] `uv run ruff check src tests bin .agents/hooks` and `uv run mypy src/luxpower` pass
+- [ ] `uv run ruff check src tests bin .agents/hooks`, `uv run mypy src/luxpower`, and `uv run mypy --platform win32 src/luxpower` pass

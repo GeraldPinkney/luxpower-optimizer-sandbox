@@ -35,8 +35,17 @@ def _store_at(tmp_path, version, name="luxpower.db"):
             con.executescript(Path(ldb.SCHEMA_PATH).read_text(encoding="utf-8"))
             if version >= 3:
                 con.executescript(Path(ldb.PHASE2_SCHEMA_PATH).read_text(encoding="utf-8"))
-            assert "expected_soc_1530" not in {
-                r[1] for r in con.execute("pragma table_info(optimizer_history)")}
+            if version >= 4:
+                ldb.migrate_v4(con)
+            if version >= 5:
+                ldb.migrate_v5(con)
+            if version >= 6:
+                ldb.migrate_v6(con)
+            if version >= 7:
+                ldb.migrate_v7(con)
+            if version < 4:
+                assert "expected_soc_1530" not in {
+                    r[1] for r in con.execute("pragma table_info(optimizer_history)")}
         if version < ldb.SCHEMA_VERSION:
             con.execute(f"pragma user_version = {version}")
             con.commit()
@@ -92,6 +101,60 @@ def test_migrate_brings_a_v3_store_forward(tmp_path):
     path = _store_at(tmp_path, 3)
     res = _run("migrate", "--db", path)
     assert res.returncode == 0, res.stderr
+    assert _version(path) == ldb.SCHEMA_VERSION
+
+
+import pytest  # noqa: E402
+
+
+@pytest.mark.parametrize("start_version", [2, 3, 4, 5, 6, 7])
+def test_migrate_full_chain_to_v8_preserves_rows_and_frozen_views(tmp_path, start_version):
+    path = _store_at(tmp_path, start_version, name=f"from_v{start_version}.db")
+    con = ldb.connect(path)
+    try:
+        con.execute(
+            "insert into optimizer_history "
+            "(timestamp, execution_pass, operating_day, bank_epoch, physical_soc) "
+            "values ('2026-11-10T02:00:00+00:00', 'PASS_1_MORNING', '2026-11-10', 'unassigned', 62.5)"
+        )
+        con.execute(
+            "insert into trial_log (operating_day, bank_epoch, data_quality, expected_export_kwh) "
+            "values ('2026-11-10', 'unassigned', 'MEASURED', 3.5)"
+        )
+        con.commit()
+    finally:
+        con.close()
+
+    res = _run("migrate", "--db", path)
+    assert res.returncode == 0, res.stderr
+    assert _version(path) == ldb.SCHEMA_VERSION
+
+    # Frozen published view column counts must remain exact
+    assert len(_view_columns(path, "v_trial_csv")) == 26
+    assert len(_view_columns(path, "v_optimizer_history_csv")) == 21
+    grading_cols = _view_columns(path, "v_trial_grading")
+    assert "expected_bill_delta_gbp" in grading_cols
+    assert "bill_delta_gbp" in grading_cols
+    assert "grading_version" in grading_cols
+
+    # Existing rows preserved across upgrade; pre-v7 trial rows default to grading_version = 1
+    ro = _connect_inspect(path, readonly=True)
+    try:
+        hist = ro.execute(
+            "select physical_soc, load_profile_source, expected_bill_delta_gbp from optimizer_history"
+        ).fetchall()
+        assert hist == [(62.5, None, None)]
+        trial = ro.execute(
+            "select data_quality, expected_export_kwh, grading_version, bill_delta_gbp from trial_log"
+        ).fetchall()
+        expected_gv = 1 if start_version < 7 else None
+        assert trial == [("MEASURED", 3.5, expected_gv, None)]
+    finally:
+        ro.close()
+
+    # Re-running migrate is strictly idempotent
+    res2 = _run("migrate", "--db", path)
+    assert res2.returncode == 0, res2.stderr
     assert _version(path) == ldb.SCHEMA_VERSION
 
 

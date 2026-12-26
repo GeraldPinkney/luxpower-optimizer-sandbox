@@ -11,9 +11,10 @@ Operator rules:
   (`README.md`).
 - Never invent, backfill, or relabel a fault-period day as `MEASURED`
   (`docs/outage-lifecycle.md`).
-- Never resume `luxpower_sim_pass1.sh`, `luxpower_sim_pass2.sh`, or
-  `luxpower_trial_log.sh` on a closed portal alarm alone; 24 hours of live
-  SoC telemetry must pass first.
+- Never resume `luxpower_sim_pass1` (`bin/optimizer.py PASS_1_MORNING`),
+  `luxpower_sim_pass2` (`bin/optimizer.py PASS_2_EVENING`), or
+  `luxpower_trial_log` (`bin/trial_log.py`) on a closed portal alarm alone;
+  24 hours of live SoC telemetry must pass first.
 - Stop at the first failed check and follow that stage's failure or undo step.
 
 ---
@@ -135,8 +136,8 @@ Source facts: `src/luxpower/watch.py`, `src/luxpower/ha_sync.py`,
 ### How to undo
 
 - If portal proof fails, do not proceed to Stage 3 or Stage 4. Keep
-  `luxpower_sim_pass1.sh`, `luxpower_sim_pass2.sh`, and
-  `luxpower_trial_log.sh` paused in `/opt/data/cron/jobs.json`.
+  `luxpower_sim_pass1`, `luxpower_sim_pass2`, and `luxpower_trial_log` paused
+  in `jobs_override.json` (or legacy `/opt/data/cron/jobs.json`).
 - If `bin/watch.py` cleared the `W000` mute prematurely while `W000` flapped
   open again, re-mute only with explicit owner approval or leave `bin/watch.py`
   paused per owner policy (`docs/outage-lifecycle.md` / `jobs_override.json`).
@@ -157,10 +158,9 @@ a full 24-hour window before resuming optimizer passes or trusting trial rows.
 
 1. Confirm `bin/ha_sync.py` (every 2 m), `bin/watch.py` (every 60 m), and
    `bin/trial_heartbeat.py` (every 60 m) are enabled and running. Keep
-   `luxpower_sim_pass1.sh`, `luxpower_sim_pass2.sh`, and
-   `luxpower_trial_log.sh` paused for this 24 h window (or, if already
-   enabled in read-only dry-run, do not count this 24 h proof day as a Stage 1
-   gate day).
+   `luxpower_sim_pass1`, `luxpower_sim_pass2`, and `luxpower_trial_log` paused
+   for this 24 h window (or, if already enabled in read-only dry-run, do not
+   count this 24 h proof day as a Stage 1 gate day).
 2. Record the UTC start timestamp `T0` once Stage 2 passes.
 3. Monitor `logs/luxpower.log` and `sync_state` across the 24 hours (`T0` to
    `T0 + 24h`), covering at least one overnight charge/discharge or morning PV
@@ -209,8 +209,8 @@ a full 24-hour window before resuming optimizer passes or trusting trial rows.
 
 ### How to undo
 
-- Keep `luxpower_sim_pass1.sh`, `luxpower_sim_pass2.sh`, and
-  `luxpower_trial_log.sh` paused in `/opt/data/cron/jobs.json`.
+- Keep `luxpower_sim_pass1`, `luxpower_sim_pass2`, and `luxpower_trial_log`
+  paused in `jobs_override.json` (or legacy `/opt/data/cron/jobs.json`).
 - Do not run `bin/trial_log.py` to force-grade any partial or frozen day as
   `MEASURED`.
 
@@ -219,7 +219,7 @@ a full 24-hour window before resuming optimizer passes or trusting trial rows.
 ## Stage 4: Deploy and migrate
 
 Source facts: `AGENTS.md`, `README.md`, `src/luxpower/db.py`,
-`docs/db/schema_v2.sql`, `docs/db/schema_v4.sql`.
+`docs/db/schema_v2.sql` through `docs/db/schema_v8.sql` (`SCHEMA_VERSION = 8`).
 
 ### What you do
 
@@ -227,10 +227,12 @@ Source facts: `AGENTS.md`, `README.md`, `src/luxpower/db.py`,
    pass on the candidate commit before merging to `main`:
    ```sh
    /opt/data/venvs/luxpower-tests/bin/python -m pytest -q
+   /opt/data/venvs/luxpower-tests/bin/python tests/test_fixture_integrity.py
    /opt/data/venvs/luxpower-tests/bin/python tests/test_repo_boundary.py
    ```
-   (Confirm `tests/fixtures/planner_golden.json` md5 is untouched unless an
-   owner-approved behaviour change intentionally updated it.)
+   (Confirm `tests/fixtures/planner_golden.json` SHA-256 matches
+   `tests/fixture_checksums.sha256` unless an owner-approved behaviour change
+   intentionally updated it.)
 2. After PR merge, take a timestamped backup of the live database in
    `/opt/data/scripts` before pulling or migrating (using SQLite online backup
    so WAL pages are included safely):
@@ -244,10 +246,8 @@ Source facts: `AGENTS.md`, `README.md`, `src/luxpower/db.py`,
    the resulting version:
    ```sh
    cd /opt/data/scripts
-   PYTHONPATH=src /opt/data/venvs/luxpower-tests/bin/python \
-     src/luxpower/db.py version
-   PYTHONPATH=src /opt/data/venvs/luxpower-tests/bin/python \
-     src/luxpower/db.py migrate
+   PYTHONPATH=src /opt/data/venvs/luxpower-tests/bin/python -m luxpower.db version
+   PYTHONPATH=src /opt/data/venvs/luxpower-tests/bin/python -m luxpower.db migrate
    ```
 5. Record the replacement bank's `bank_epoch` (`hanchu-2-2026-11`) in
    `logs/luxpower.db` (`bank_epoch` table, setting `starts_on` to the actual
@@ -314,15 +314,15 @@ only to the legacy host deployment). Do not resume Tier 4 until Stages 1-4 are c
 
 ### What you do (dependency order)
 
-**Tier 1 — Home-infrastructure shims (no battery/LuxPower dependency)**
-1. `bin/sync_nextcloud_log.py` (`every 2m`, job `7ae80a8095ae`): delegates to
-   `/opt/data/nextcloud-tools/sync_nextcloud_log.py`. Verify enabled.
-2. `container_log_watchdog.py` (`every 30m`, job `a57e764fb3fa`): delegates to
-   `/opt/data/ops/container_log_watchdog.py`. Verify enabled.
-3. `backup_watchdog.py` (`04:00 daily`, job `638b38e25a40`): delegates to
-   `/opt/data/ops/backup_watchdog.py`. Verify enabled.
-4. `container_update_check.py` (`06:00 daily`, job `32bc5dfc4bce`): delegates
-   to `/opt/data/ops/container_update_check.py`. Verify enabled.
+**Tier 1 — Host home-infrastructure jobs (outside this repo; no battery/LuxPower dependency)**
+1. `sync_nextcloud_log.py` (`every 2m`, job `7ae80a8095ae`): in
+   `/opt/data/nextcloud-tools/`. Verify enabled.
+2. `container_log_watchdog.py` (`every 30m`, job `a57e764fb3fa`): in
+   `/opt/data/ops/`. Verify enabled.
+3. `backup_watchdog.py` (`04:00 daily`, job `638b38e25a40`): in
+   `/opt/data/ops/`. Verify enabled.
+4. `container_update_check.py` (`06:00 daily`, job `32bc5dfc4bce`): in
+   `/opt/data/ops/`. Verify enabled.
 
 **Tier 2 — Telemetry and fault watchdogs (foundation for all solar/trial jobs)**
 5. `bin/ha_sync.py` (`every 2m`, job `142cc16de963`): **resume/verify first**
@@ -338,35 +338,35 @@ only to the legacy host deployment). Do not resume Tier 4 until Stages 1-4 are c
    `jobs.json`; closes the known-fault suppression window once `W000` is gone.
 
 **Tier 3 — Solar-only forecast scoring and kitchen display (no trial gating)**
-8. `forecast_plane_probe_daily.sh` (`00:10 daily`, job `8d9a3e13be9b`): safe
+8. `bin/forecast_plane_probe.py` (`00:10 daily`, job `8d9a3e13be9b`): safe
    once `ha_sync.py` is publishing `sensor.luxpower_solar_power`; captures and
    scores per-plane Forecast.Solar curves.
 9. `bin/shadow_forecast.py` (`09:00 daily`, job `7ffcd69b9010`): safe once
    `ha_sync.py` and `logs/forecast_plane_groups.json` are healthy; writes
    `SHADOW` rows only (never counts toward `stage1_gate`).
-10. `forecast_daily_review.sh` (`09:20 daily`, job `8ba21e13338e`): depends on
+10. `bin/forecast_daily_review.py` (`09:20 daily`, job `8ba21e13338e`): depends on
     the 09:00 `bin/shadow_forecast.py` score row and HA solar power.
-11. `verify_daily_catchup_daily.sh` (`09:40 daily`, job `a493964768da`):
+11. `bin/verify_daily_catchup.py` (`09:40 daily`, job `a493964768da`):
     depends on the `00:10`, `09:00`, and `09:20` jobs plus live `sync_state`
     from `bin/ha_sync.py`.
-12. `kitchen_solar_publish.sh` (`every 15m`, job `89853d99b294`): depends on
+12. `bin/solar_page.py` (`every 15m`, job `89853d99b294`): depends on
     live HA sensors from `bin/ha_sync.py` (and optionally `virtual_battery_state`
     from Tier 4); read-only display publish.
 
 **Tier 4 — Two-pass dry-run optimizer and trial/post-pass consumers (after 24 h
 liveness proof and schema v8)**
-13. `luxpower_sim_pass1.sh` (`02:00 daily`, job `3b8531604bb2`, runs
+13. `luxpower_sim_pass1` (`02:00 daily`, job `3b8531604bb2`, runs
     `bin/optimizer.py PASS_1_MORNING`): resume **before** Pass 2 and Trial Log.
     Requires live physical SoC (`ha_sync.py`), schema v8 (`expected_soc_1530`,
     `expected_export_effective_kwh`, `expected_solar_raw_kwh`, `grading_version`,
     `expected_bill_delta_gbp`, `bill_delta_gbp`), and `trial_log` for
     `solar_calibration_factor()`. Remains **dry-run** (no `--execute`).
-14. `luxpower_sim_pass2.sh` (`15:30 daily`, job `cad8602a8489`, runs
+14. `luxpower_sim_pass2` (`15:30 daily`, job `cad8602a8489`, runs
     `bin/optimizer.py PASS_2_EVENING`): depends on Pass 1's
     `virtual_battery_state.virtual_soc_1530` and live 15:30 physical SoC.
 15. `bin/charts.py` (`21:05 daily`, job `b632e71e891c`): depends on HA daily
     history and `virtual_battery_state` updated by Pass 1 and Pass 2.
-16. `luxpower_trial_log.sh` (`08:00 daily`, job `63a580a194b9`, runs
+16. `luxpower_trial_log` (`08:00 daily`, job `63a580a194b9`, runs
     `bin/trial_log.py`): depends on a completed 02:00-02:00 operating day with
     both Pass 1 and Pass 2 rows in `optimizer_history`, HA history, and clean
     portal event state.
@@ -427,7 +427,7 @@ Source facts: `src/luxpower/trial_log.py`, `src/luxpower/fault_window.py`,
      `02:00 -> 02:00` operating day (`D1`) after Stage 4/Stage 5 where **both**
      `PASS_1_MORNING` (02:00) and `PASS_2_EVENING` (15:30) ran with live SoC
      and `< 1.0` hour `W000` overlap.
-   - `luxpower_trial_log.sh` grades `D1` automatically at `08:00` on `D1 + 1`.
+   - `luxpower_trial_log` (`bin/trial_log.py`) grades `D1` automatically at `08:00` on `D1 + 1`.
    - Re-grade with `--force` **only** if an eligible post-replacement day was
      logged prematurely (for example before Pass 2 landed, or during a transient
      `PORTAL_UNREADABLE` read on a genuinely healthy day)
@@ -535,10 +535,10 @@ leaving half-written state in SQLite, JSON artifacts, or cron.
 
 ### What you must see
 
-- `/opt/data/cron/jobs.json` has `luxpower_sim_pass1.sh`,
-  `luxpower_sim_pass2.sh`, and `luxpower_trial_log.sh` disabled (or dry-run
-  passes explicitly parked per owner decision).
-- `PYTHONPATH=src /opt/data/venvs/luxpower-tests/bin/python src/luxpower/db.py version`
+- `jobs_override.json` (or legacy `/opt/data/cron/jobs.json`) has
+  `luxpower_sim_pass1`, `luxpower_sim_pass2`, and `luxpower_trial_log` disabled
+  (or dry-run passes explicitly parked per owner decision).
+- `PYTHONPATH=src /opt/data/venvs/luxpower-tests/bin/python -m luxpower.db version`
   prints the expected integer version (`v8` / `SCHEMA_VERSION`) with no SQLite
   corruption or uncommitted lock error.
 - `sqlite3 /opt/data/scripts/logs/luxpower.db "PRAGMA integrity_check;"`

@@ -1,7 +1,7 @@
 # P-60: live Open-Meteo forecast shadow
 
 This is a **read-only comparison**, not a planner change. The daily 09:00
-`luxpower_shadow_forecast.py` job continues its existing work and then captures
+`bin/shadow_forecast.py` job continues its existing work and then captures
 a live Open-Meteo forecast and the incumbent Forecast.Solar v3 curve for the
 next operating day, 02:00–02:00 Europe/London. It scores a captured day only
 after that window has closed. The optimizer, parser version and inverter

@@ -34,11 +34,10 @@ def migrate_v4(
 ) -> int:
     """Bring the store to v4: the twin's 15:30 prediction gets its own column.
 
-    Idempotent on purpose. `ensure_schema` re-runs the base files every time, and
-    schema_phase2.sql stamps `user_version = 3`, so a v4 store is walked back to
-    "3" on each pass and the migration has to restore it. The column is added only
-    when it is absent, because SQLite has no ADD COLUMN IF NOT EXISTS and a second
-    ALTER is a fatal error.
+    Idempotent on purpose. `ensure_schema` calls this step whenever a store is
+    below v4 (or on older pre-v4 stores before later migrations run). The column
+    is added only when it is absent, because SQLite has no ADD COLUMN IF NOT
+    EXISTS and a second ALTER is a fatal error.
     """
     max_ver = SCHEMA_VERSION if schema_version_max is None else schema_version_max
     v4_path = SCHEMA_V4_PATH if schema_v4_path is None else schema_v4_path

@@ -141,3 +141,38 @@ def test_adr_index_links_all_adr_files():
     assert adr_files, "expected numbered ADR files"
     for fname in adr_files:
         assert fname in index_text, f"docs/adr/README.md missing link to {fname}"
+
+
+def test_active_docs_avoid_deleted_sh_wrappers_and_stdlib_only_claim():
+    deleted_wrappers = (
+        "luxpower_sim_pass1.sh",
+        "luxpower_sim_pass2.sh",
+        "luxpower_trial_log.sh",
+        "forecast_plane_probe_daily.sh",
+        "forecast_daily_review.sh",
+        "kitchen_solar_publish.sh",
+        "verify_daily_catchup_daily.sh",
+    )
+    excluded_parts = {"archive", "reviews", "adr"}
+    doc_paths = [
+        REPO_ROOT / "README.md",
+        REPO_ROOT / "AGENTS.md",
+        REPO_ROOT / "requirements-dev.txt",
+        REPO_ROOT / "deploy" / "README.md",
+        REPO_ROOT / "deploy" / "docker-compose.yml",
+    ]
+    for md in sorted((REPO_ROOT / "docs").rglob("*.md")):
+        if excluded_parts.intersection(md.relative_to(REPO_ROOT / "docs").parts):
+            continue
+        doc_paths.append(md)
+
+    for path in doc_paths:
+        rel = path.relative_to(REPO_ROOT).as_posix()
+        text = path.read_text(encoding="utf-8")
+        assert "Production code is stdlib-only" not in text, (
+            f"{rel} falsely claims 'Production code is stdlib-only' (websockets is a runtime dep)"
+        )
+        for wrapper in deleted_wrappers:
+            assert wrapper not in text, (
+                f"{rel} references deleted root wrapper {wrapper!r}; use bin/*.py or job ID"
+            )

@@ -258,13 +258,12 @@ def test_stopped_sync_is_reported_before_morning_slots(scheduled_store):
 # --- offline-safe defaults and live-store schema gate (#66) -----------------------
 
 def test_pytest_ini_excludes_live_and_liveseed_by_default():
-    import configparser
+    import tomllib
 
-    cfg = configparser.ConfigParser()
-    ini_path = os.path.join(SCRIPTS, "pytest.ini")
-    with open(ini_path, encoding="utf-8") as fh:
-        cfg.read_file(fh)
-    addopts = cfg["pytest"]["addopts"]
+    toml_path = os.path.join(SCRIPTS, "pyproject.toml")
+    with open(toml_path, "rb") as fh:
+        cfg = tomllib.load(fh)
+    addopts = cfg["tool"]["pytest"]["ini_options"]["addopts"]
     assert '-m "not live and not liveseed"' in addopts
 
 

@@ -266,7 +266,7 @@
   "src/luxpower/store/migrations.py": {
     "role": "library",
     "owner": "optimizer",
-    "reason": "SQLite schema version inspection and idempotent v2-v6 migrations (#12)"
+    "reason": "SQLite schema version inspection and idempotent v2-v8 migrations (#12)"
   },
   "src/luxpower/store/queries.py": {
     "role": "library",
@@ -311,7 +311,7 @@
   "tests/conftest.py": {
     "role": "test",
     "owner": "optimizer",
-    "reason": "TASK-38: pytest config plus LEGACY_SUITES, the single list driving both the shim and collect_ignore"
+    "reason": "shared pytest fixtures, offline isolation guards, and ResourceWarning leak gate"
   },
   "tests/heartbeat_harness.py": {
     "role": "test",
@@ -657,6 +657,11 @@
     "role": "test",
     "owner": "optimizer",
     "reason": "P-64 verify_daily_catchup tests"
+  },
+  "tests/test_wave3_branch_coverage.py": {
+    "role": "test",
+    "owner": "optimizer",
+    "reason": "targeted branch-coverage unit tests for low-coverage modules (#175)"
   },
   "tests/test_wmanage_readonly.py": {
     "role": "test",
