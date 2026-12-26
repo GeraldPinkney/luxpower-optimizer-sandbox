@@ -49,6 +49,9 @@ jobs:
       - name: Type check (mypy)
         run: uv run mypy src/luxpower
 
+      - name: Verify crontab sync
+        run: uv run python bin/job_runner.py --check-crontab
+
       - name: Tests & coverage (pytest offline suite)
         run: >-
           uv run pytest -v -m "not live and not liveseed"

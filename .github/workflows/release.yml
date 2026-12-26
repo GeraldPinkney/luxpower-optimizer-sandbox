@@ -50,8 +50,17 @@ jobs:
       - name: Verify crontab sync
         run: uv run python bin/job_runner.py --check-crontab
 
-      - name: Run offline pytest suite
-        run: uv run pytest -m "not live and not liveseed"
+      - name: Validate docker-compose.yml
+        env:
+          IMAGE_TAG: sha-0000000
+        run: docker compose -f deploy/docker-compose.yml config --quiet
+
+      - name: Run offline pytest suite with coverage
+        run: >-
+          uv run pytest -m "not live and not liveseed"
+          --cov=luxpower
+          --cov-branch
+          --cov-fail-under=86
 
   smoke-test:
     name: docker build & smoke test (linux/amd64)
@@ -96,17 +105,27 @@ jobs:
             test ! -e /app/.git
             test ! -e /app/tests
             test ! -e /app/logs
-            test -z "$(find /app -name "*.env" -o -name ".env*" -o -name "*.cpython-312.pyc")"
+            test -z "$(find /app -name "*.env" -o -name ".env*")"
             ssh -V
             supercronic -test /app/config/crontab
           '
           docker run --rm -i --entrypoint python3 -e EXPECTED_SHA luxpower-optimizer:smoke - <<'PY'
           import os
+          import pathlib
+          import re
           import ssl
+          import sys
           from zoneinfo import ZoneInfo
 
           import websockets
 
+          own_tag = sys.implementation.cache_tag
+          foreign_pyc = [
+              str(p)
+              for p in pathlib.Path("/app").rglob("*.pyc")
+              if (m := re.search(r"\.(cpython-\d+)\.pyc$", p.name)) and m.group(1) != own_tag
+          ]
+          assert not foreign_pyc, f"foreign-version bytecode found (expected {own_tag}): {foreign_pyc[:5]}"
           assert websockets is not None
           assert os.environ.get("TZ") == "Europe/London"
           assert ZoneInfo("Europe/London") is not None

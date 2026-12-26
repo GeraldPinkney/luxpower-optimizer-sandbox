@@ -1,5 +1,6 @@
-# Test runner only. Production code is stdlib-only; cron keeps using
-# /opt/hermes/.venv/bin/python3, which has none of these installed.
+# Test runner only (`websockets` is the sole third-party runtime dependency in pyproject.toml).
+# Cron keeps using /opt/hermes/.venv/bin/python3, which has none of these installed.
+# Keep these pins in sync with [dependency-groups].dev in pyproject.toml (Dependabot updates uv.lock).
 # TASK-37/TASK-38: venv at /opt/data/venvs/luxpower-tests (same CPython 3.13.5).
 pytest==9.2.0
 pytest-cov==7.1.0

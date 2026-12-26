@@ -29,6 +29,8 @@ def test_store_submodules_expose_expected_public_apis():
     assert hasattr(migrations, "migrate_v4")
     assert hasattr(migrations, "migrate_v5")
     assert hasattr(migrations, "migrate_v6")
+    assert hasattr(migrations, "migrate_v7")
+    assert hasattr(migrations, "migrate_v8")
     assert hasattr(writers, "upsert_history")
     assert hasattr(writers, "mirror")
     assert hasattr(writers, "write")
@@ -83,6 +85,8 @@ def test_db_py_is_a_clean_facade_preserving_public_symbols():
         "SCHEMA_V4_PATH",
         "SCHEMA_V5_PATH",
         "SCHEMA_V6_PATH",
+        "SCHEMA_V7_PATH",
+        "SCHEMA_V8_PATH",
         "DEFAULT_DB",
         "db_path",
         "warn_once",
@@ -92,6 +96,8 @@ def test_db_py_is_a_clean_facade_preserving_public_symbols():
         "migrate_v4",
         "migrate_v5",
         "migrate_v6",
+        "migrate_v7",
+        "migrate_v8",
         "ensure_schema",
         "upsert_history",
         "upsert_virtual_state",
@@ -161,6 +167,10 @@ def test_migrations_reject_future_schema_and_missing_sql_files(tmp_path):
             migrations.migrate_v5(con)
         with pytest.raises(RuntimeError, match="database is schema v"):
             migrations.migrate_v6(con)
+        with pytest.raises(RuntimeError, match="database is schema v"):
+            migrations.migrate_v7(con)
+        with pytest.raises(RuntimeError, match="database is schema v"):
+            migrations.migrate_v8(con)
 
         # Reset to current version and verify missing schema SQL files fail loudly
         con.execute(f"pragma user_version = {migrations.SCHEMA_VERSION}")
@@ -169,6 +179,10 @@ def test_migrations_reject_future_schema_and_missing_sql_files(tmp_path):
             migrations.migrate_v4(con, schema_v4_path=str(tmp_path / "absent_v4.sql"))
         with pytest.raises(RuntimeError, match="missing schema file"):
             migrations.migrate_v6(con, schema_v6_path=str(tmp_path / "absent_v6.sql"))
+        with pytest.raises(RuntimeError, match="missing schema file"):
+            migrations.migrate_v7(con, schema_v7_path=str(tmp_path / "absent_v7.sql"))
+        with pytest.raises(RuntimeError, match="missing schema file"):
+            migrations.migrate_v8(con, schema_v8_path=str(tmp_path / "absent_v8.sql"))
     finally:
         con.close()
 

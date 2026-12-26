@@ -9,7 +9,7 @@
 -- Additive only: historical rows keep NULL. The trial log treats NULL as "no
 -- expectation recorded" and must not score the day, rather than reading 0%.
 --
--- The ADD COLUMN is performed by luxpower_db._migrate_v4 (SQLite has no
+-- The ADD COLUMN is performed by luxpower.store.migrations.migrate_v4 (SQLite has no
 -- "add column if not exists"); this file carries the idempotent view definition,
 -- which has to be recreated to expose the new column.
 

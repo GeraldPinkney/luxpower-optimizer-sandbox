@@ -23,7 +23,8 @@ enforced against `README.md`'s "Scheduled jobs" table by
 |---|---|
 | Scheduled solar jobs (`config/schedule.json`, 14 jobs) | `bin/ha_sync.py`, `bin/solar_page.py`, `bin/watch.py`, `bin/trial_heartbeat.py`, `bin/forecast_plane_probe.py`, `bin/optimizer.py` (Pass 1 & Pass 2), `bin/trial_log.py`, `bin/shadow_forecast.py`, `bin/forecast_daily_review.py`, `bin/verify_daily_catchup.py`, `bin/charts.py`, `bin/post_analysis.py` (morning & evening) |
 | Container runtime & operator CLIs (`bin/`) | `bin/entrypoint.py`, `bin/job_runner.py`, `bin/status_server.py`, `bin/trial_preflight.py` |
-| Legacy cron shell wrappers (root `*.sh`) | `luxpower_sim_pass1.sh`, `luxpower_sim_pass2.sh`, `luxpower_trial_log.sh`, `forecast_plane_probe_daily.sh`, `forecast_daily_review.sh`, `kitchen_solar_publish.sh`, `verify_daily_catchup_daily.sh` |
+
+*(Legacy root `*.sh` cron shell wrappers were removed in `#6` / `1400bf2`; `config/schedule.json` invokes `bin/*.py` directly.)*
 
 The 09:00 `bin/shadow_forecast.py` job also runs the read-only P-60 live Open-Meteo
 comparison described in [forecast-live-shadow.md](forecast-live-shadow.md).
@@ -33,18 +34,16 @@ comparison described in [forecast-live-shadow.md](forecast-live-shadow.md).
 - `backup_watchdog.py` — local and Nextcloud backup health checks.
 - `container_log_watchdog.py` — CrowdSec stdout and NPM access-log freshness (P-53), unchanged.
 - `container_update_check.py` — Docker registry update checks; no pulls or restarts.
-- `github_device_auth_poll.py` — manual device-flow helper (also retains a compatibility shim).
+- `github_device_auth_poll.py` — manual device-flow helper.
 - `tests/test_container_log_watchdog.py` and extraction/state-path/forwarding contract tests.
 
-The first three and the manual helper leave only five-line forwarding scripts here.
-Both `.container_*_state.json` baselines move to `/opt/data/ops/`, byte-for-byte at cutover;
-archived copies remain outside this checkout for rollback. Backup input paths do not change.
+These scripts and their forwarding shims are no longer tracked in this repository
+(removed in `#5`); both `.container_*_state.json` baselines live under `/opt/data/ops/`.
+Backup input paths do not change.
 Tests: `/opt/hermes/.venv/bin/python3 -m unittest discover -s /opt/data/ops/tests -v`.
-The forwarding tests accept `OPS_SHIM_ROOT` to test a candidate solar worktree rather than
-silently checking the deployed one. Missing external repos are a deployment error, not success.
+Missing external repos are a deployment error, not success.
 
-`bin/sync_nextcloud_log.py` continues to run `/opt/data/nextcloud-tools/sync_nextcloud_log.py`;
-its offset state and implementation stay in that repo.
+`sync_nextcloud_log.py` lives solely in `/opt/data/nextcloud-tools/` (no shim remains in this repo).
 
 ## Extracted — `/opt/data/nextcloud-tools/` (its own git repo)
 
@@ -89,8 +88,9 @@ All are stdlib-only with no imports from this repo, which is why the move needed
   - Offline Stage 2 drill & interlocks (read-only / never scheduled):
     `stage2_executor.py`, `stage2_interlocks.py`, `stage2_rollback.py`.
 - **CLI tools (`tools/`):** owner-approved write-path probes (`probe_write_path.py`,
-  `test_write_propagation.py`, `test_forced_discharge_write.py`). The one-off CSV/SQLite
-  migration and repair tools were retired in TASK-60 (`docs/archive/retired-tools.md`).
+  `test_write_propagation.py`, `test_forced_discharge_write.py`) and one-off solar history
+  backfill tool (`backfill_solar_history.py`). The older CSV/SQLite migration and repair
+  tools were retired in TASK-60 (`docs/archive/retired-tools.md`).
   Non-solar CLI implementations are listed under Extracted above.
 - **Tests (`tests/`):** offline `pytest` suites, including the golden planner fixture
   (`tests/fixtures/planner_golden.json`), SHA-256 integrity manifest

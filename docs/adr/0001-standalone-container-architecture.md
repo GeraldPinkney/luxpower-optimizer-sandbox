@@ -19,7 +19,7 @@
 
 - **Positive:** Single deployable image (`linux/amd64` + `linux/arm64`) with deterministic SHA tags (`sha-<short>` / `vX.Y.Z`), minimal attack surface, zero runtime dependency bloat, and full parity with existing host-cron scripts and tests.
 - **Negative / Trade-offs:** Operators must initialize/migrate `luxpower.db` before first `serve` boot, and if a host power loss leaves an unrecovered WAL file, a read-write open (`migrate` or `sqlite3`) is required before `?mode=ro` checks succeed.
-- **Rollback / Reversal:** Legacy host cron wrappers (`*.sh`) and `/opt/data` defaults remain intact; operators can stop the container and re-enable host cron against the same `luxpower.db` without schema reversal.
+- **Rollback / Reversal:** Legacy host cron wrappers (`*.sh`) were subsequently removed in `#6` (`1400bf2`), while `/opt/data` defaults remain intact; operators can stop the container and re-enable host cron calling `bin/*.py` directly against the same `luxpower.db` without schema reversal.
 
 ## Alternatives Considered
 

@@ -15,9 +15,8 @@
 -- (`trial_log.expected_export_effective_kwh`, `trial_log.export_err_effective_pct`,
 -- `post_analysis.expected_gbp_effective`, and
 -- `optimizer_history.forced_discharge_reserve_soc`) are performed by
--- `db.migrate_v5` because SQLite has no ADD COLUMN IF NOT EXISTS. This file
--- carries only the idempotent view definition, executed unconditionally by
--- `db.ensure_schema` so stores already at v5 receive and refresh the view.
+-- `luxpower.store.migrations.migrate_v5` because SQLite has no ADD COLUMN IF NOT EXISTS. This file
+-- carries only the idempotent view definition (later refreshed for v8 columns in `docs/db/schema_v8.sql`).
 
 DROP VIEW IF EXISTS v_trial_grading;
 

@@ -63,6 +63,8 @@ is historical and does not describe integrations installed since the probe.
 
 ## Candidate 1 — Local dongle, TCP/8000 (initial recommendation; superseded)
 
+*(Note: historical section kept in original chronological order — the 17 Oct cloud update below superseded this candidate.)*
+
 The inverter's WiFi dongle listens on **TCP port 8000** on the LAN. It is *not* standard Modbus TCP:
 it is a LuxPower framing envelope wrapping a modified Modbus RTU frame.
 
@@ -227,7 +229,7 @@ single supervised no-op-equivalent write before any trial, and that is now the f
 
 Evidence: `joyfulhouse/pylxpweb` states **"Control Operations: Read and write inverter parameters,
 enable quick charge, set SOC limits"** against the LuxPower web monitoring API, and lists
-`https://eu.luxpowertek.com` as the European endpoint — the same host our `luxpower_watch.py` already
+`https://eu.luxpowertek.com` as the European endpoint — the same host our `bin/watch.py` (`src/luxpower/watch.py`) already
 authenticates against read-only (`/WManage/web/login`, `/WManage/api/analyze/event/list`).
 
 So cloud writes are real, not hypothetical. Against it:
@@ -440,13 +442,13 @@ excluded from `post_write_diff` and `post_revert_diff` while being recorded in
 ### Running the offline drill tests
 
 ```bash
-/opt/data/venvs/luxpower-tests/bin/python -m pytest -q tests/test_stage2_rollback.py
+uv run pytest -q tests/test_stage2_rollback.py
 ```
 
 Run the full Stage 2 offline unit suite together with:
 
 ```bash
-/opt/data/venvs/luxpower-tests/bin/python -m pytest -q \
+uv run pytest -q \
   tests/test_wmanage_readonly.py \
   tests/test_stage2_executor.py \
   tests/test_stage2_interlocks.py \

@@ -81,7 +81,7 @@ The replacement architecture establishes four hard boundaries:
 | Property | Choice | Rationale |
 |---|---|---|
 | Base image | `python:3.13-slim` | Matches production Python 3.13 while keeping image size small (~150 MB). |
-| OS packages | `tzdata`, `openssh-client`, `supercronic` (checksum-verified) | `tzdata` is mandatory for `ZoneInfo("Europe/London")` (absent in `-slim`); `openssh-client` is required by `solar_page.py` and `post_analysis.py` to stream HTML over SSH to the kitchen Pi (`192.168.178.56`). |
+| OS packages | `ca-certificates`, `tzdata`, `openssh-client`, `supercronic` (checksum-verified) | `ca-certificates` provides the HTTPS trust bundle; `tzdata` is mandatory for `ZoneInfo("Europe/London")` (absent in `-slim`); `openssh-client` is required by `solar_page.py` and `post_analysis.py` to stream HTML over SSH to the kitchen Pi (`192.168.178.56`). |
 | Python runtime deps | `websockets` only (from `pyproject.toml` / `uv.lock`) | Everything else in `src/luxpower/` is stdlib-only. No `pytest`, `ruff`, `mypy`, or dev tools in the runtime image. |
 | Excluded | Chromium / Playwright, `.git`, `.env*`, non-solar shims | `watch.py`'s `take_screenshot()` is unused by `main()`; `.git` is replaced by build-time `ARG GIT_SHA` → `ENV LUXPOWER_GIT_SHA`. |
 | User & filesystem | Non-root UID/GID matching host `/opt/data` owner; `read_only: true` + `tmpfs: [/tmp]` | Prevents accidental writes inside `/app` and keeps host `sqlite3 .backup` / `rsync` permissions aligned. |
@@ -172,8 +172,11 @@ silent-on-success watchdogs) through `src/luxpower/alerts.py`:
 
 ### 2.5 Read-Only HTTP API Contract (Internal Network Only)
 
-Bound only on the internal `luxpower-monitor` Docker network (never published to
-LAN `0.0.0.0:<port>`). Rejects any method other than `GET`/`HEAD` with `405`.
+Inside the container `LUXPOWER_STATUS_HOST=0.0.0.0` binds the status server for Docker
+networking, while `deploy/docker-compose.yml` publishes **no host `ports:`** — it is
+reachable only on the internal `luxpower-monitor` Docker network. Rejects any method
+other than `GET`/`HEAD` with `405`. (For day-to-day commands and troubleshooting, see
+[`deploy/README.md`](../deploy/README.md).)
 
 | Endpoint | Purpose |
 |---|---|
@@ -227,16 +230,13 @@ Before live cutover, prepare these items on the host and neighbouring systems:
      ```
 
 3. **Non-solar home-infrastructure shims (`/opt/data/ops` & `/opt/data/nextcloud-tools`):**
-   - The six non-solar shims (`backup_watchdog.py`, `container_log_watchdog.py`,
+   - The non-solar shims (`backup_watchdog.py`, `container_log_watchdog.py`,
      `container_update_check.py`, `github_device_auth_poll.py`,
-     `kitchen_panel_watch.py`, `bin/sync_nextcloud_log.py`) are removed from the
-     new optimizer repository.
-   - Keep a minimal, non-optimizer `/opt/data/scripts/` shim directory for Hermes
-     (preserving those six five-line forwarding files and Hermes's own
-     `whatsapp-bridge/` mirror), **or** reconfigure Hermes's 5 non-solar jobs to
-     point directly at `/opt/data/ops/` and `/opt/data/nextcloud-tools/` if
-     Hermes's path restriction permits.
-   - Verify `/opt/data/ops/tests` still passes against the remaining shim dir.
+     `kitchen_panel_watch.py`, `sync_nextcloud_log.py`) are not present in this
+     optimizer repository (removed in `#5`).
+   - Keep them under `/opt/data/ops/` and `/opt/data/nextcloud-tools/` on the host
+     (and point Hermes's 5 non-solar jobs there), plus Hermes's `whatsapp-bridge/`.
+   - Verify `/opt/data/ops/tests` still passes against the host ops directory.
 
 4. **Backups (`/opt/data/ops/backup_watchdog.py` & `dockerpi` rsync):**
    - Update the backup script / `dockerpi` rsync job to back up
@@ -282,18 +282,19 @@ apply these three changes to Hermes at cutover:
      - `142cc16de963` — `bin/ha_sync.py` (every 2m)
      - `6ae0822d5f69` — `bin/watch.py` (every 60m)
      - `f225ccf978c6` — `bin/trial_heartbeat.py` (every 60m)
-     - `8d9a3e13be9b` — `forecast_plane_probe_daily.sh` (00:10)
-     - `3b8531604bb2` — `luxpower_sim_pass1.sh` (02:00)
-     - `63a580a194b9` — `luxpower_trial_log.sh` (08:00)
+     - `8d9a3e13be9b` — `bin/forecast_plane_probe.py` (00:10)
+     - `3b8531604bb2` — `bin/optimizer.py PASS_1_MORNING` (02:00)
+     - `63a580a194b9` — `bin/trial_log.py` (08:00)
      - `7ffcd69b9010` — `bin/shadow_forecast.py` (09:00)
-     - `8ba21e13338e` — `forecast_daily_review.sh` (09:20)
-     - `a493964768da` — `verify_daily_catchup_daily.sh` (09:40)
-     - `cad8602a8489` — `luxpower_sim_pass2.sh` (15:30)
-     - `89853d99b294` — `kitchen_solar_publish.sh` (every 15m)
+     - `8ba21e13338e` — `bin/forecast_daily_review.py` (09:20)
+     - `a493964768da` — `bin/verify_daily_catchup.py` (09:40)
+     - `cad8602a8489` — `bin/optimizer.py PASS_2_EVENING` (15:30)
+     - `89853d99b294` — `bin/solar_page.py` (every 15m)
      - `b632e71e891c` — `bin/charts.py` (21:05)
      - `000e16b72111` — `bin/post_analysis.py` (08:00)
      - `2c9bafa0d6a2` — `bin/post_analysis.py` (22:30)
-   - **Leave enabled** the 5 non-solar jobs (`bin/sync_nextcloud_log.py`,
+   - **Leave enabled** the 5 non-solar host jobs (living outside this repo under
+     `/opt/data/nextcloud-tools/` and `/opt/data/ops/`: `sync_nextcloud_log.py`,
      `container_log_watchdog.py`, `backup_watchdog.py`,
      `container_update_check.py`, `kitchen_panel_watch.py`) and Hermes's
      prompt-only jobs (daily kanban review, Nextcloud log reviews).
@@ -543,7 +544,7 @@ All containerization work is implemented in scoped, test-driven issues in
 | **#5** | Phase 1 | Done | Centralize env-driven paths (`src/luxpower/config.py`), `LUXPOWER_GIT_SHA` fallback, retire non-solar shims & unused Chromium constants. |
 | **#6** | Phase 2 | Done | Add `config/schedule.json`, `jobs_override.json`, `job_runner.py` (`flock` + `job_runs` schema v6), and decouple monitors/tests from `/opt/data/cron/`. |
 | **#7** | Phase 3a | Done | Add standalone alert delivery (`alerts.jsonl` + HA notify/webhook) and strictly read-only HTTP status server (`/health`, `/status`, `/alerts`, `/preflight`, `/trial`, `/logs`). |
-| **#8** | Phase 3b | Done | Add `Dockerfile`, entrypoint supervisor (`serve`/`migrate`/`preflight`/`catchup`/`run`), `deploy/docker-compose.yml`, and multi-arch GHCR build/smoke-test/publish CI. |
+| **#8** | Phase 3b | Done | Add `Dockerfile`, entrypoint supervisor (`serve`/`migrate`/`backup`/`preflight`/`catchup`/`run`), `deploy/docker-compose.yml`, and multi-arch GHCR build/smoke-test/publish CI. |
 
 Related baseline hygiene issues (completed):
 - **#2** — Native Windows local test execution and `windows-latest` CI.

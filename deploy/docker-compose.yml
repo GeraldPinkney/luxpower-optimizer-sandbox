@@ -4,8 +4,9 @@
 #   1. Create the shared internal monitoring network once:
 #        docker network create --internal luxpower-monitor
 #   2. Copy deploy/.env.example to deploy/.env and pin IMAGE_TAG (never :latest).
-#   3. Run explicit DB schema migration before first start:
-#        docker compose -f deploy/docker-compose.yml run --rm luxpower-optimizer migrate
+#   3. Run explicit DB schema initialization/migration before first start:
+#        docker compose -f deploy/docker-compose.yml run --rm luxpower-optimizer migrate --create   # fresh DB
+#        docker compose -f deploy/docker-compose.yml run --rm luxpower-optimizer migrate            # existing DB upgrade
 #   4. Start detached:
 #        docker compose -f deploy/docker-compose.yml up -d
 

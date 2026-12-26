@@ -41,3 +41,22 @@ python_version = "3.12"
 check_untyped_defs = true
 warn_unused_configs = true
 ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+python_files = ["test_*.py"]
+addopts = '-q -ra -m "not live and not liveseed"'
+markers = [
+    'live: reaches Home Assistant / the LuxPower cloud; `-m "not live"` runs the rest offline',
+    'liveseed: reads the deployment tree at LUXPOWER_LIVE (read-only, writes only to tmp_path); skips when it is absent',
+]
+filterwarnings = ["default"]
+
+[tool.coverage.run]
+source = ["luxpower"]
+branch = true
+
+[tool.coverage.report]
+fail_under = 86
+show_missing = true

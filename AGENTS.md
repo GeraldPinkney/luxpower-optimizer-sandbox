@@ -40,7 +40,7 @@ uv run pytest -m "not live and not liveseed"
 ```bash
 /opt/data/venvs/luxpower-tests/bin/python tests/test_fixture_integrity.py
 /opt/data/venvs/luxpower-tests/bin/python tests/test_repo_boundary.py
-/opt/data/venvs/luxpower-tests/bin/python -m pytest -q                    # offline-safe by default (pytest.ini excludes live & liveseed)
+/opt/data/venvs/luxpower-tests/bin/python -m pytest -q                    # offline-safe by default (pyproject.toml excludes live & liveseed)
 /opt/data/venvs/luxpower-tests/bin/python -m pytest -q -m liveseed        # opt-in live-store checks (requires schema == SCHEMA_VERSION, currently v8)
 /opt/data/venvs/luxpower-tests/bin/python -m pytest -q -m ""              # opt-in full suite (including live & liveseed)
 ```
@@ -52,7 +52,6 @@ Authoritative file-level inventories live in `tests/repo_boundary_allowlist.json
 
 - `src/luxpower/` — importable library package (planner, HA/portal readers, SQLite store, forecasts, telemetry, reporting, Stage 2 interlocks/preflight).
 - `bin/` — thin cron and manual entry points; only `bin/*.py` bootstrap `src/` on `sys.path`.
-- Root `*.sh` — legacy cron shell wrappers calling `bin/*.py`.
 - `tools/` — manual write-path probes (owner-approved only) and one-off backfill tools.
 - `tests/` — pytest suites, `conftest.py` isolation/`ResourceWarning` gate, `fixture_checksums.sha256`, and `repo_boundary_allowlist.json`.
 - `docs/` — architecture, runbooks, DB schemas, dated reviews (`docs/reviews/`), ADRs (`docs/adr/`), and historical archive (`docs/archive/`).

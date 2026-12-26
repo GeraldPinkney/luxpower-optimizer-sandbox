@@ -15,7 +15,7 @@ import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TESTS = os.path.join(ROOT, "tests")
-# pytest.ini declares `pythonpath = src`; this keeps the suites importable even if
+# pyproject.toml declares `pythonpath = ["src"]`; this keeps the suites importable even if
 # that declaration is lost, and matches what the bin/ shims do at runtime.
 _SRC = os.path.join(ROOT, "src")
 if _SRC not in sys.path:

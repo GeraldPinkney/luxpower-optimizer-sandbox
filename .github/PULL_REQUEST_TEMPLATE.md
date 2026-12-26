@@ -20,7 +20,7 @@ Closes #
 - [ ] `uv run python tests/test_repo_boundary.py`
 - [ ] `uv run pytest -m "not live and not liveseed"` (0 failed, 0 `ResourceWarning` leaks)
 - [ ] `uv run ruff check src tests bin .agents/hooks`
-- [ ] `uv run mypy src/luxpower` (no new errors)
+- [ ] `uv run mypy src/luxpower` and `uv run mypy --platform win32 src/luxpower` (no new errors)
 
 ## Follow-up Issues
 <!-- Link any out-of-scope or follow-up issues logged, or write "None" -->
