@@ -824,3 +824,32 @@ def test_optimizer_re_exports_planner_symbols_and_keeps_write_allowlist() -> Non
         "forced_discharge_soc_limit",
         "forced_discharge_window",
     ]
+
+
+def test_pass2_export_watts_uses_ac_side_and_respects_max_export_dc(monkeypatch) -> None:
+    """#178: PASS_2 export_watts must use AC-side ETA_DISCHARGE and exported_dc must respect max_export_dc."""
+    zero = {h: 0.0 for h in range(24)}
+    ctx = _pass2_ctx(
+        physical_soc=80.0,
+        virtual_state={"virtual_soc_1530": 80.0, "last_update": "2026-11-17T02:00:35+00:00"},
+        load_profile=zero,
+        solar_forecast=zero,
+        min_buffer_kwh=2.0,
+        forced_discharge_reserve=25.0,
+    )
+    res = planner.plan_pass2(ctx, forecast_parser_version=3, allowlist=opt.WRITE_ALLOWLIST)
+    expected_ac_watts = min(
+        int(planner.INVERTER_MAX_POWER_W),
+        int((6.0 * planner.ETA_DISCHARGE / planner.EXPORT_SPREAD_HOURS) * 1000.0),
+    )
+    assert res.record["export_target_watts"] == expected_ac_watts
+    assert res.record["export_target_watts"] < int((6.0 / planner.EXPORT_SPREAD_HOURS) * 1000.0)
+
+    # Low inverter ceiling forces max_export_dc to bind below both exportable_kwh and floor_cap_dc.
+    monkeypatch.setattr(planner, "INVERTER_MAX_POWER_W", 1000.0)
+    capped_ctx = dict(ctx, dry_run=False)
+    capped = planner.plan_pass2(capped_ctx, forecast_parser_version=3, allowlist=opt.WRITE_ALLOWLIST)
+    max_export_dc = (1000.0 / 1000.0) * planner.EXPORT_SPREAD_HOURS / planner.ETA_DISCHARGE
+    expected_eod = round(((8.0 - max_export_dc) / planner.BATTERY_CAPACITY_KWH) * 100.0, 1)
+    assert capped.record["export_target_watts"] == 1000
+    assert capped.next_virtual_state["virtual_soc_end_of_day"] == expected_eod

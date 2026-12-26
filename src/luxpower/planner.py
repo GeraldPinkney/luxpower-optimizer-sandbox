@@ -1167,7 +1167,10 @@ def plan_pass2(
     )
     worth_exporting = exportable_kwh > MIN_EXPORTABLE_KWH and is_profitable
     export_watts = (
-        min(int(INVERTER_MAX_POWER_W), int((exportable_kwh / EXPORT_SPREAD_HOURS) * 1000.0))
+        min(
+            int(INVERTER_MAX_POWER_W),
+            int((exportable_kwh * ETA_DISCHARGE / EXPORT_SPREAD_HOURS) * 1000.0),
+        )
         if worth_exporting
         else 0
     )
@@ -1180,7 +1183,8 @@ def plan_pass2(
         else max(float(ctx["forced_discharge_reserve"]), FORCED_DISCHARGE_MIN_SOC_PERCENT)
     )
     floor_cap_dc = max(0.0, virtual_bat_kwh - (export_floor_pct / 100.0) * BATTERY_CAPACITY_KWH)
-    exported_dc = min(exportable_kwh, floor_cap_dc) if worth_exporting else 0.0
+    max_export_dc = (INVERTER_MAX_POWER_W / 1000.0) * EXPORT_SPREAD_HOURS / ETA_DISCHARGE
+    exported_dc = min(exportable_kwh, floor_cap_dc, max_export_dc) if worth_exporting else 0.0
     remaining_kwh = max(0.0, virtual_bat_kwh - exported_dc - evening_dc_demand)
 
     next_virtual_state: dict[str, Any] = {
