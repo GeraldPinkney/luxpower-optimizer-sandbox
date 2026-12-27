@@ -312,7 +312,7 @@ def execute_approved_drill(
             volatile_keys=volatile_keys,
         )
         volatile_seen |= post_write_volatile
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001  # boundary fallback/logging
         saved_exc = exc
         write_error = f"{type(exc).__name__}: {exc}"
     finally:
@@ -325,7 +325,7 @@ def execute_approved_drill(
                 try:
                     rev_resp = writer(param, revert_targets[param])
                     _validate_writer_response(param, rev_resp)
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001  # boundary fallback/logging
                     revert_errors.append(f"{param}: {type(exc).__name__}: {exc}")
 
             try:
@@ -337,7 +337,7 @@ def execute_approved_drill(
                     volatile_keys=volatile_keys,
                 )
                 volatile_seen |= post_revert_volatile
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001  # boundary fallback/logging
                 revert_errors.append(f"read_back: {type(exc).__name__}: {exc}")
 
     reverted = bool(

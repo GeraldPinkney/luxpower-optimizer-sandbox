@@ -123,7 +123,7 @@ def load_state():
     """The heartbeat state, from the store (TASK-55: there is no state file)."""
     try:
         return lpc.db_heartbeat_state() or {}
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001  # boundary fallback/logging
         print(f"Warning: heartbeat state unreadable ({exc})", file=sys.stderr)
         lpc.log_event("WARNING", "heartbeat_state_unreadable", error=str(exc))
         return {}
@@ -162,7 +162,7 @@ def read_passes(day):
     """
     try:
         return _passes_from_rows(lpc.db_history_rows(), day), None
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001  # boundary fallback/logging
         return set(), f"history store unreadable: {type(exc).__name__}"
 
 
@@ -380,10 +380,10 @@ def soc_state(env, entity=SOC_ENTITY):
     token = env.get("HA_TOKEN")
     if not base or not token:
         return None, None, "HA_URL/HA_TOKEN not configured"
-    req = urllib.request.Request(f"{base}/api/states/{entity}",
+    req = urllib.request.Request(f"{base}/api/states/{entity}",  # noqa: S310  # http/https URL from config or fixed endpoint
                                  headers={"Authorization": f"Bearer {token}"})
     try:
-        with urllib.request.urlopen(req, timeout=15) as res:
+        with urllib.request.urlopen(req, timeout=15) as res:  # noqa: S310  # http/https URL from config or fixed endpoint
             payload = json.loads(res.read().decode("utf-8"))
     except Exception as exc:                          # noqa: BLE001 - reported, not raised
         return None, None, f"cannot read {entity}: {exc}"
@@ -435,12 +435,12 @@ def bms_held_state(env, *, db_path=None, day=None):
     base = (env.get("HA_URL") or "").rstrip("/") if isinstance(env, dict) else ""
     token = env.get("HA_TOKEN") if isinstance(env, dict) else None
     if base and token:
-        req = urllib.request.Request(
+        req = urllib.request.Request(  # noqa: S310  # http/https URL from config or fixed endpoint
             f"{base}/api/states/{BMS_COMMS_ENTITY}",
             headers={"Authorization": f"Bearer {token}"},
         )
         try:
-            with urllib.request.urlopen(req, timeout=15) as res:
+            with urllib.request.urlopen(req, timeout=15) as res:  # noqa: S310  # http/https URL from config or fixed endpoint
                 payload = json.loads(res.read().decode("utf-8"))
         except Exception:                             # noqa: BLE001 - optional HA sensor
             payload = None

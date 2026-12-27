@@ -74,8 +74,8 @@ def operating_slots(day):
 
 
 def _get_json(url, timeout=30):
-    req = urllib.request.Request(url, headers={'User-Agent': 'LuxPower-Forecast-Shadow/1.0'})
-    with urllib.request.urlopen(req, timeout=timeout) as response:
+    req = urllib.request.Request(url, headers={'User-Agent': 'LuxPower-Forecast-Shadow/1.0'})  # noqa: S310  # http/https URL from config or fixed endpoint
+    with urllib.request.urlopen(req, timeout=timeout) as response:  # noqa: S310  # http/https URL from config or fixed endpoint
         return json.loads(response.read())
 
 

@@ -45,7 +45,7 @@ def phase2_rows(
         raise KeyError(table)
 
     def run(con: sqlite3.Connection) -> list[dict[str, Any]]:
-        return _conn._rows(con, f"select * from v_{table}_csv")
+        return _conn._rows(con, f"select * from v_{table}_csv")  # noqa: S608  # allowlisted SQL identifiers with bound params
 
     return _query(run, path, min_schema_version=min_schema_version)
 
@@ -451,7 +451,7 @@ def recent_job_runs(
             clauses.append("started_at >= ?")
             params.append(since_utc)
         where = f" where {' and '.join(clauses)}" if clauses else ""
-        sql = f"select * from job_runs{where} order by started_at desc, id desc limit ?"
+        sql = f"select * from job_runs{where} order by started_at desc, id desc limit ?"  # noqa: S608  # allowlisted SQL identifiers with bound params
         params.append(int(limit))
         return _conn._rows(con, sql, tuple(params))
 

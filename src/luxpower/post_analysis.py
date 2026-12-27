@@ -441,7 +441,7 @@ def compute_rolling_24h_usage(ha_env, load_profile=None, now=None, tz=None) -> l
     start_dt = now_dt - datetime.timedelta(hours=24)
     try:
         samples = lpc.fetch_history(ha_env, "sensor.luxpower_home_consumption", start_dt, now_dt)
-    except Exception:
+    except Exception:  # noqa: BLE001  # boundary fallback/logging
         samples = []
     samples = sorted(
         ((ts, v) for ts, v in (samples or []) if v <= opt.MAX_PLAUSIBLE_LOAD_W),
@@ -892,11 +892,11 @@ def main(day=None, ha_env_file=None, db_path=None):
             try:
                 load_profile = opt.get_historical_load_profile(env)
                 rolling_24h = compute_rolling_24h_usage(env, load_profile=load_profile)
-            except Exception:
+            except Exception:  # noqa: BLE001  # boundary fallback/logging
                 rolling_24h = None
             html = render_performance_page(all_rows, rolling_24h=rolling_24h)
             publish_performance_page(html)
-        except Exception as pub_exc:
+        except Exception as pub_exc:  # noqa: BLE001  # boundary fallback/logging
             lpc.log_event("WARNING", "post_analysis_page_hook_failed", error=str(pub_exc))
         lpc.log_event(
             "INFO",
@@ -907,7 +907,7 @@ def main(day=None, ha_env_file=None, db_path=None):
             notes=row.get("notes") or None,
         )
         return 0
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001  # boundary fallback/logging
         print(f"FAIL: post_analysis error ({type(exc).__name__}: {exc})")
         lpc.log_event("ERROR", "post_analysis_failed", error=str(exc))
         return 1

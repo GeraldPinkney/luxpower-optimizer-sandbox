@@ -81,11 +81,11 @@ def ha_endpoint(ha_config: Mapping[str, Any]) -> tuple[str, str]:
 def ha_get(env: Mapping[str, Any], path: str, timeout: float = 25) -> Any:
     """GET a Home Assistant REST path and decode its JSON body."""
     base_url, token = ha_endpoint(env)
-    req = urllib.request.Request(
+    req = urllib.request.Request(  # noqa: S310  # http/https URL from config or fixed endpoint
         f"{base_url}{path}",
         headers={"Authorization": f"Bearer {token}"},
     )
-    with urllib.request.urlopen(req, timeout=timeout) as res:
+    with urllib.request.urlopen(req, timeout=timeout) as res:  # noqa: S310  # http/https URL from config or fixed endpoint
         return json.loads(res.read().decode("utf-8"))
 
 
@@ -123,13 +123,13 @@ def fetch_history(
 def _post_mqtt(base_url: str, headers: dict[str, str], payload: dict[str, Any]) -> Exception | None:
     """POST one MQTT publish payload. Returns None on success, else the exception."""
     try:
-        req = urllib.request.Request(
+        req = urllib.request.Request(  # noqa: S310  # http/https URL from config or fixed endpoint
             f"{base_url}/api/services/mqtt/publish",
             data=json.dumps(payload).encode("utf-8"),
             headers=headers,
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=10):
+        with urllib.request.urlopen(req, timeout=10):  # noqa: S310  # http/https URL from config or fixed endpoint
             return None
     except Exception as exc:  # noqa: BLE001
         return exc
@@ -208,7 +208,7 @@ def update_ha_sensor(
     attrs = dict(attributes) if attributes else {}
 
     payload = json.dumps({"state": _serialize_state(state_val), "attributes": attrs}).encode("utf-8")
-    req = urllib.request.Request(
+    req = urllib.request.Request(  # noqa: S310  # http/https URL from config or fixed endpoint
         f"{base_url}/api/states/{entity_id}",
         data=payload,
         method="POST",
@@ -218,7 +218,7 @@ def update_ha_sensor(
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as res:
+        with urllib.request.urlopen(req, timeout=timeout) as res:  # noqa: S310  # http/https URL from config or fixed endpoint
             if res.status in (200, 201):
                 return True
             _lplog.log_event(
@@ -247,9 +247,9 @@ def ha_request(endpoint: str, method: str = "GET", data: Any = None) -> Any:
     }
 
     payload = json.dumps(data).encode("utf-8") if data else None
-    req = urllib.request.Request(url, data=payload, headers=headers, method=method)
+    req = urllib.request.Request(url, data=payload, headers=headers, method=method)  # noqa: S310  # http/https URL from config or fixed endpoint
 
-    with urllib.request.urlopen(req, timeout=10) as res:
+    with urllib.request.urlopen(req, timeout=10) as res:  # noqa: S310  # http/https URL from config or fixed endpoint
         return json.loads(res.read().decode("utf-8"))
 
 

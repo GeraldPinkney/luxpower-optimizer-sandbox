@@ -298,7 +298,7 @@ def _dump(
     if cols is None:
         cols = tuple(r[1] for r in con.execute(f"pragma table_info({table})"))
     rows: dict[tuple[Any, ...], dict[str, Any]] = {}
-    for row in con.execute(f"select {','.join(cols)} from {table}"):
+    for row in con.execute(f"select {','.join(cols)} from {table}"):  # noqa: S608  # allowlisted SQL identifiers with bound params
         record = {c: _canon(v) for c, v in zip(cols, row, strict=True)}
         rows[tuple(record[k] for k in key)] = record
     return rows

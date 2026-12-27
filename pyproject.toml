@@ -32,15 +32,48 @@ line-length = 120
 target-version = "py312"
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "SIM"]
+select = ["E", "F", "I", "UP", "B", "SIM", "DTZ", "BLE", "S108", "S310", "S602", "S608"]
 # Legacy code has long strings/SQL/HTML lines; enforce wrapping incrementally on touched files.
+# PLW1514 requires ruff preview mode; defer until promoted to stable.
 ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+# Test fixtures intentionally construct naive datetimes, mock urlopen, use /tmp strings, and query fixture tables.
+"tests/**" = ["BLE001", "DTZ001", "DTZ011", "S108", "S310", "S608"]
 
 [tool.mypy]
 python_version = "3.12"
 check_untyped_defs = true
 warn_unused_configs = true
 ignore_missing_imports = true
+
+# Phased strictness (#181): lock typing quality on the 19 modules already strict-clean.
+[[tool.mypy.overrides]]
+module = [
+    "luxpower",
+    "luxpower.alerts",
+    "luxpower.clients",
+    "luxpower.clients.kiosk_ssh",
+    "luxpower.clients.portal",
+    "luxpower.config",
+    "luxpower.db",
+    "luxpower.entrypoint",
+    "luxpower.ha",
+    "luxpower.job_runner",
+    "luxpower.logging",
+    "luxpower.planner",
+    "luxpower.stage2_interlocks",
+    "luxpower.stage2_rollback",
+    "luxpower.status_server",
+    "luxpower.store",
+    "luxpower.store.connection",
+    "luxpower.store.migrations",
+    "luxpower.store.writers",
+]
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+warn_return_any = true
+strict_equality = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -288,7 +288,7 @@ def main(argv=None):
         try:
             from luxpower import forecast_live_shadow as live_shadow
             print(live_shadow.run(env=env))
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001  # boundary fallback/logging
             # Keep the existing shadow job healthy, but surface experimental
             # failures on its normal stdout delivery route.
             print(f"LIVE SHADOW FAILED: {type(exc).__name__}: {exc}")

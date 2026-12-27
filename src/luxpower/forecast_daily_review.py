@@ -43,7 +43,7 @@ def om_historical_forecast(day, lat=LAT, lon=LON, fetch=None):
     the comparison against actuals is honest. Raises on any fetch/parse error.
     """
     def _get(url):
-        with urllib.request.urlopen(url, timeout=30) as res:
+        with urllib.request.urlopen(url, timeout=30) as res:  # noqa: S310  # http/https URL from config or fixed endpoint
             return json.loads(res.read())
 
     fetch = fetch or _get
