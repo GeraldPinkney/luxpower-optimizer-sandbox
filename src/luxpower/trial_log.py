@@ -844,7 +844,7 @@ def main(day=None, force=False, ha_env_file=None):
             stage1_gate=gate_payload,
         )
         return 0
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001  # boundary fallback/logging
         print(f"FAIL: trial harness error for {day}: {e}", file=sys.stderr)
         lpc.log_event("ERROR", "trial_log_failed", day=str(day), error=str(e))
         return 1

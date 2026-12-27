@@ -211,7 +211,7 @@ def load_state():
     """The sync state, from the store (TASK-55: there is no state file)."""
     try:
         return lpc.db_sync_state() or {}
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001  # boundary fallback/logging
         print(f"Warning: sync state unreadable ({exc})", file=sys.stderr)
         lpc.log_event("WARNING", "sync_state_unreadable", error=str(exc))
         return {}
@@ -510,7 +510,7 @@ def sync_luxpower(
     soc_history_ok = True
     try:
         ldb.write("soc_history", [_soc_history_row(data, now=now_dt, bms_state=bms_state)])
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001  # boundary fallback/logging
         soc_history_ok = False
         print(f"Warning: soc_history write failed ({exc})", file=sys.stderr)
         lpc.log_event("WARNING", "soc_history_write_failed", error=str(exc))

@@ -266,7 +266,7 @@ def dispatch_ha_notify(
         },
         ensure_ascii=False,
     ).encode("utf-8")
-    req = urllib.request.Request(
+    req = urllib.request.Request(  # noqa: S310  # http/https URL from config or fixed endpoint
         url,
         data=body,
         headers={
@@ -320,7 +320,7 @@ def dispatch_webhook(
         return {"configured": True, "ok": False, "error": "invalid webhook URL"}
 
     body = json.dumps(record, default=str, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(
+    req = urllib.request.Request(  # noqa: S310  # http/https URL from config or fixed endpoint
         target_url,
         data=body,
         headers={"Content-Type": "application/json"},

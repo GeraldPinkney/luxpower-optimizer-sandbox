@@ -88,7 +88,7 @@ def _upsert(
 ) -> None:
     updates = ", ".join(f"{c}=excluded.{c}" for c in cols if c not in key)
     sql = (
-        f"insert into {table} ({','.join(cols)}) values ({','.join('?' * len(cols))})"
+        f"insert into {table} ({','.join(cols)}) values ({','.join('?' * len(cols))})"  # noqa: S608  # allowlisted SQL identifiers with bound params
         + (
             f" on conflict({','.join(key)}) do update set {updates}"
             if updates
@@ -479,7 +479,7 @@ def upsert_phase2_row(con: sqlite3.Connection, table: str, record: dict[str, Any
         raise ValueError(f"{table}: record has no key column among {spec['key']}")
     placeholders = ",".join("?" * len(cols))
     update = ",".join(f"{c}=excluded.{c}" for c in cols if c not in key)
-    sql = f"insert into {table} ({','.join(cols)}) values ({placeholders}) on conflict({','.join(key)})"
+    sql = f"insert into {table} ({','.join(cols)}) values ({placeholders}) on conflict({','.join(key)})"  # noqa: S608  # allowlisted SQL identifiers with bound params
     # A record that carries nothing but its key has no column to update; without a clause
     # the statement is "on conflict(...)" and SQLite rejects it as incomplete input.
     sql += f" do update set {update}" if update else " do nothing"

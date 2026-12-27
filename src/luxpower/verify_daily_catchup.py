@@ -175,7 +175,7 @@ def check_freshness(now, problems):
             if now.time() < due:
                 continue
             try:
-                raw = con.execute(f"select max({column}) from {table}").fetchone()[0]
+                raw = con.execute(f"select max({column}) from {table}").fetchone()[0]  # noqa: S608  # allowlisted SQL identifiers with bound params
             except sqlite3.Error as exc:
                 problems.append(f"{label}: table unreadable ({exc})")
                 continue

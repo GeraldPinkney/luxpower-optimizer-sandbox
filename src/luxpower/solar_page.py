@@ -236,7 +236,7 @@ def fetch_live_states(env):
                         val = parsed
                 except (ValueError, TypeError):
                     val = None
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001  # boundary fallback/logging
             lpc.log_event(
                 "WARNING",
                 "solar_page_live_state_unavailable",
@@ -480,7 +480,7 @@ def main(argv=None) -> int:
         env = gsc.load_ha_env()
         live = fetch_live_states(env)
         html = render_solar_page(data, live=live, now=render_now)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001  # boundary fallback/logging
         print(f"Error: solar page check failed ({exc})", file=sys.stderr)
         lpc.log_event("ERROR", "solar_page_run_failed", error=str(exc))
         return 1

@@ -184,7 +184,7 @@ def get_live_tariffs(today=None):
     env_export_peak = os.getenv("EXPORT_TARIFF_PEAK_P")
 
     if today is None:
-        today = datetime.date.today()
+        today = datetime.datetime.now(lpc.LONDON_TZ).date()
 
     return _planner.resolve_tariffs(
         today,
@@ -265,7 +265,7 @@ def get_historical_load_profile(
     start = now - datetime.timedelta(days=days)
     try:
         samples = lpc.fetch_history(ha_env, "sensor.luxpower_home_consumption", start, now)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001  # boundary fallback/logging
         print(f"Warning: HA History API query failed ({e}). Falling back to default profile.", file=sys.stderr)
         lpc.log_event("WARNING", "load_profile_fallback", source="static_default", reason="ha_error", error=str(e))
         fallback = dict(DEFAULT_HOURLY_LOAD_KWH)
@@ -513,11 +513,11 @@ def log_execution_csv(record):
 
 def fetch_physical_soc(ha_env):
     """Observed battery SoC from Home Assistant (single read point, testable)."""
-    soc_req = urllib.request.Request(
+    soc_req = urllib.request.Request(  # noqa: S310  # http/https URL from config or fixed endpoint
         f"{ha_env['HA_URL'].rstrip('/')}/api/states/sensor.luxpower_battery_soc",
         headers={"Authorization": "Bearer " + ha_env["HA_TOKEN"]}
     )
-    with urllib.request.urlopen(soc_req, timeout=10) as res:
+    with urllib.request.urlopen(soc_req, timeout=10) as res:  # noqa: S310  # http/https URL from config or fixed endpoint
         payload = json.loads(res.read().decode())
     if "state" not in payload:
         raise ValueError("HA SoC response has no state")
@@ -720,7 +720,7 @@ def _run_post_pass_charts_hook():
     try:
         from luxpower import charts
         charts.main()
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001  # boundary fallback/logging
         print(f"Warning: post-pass charts hook failed ({exc})", file=sys.stderr)
         lpc.log_event("WARNING", "post_pass_charts_hook_failed", error=str(exc))
 
@@ -759,7 +759,7 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True, now=None):
 
     try:
         physical_soc = fetch_physical_soc(ha_env)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001  # boundary fallback/logging
         return _record_soc_fallback(ha_env, mode, timestamp, e)
 
     tariffs = _fetch_tariffs_for_run(operating_day)

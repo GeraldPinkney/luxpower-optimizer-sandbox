@@ -46,7 +46,7 @@ def build_form_request(
 ) -> urllib.request.Request:
     """Build a form-encoded POST request with consistent headers."""
     body = urllib.parse.urlencode(data).encode("utf-8")
-    return urllib.request.Request(
+    return urllib.request.Request(  # noqa: S310  # http/https URL from config or fixed endpoint
         url,
         data=body,
         method="POST",

@@ -236,7 +236,7 @@ def publish_nextcloud_file(
         password_mgr.add_password(None, remote_url, user, pw)
         handler = urllib.request.HTTPBasicAuthHandler(password_mgr)
         opener = urllib.request.build_opener(handler)
-        req = urllib.request.Request(
+        req = urllib.request.Request(  # noqa: S310  # http/https URL from config or fixed endpoint
             remote_url,
             data=payload,
             headers={"Content-Type": content_type},
@@ -247,7 +247,7 @@ def publish_nextcloud_file(
                 print(f"✅ Nextcloud WebDAV Sync Successful: {rel_path}")
                 log_event("INFO", "nextcloud_published", target=rel_path, bytes=len(payload))
                 return True
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001  # boundary fallback/logging
         print(f"Warning: Nextcloud WebDAV auto-upload failed ({e})", file=sys.stderr)
         log_event("ERROR", "nextcloud_publish_failed", target=rel_path, error=str(e))
     return False

@@ -67,11 +67,11 @@ def _parse_ha_history_series(raw_json):
 
 def _fetch_ha_series(base_url, token, iso_start, entity_id, series_label):
     url = f"{base_url}/api/history/period/{iso_start}?filter_entity_id={entity_id}"
-    req = urllib.request.Request(url, headers={"Authorization": "Bearer " + token})
+    req = urllib.request.Request(url, headers={"Authorization": "Bearer " + token})  # noqa: S310  # http/https URL from config or fixed endpoint
     try:
-        with urllib.request.urlopen(req, timeout=15) as res:
+        with urllib.request.urlopen(req, timeout=15) as res:  # noqa: S310  # http/https URL from config or fixed endpoint
             return _parse_ha_history_series(json.loads(res.read().decode("utf-8")))
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001  # boundary fallback/logging
         print(f"Warning: Failed to fetch {series_label} history ({e})", file=sys.stderr)
         lpc.log_event("WARNING", "chart_history_unavailable", series=series_label, error=str(e))
         return []
@@ -144,7 +144,7 @@ def fetch_data(ha_env_file=None, now=None):
             v_end = v_data.get("virtual_soc_end_of_day", 15.0)
             virtual_soc = {h: (v_target if h < 5 else v_1530 if h < 16 else v_end)
                            for h in range(24)}
-    except Exception:
+    except Exception:  # noqa: BLE001  # boundary fallback/logging
         virtual_soc = {}
 
     return {

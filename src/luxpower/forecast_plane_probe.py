@@ -57,9 +57,9 @@ def entry_planes(env):
     out = {}
     for entry_id, _resp in _entries(env):
         url = f"{base}/api/diagnostics/config_entry/{entry_id}"
-        req = urllib.request.Request(url, headers={"Authorization": "Bearer " + env["HA_TOKEN"]})
+        req = urllib.request.Request(url, headers={"Authorization": "Bearer " + env["HA_TOKEN"]})  # noqa: S310  # http/https URL from config or fixed endpoint
         try:
-            with urllib.request.urlopen(req, timeout=30) as r:
+            with urllib.request.urlopen(req, timeout=30) as r:  # noqa: S310  # http/https URL from config or fixed endpoint
                 diag = json.loads(r.read())
             entry = diag.get("data", {}).get("entry", {})
             planes = [s.get("data", {}) for s in entry.get("subentries", [])] or [entry.get("data", {})]
@@ -73,7 +73,7 @@ def entry_planes(env):
                 "damping_evening": opts.get("damping_evening", 0.0),
                 "inverter_size": opts.get("inverter_size"),
             }
-        except Exception as e:                        # diagnostics unavailable
+        except Exception as e:                        # diagnostics unavailable  # noqa: BLE001  # boundary fallback/logging
             out[entry_id] = {"error": str(e)[:80]}
     return out
 
