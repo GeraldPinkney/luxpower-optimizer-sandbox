@@ -80,6 +80,7 @@ def _pass_deadline_s() -> float:
         return float(raw)
     return float(RETRY_DEADLINE_S)
 
+
 # Portal failures seen in the wild: HTTP 502 on getInverterRuntime (8 in one 24 h,
 # seven of them in a 2 h 36 m burst on 9 Nov), DNS resolution failures, read
 # timeouts on login. Those are worth retrying. A 401/403 is a credential problem
@@ -89,12 +90,14 @@ TRANSIENT_HTTP_CODES = frozenset({408, 425, 429, 500, 502, 503, 504, 522, 524})
 # Every field this module publishes, plus the status fields, must be present for a
 # read to count. A real payload carries all of them (checked live 9 Nov 2026);
 # a partial body means the portal dropped part of the response.
-REQUIRED_RUNTIME_FIELDS = ("soc", "vBat", "ppv", "pToGrid", "pToUser",
-                           "consumptionPower", "statusText")
+REQUIRED_RUNTIME_FIELDS = ("soc", "vBat", "ppv", "pToGrid", "pToUser", "consumptionPower", "statusText")
 
 STATE_FILE = os.environ.get(
     "LUXPOWER_SYNC_STATE",
-    os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), ".luxpower_sync_state.json"))
+    os.path.join(
+        os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), ".luxpower_sync_state.json"
+    ),
+)
 
 
 def get_ha_config(ha_env_file=None):
@@ -179,7 +182,7 @@ def _is_transient(exc):
     if isinstance(exc, urllib.error.HTTPError):
         return exc.code in TRANSIENT_HTTP_CODES
     if isinstance(exc, urllib.error.URLError):
-        return True          # DNS failure, refused connection, TLS, socket timeout
+        return True  # DNS failure, refused connection, TLS, socket timeout
     return isinstance(exc, (TimeoutError, ConnectionError, json.JSONDecodeError))
 
 
@@ -242,12 +245,14 @@ def next_state(state, usable, reason, now_iso, soc=None, attempts=None):
     if usable:
         streak = int(state.get("consecutive_rejections") or 0)
         alerted = bool(state.get("alert_sent"))
-        state.update({
-            "consecutive_rejections": 0,
-            "alert_sent": False,
-            "last_reason": "",
-            "last_good_at": now_iso,
-        })
+        state.update(
+            {
+                "consecutive_rejections": 0,
+                "alert_sent": False,
+                "last_reason": "",
+                "last_good_at": now_iso,
+            }
+        )
         if soc is not None:
             state["last_good_soc"] = soc
         if attempts is not None:
@@ -272,10 +277,11 @@ def format_event(event, state=None):
     kind, streak = event
     reason = (state or {}).get("last_reason") or "unknown"
     if kind == "alert":
-        return (f"⚠️ LuxPower HA sync: {streak} consecutive reads rejected "
-                f"(last: {reason}) — no data written; HA sensors hold the last good value.")
-    return (f"✅ LuxPower HA sync recovered after {streak} rejected read(s); "
-            f"sensors updating again.")
+        return (
+            f"⚠️ LuxPower HA sync: {streak} consecutive reads rejected "
+            f"(last: {reason}) — no data written; HA sensors hold the last good value."
+        )
+    return f"✅ LuxPower HA sync recovered after {streak} rejected read(s); sensors updating again."
 
 
 def _fetch_runtime_http(*, deadline=None, monotonic=time.monotonic):
@@ -386,8 +392,7 @@ def _check_schema_version_drift(now_dt):
         return True
 
     msg = (
-        f"database at {target} is schema v{actual_ver}, expected v{expected_ver}; "
-        "run 'python3 -m luxpower.db migrate'"
+        f"database at {target} is schema v{actual_ver}, expected v{expected_ver}; run 'python3 -m luxpower.db migrate'"
     )
     print(f"ERROR: LuxPower schema drift detected: {msg}", file=sys.stderr)
     lpc.log_event(
@@ -432,7 +437,7 @@ def sync_luxpower(
     pass_deadline = pass_start + pass_budget
 
     ha_cfg = get_ha_config() if ha_env_file is None else get_ha_config(ha_env_file=ha_env_file)
-    if not ha_cfg['token']:
+    if not ha_cfg["token"]:
         env_path = _cfg.ha_env_file(ha_env_file, module_value=HA_ENV_FILE)
         print(f"ERROR: Missing HA_TOKEN in {env_path}", file=sys.stderr)
         lpc.log_event("ERROR", "ha_token_missing", env_file=env_path)
@@ -443,9 +448,7 @@ def sync_luxpower(
         return False, None, {}
 
     fetch_fn = (
-        fetch
-        if fetch is not None
-        else (lambda: _fetch_runtime_http(deadline=pass_deadline, monotonic=monotonic))
+        fetch if fetch is not None else (lambda: _fetch_runtime_http(deadline=pass_deadline, monotonic=monotonic))
     )
     try:
         data, attempts = fetch_with_retry(
@@ -461,82 +464,117 @@ def sync_luxpower(
 
     stamp = now_dt.isoformat(timespec="seconds")
     state = load_state()
-    state, event = next_state(state, usable, reason, stamp,
-                              soc=data.get("soc") if usable else None, attempts=attempts)
+    state, event = next_state(state, usable, reason, stamp, soc=data.get("soc") if usable else None, attempts=attempts)
     save_state(state)
 
     if not usable:
         # Nothing is published: HA keeps the last good value (P-58).
-        sys.stderr.write(f"LuxPower read rejected ({reason}) after {attempts} attempt(s); "
-                         f"nothing written to HA.\n")
-        lpc.log_event("WARNING", "read_rejected", reason=reason, attempts=attempts,
-                      consecutive_rejections=state.get("consecutive_rejections"))
+        sys.stderr.write(f"LuxPower read rejected ({reason}) after {attempts} attempt(s); nothing written to HA.\n")
+        lpc.log_event(
+            "WARNING",
+            "read_rejected",
+            reason=reason,
+            attempts=attempts,
+            consecutive_rejections=state.get("consecutive_rejections"),
+        )
         return True, event, state
 
     bms_state, bms_meaning = _bms_link(data)
 
     # 3. Map & Push to Home Assistant
     sensors = [
-        ("sensor.luxpower_battery_soc", data.get("soc"), {
-            "friendly_name": "LuxPower Battery SOC",
-            "unit_of_measurement": "%",
-            "device_class": "battery",
-            "state_class": "measurement",
-            "icon": "mdi:battery-high",
-            "estimate": bms_state == "failed",
-        }),
-        ("sensor.luxpower_solar_power", data.get("ppv"), {
-            "friendly_name": "LuxPower Solar Generation",
-            "unit_of_measurement": "W",
-            "device_class": "power",
-            "state_class": "measurement",
-            "icon": "mdi:solar-power"
-        }),
-        ("sensor.luxpower_grid_export", data.get("pToGrid"), {
-            "friendly_name": "LuxPower Grid Export Power",
-            "unit_of_measurement": "W",
-            "device_class": "power",
-            "state_class": "measurement",
-            "icon": "mdi:transmission-tower-export"
-        }),
-        ("sensor.luxpower_grid_import", data.get("pToUser"), {
-            "friendly_name": "LuxPower Grid Import Power",
-            "unit_of_measurement": "W",
-            "device_class": "power",
-            "state_class": "measurement",
-            "icon": "mdi:transmission-tower-import"
-        }),
-        ("sensor.luxpower_battery_voltage", (data.get("vBat") or 0) / 10.0, {
-            "friendly_name": "LuxPower Battery Voltage",
-            "unit_of_measurement": "V",
-            "device_class": "voltage",
-            "state_class": "measurement",
-            "icon": "mdi:sine-wave"
-        }),
-        ("sensor.luxpower_home_consumption", data.get("consumptionPower"), {
-            "friendly_name": "LuxPower Home Load Consumption",
-            "unit_of_measurement": "W",
-            "device_class": "power",
-            "state_class": "measurement",
-            "icon": "mdi:home-lightning"
-        }),
-        ("sensor.luxpower_inverter_status", data.get("statusText"), {
-            "friendly_name": "LuxPower Inverter Status",
-            "icon": "mdi:solar-panel-large",
-            "fault_code": data.get("faultCode", 0),
-            "warning_code": data.get("warningCode", 0),
-            "fw_code": data.get("fwCode", ""),
-            "serial_num": INVERTER_SN
-        }),
-        ("sensor.luxpower_battery_comms", bms_state, {
-            "friendly_name": "LuxPower Battery Comms",
-            "icon": "mdi:battery-heart-variant",
-            "warning_code": data.get("warningCode"),
-            "fault_code": data.get("faultCode"),
-            "battery_color": data.get("batteryColor"),
-            "status_text": data.get("statusText"),
-            "warning_meaning": bms_meaning,
-        }),
+        (
+            "sensor.luxpower_battery_soc",
+            data.get("soc"),
+            {
+                "friendly_name": "LuxPower Battery SOC",
+                "unit_of_measurement": "%",
+                "device_class": "battery",
+                "state_class": "measurement",
+                "icon": "mdi:battery-high",
+                "estimate": bms_state == "failed",
+            },
+        ),
+        (
+            "sensor.luxpower_solar_power",
+            data.get("ppv"),
+            {
+                "friendly_name": "LuxPower Solar Generation",
+                "unit_of_measurement": "W",
+                "device_class": "power",
+                "state_class": "measurement",
+                "icon": "mdi:solar-power",
+            },
+        ),
+        (
+            "sensor.luxpower_grid_export",
+            data.get("pToGrid"),
+            {
+                "friendly_name": "LuxPower Grid Export Power",
+                "unit_of_measurement": "W",
+                "device_class": "power",
+                "state_class": "measurement",
+                "icon": "mdi:transmission-tower-export",
+            },
+        ),
+        (
+            "sensor.luxpower_grid_import",
+            data.get("pToUser"),
+            {
+                "friendly_name": "LuxPower Grid Import Power",
+                "unit_of_measurement": "W",
+                "device_class": "power",
+                "state_class": "measurement",
+                "icon": "mdi:transmission-tower-import",
+            },
+        ),
+        (
+            "sensor.luxpower_battery_voltage",
+            (data.get("vBat") or 0) / 10.0,
+            {
+                "friendly_name": "LuxPower Battery Voltage",
+                "unit_of_measurement": "V",
+                "device_class": "voltage",
+                "state_class": "measurement",
+                "icon": "mdi:sine-wave",
+            },
+        ),
+        (
+            "sensor.luxpower_home_consumption",
+            data.get("consumptionPower"),
+            {
+                "friendly_name": "LuxPower Home Load Consumption",
+                "unit_of_measurement": "W",
+                "device_class": "power",
+                "state_class": "measurement",
+                "icon": "mdi:home-lightning",
+            },
+        ),
+        (
+            "sensor.luxpower_inverter_status",
+            data.get("statusText"),
+            {
+                "friendly_name": "LuxPower Inverter Status",
+                "icon": "mdi:solar-panel-large",
+                "fault_code": data.get("faultCode", 0),
+                "warning_code": data.get("warningCode", 0),
+                "fw_code": data.get("fwCode", ""),
+                "serial_num": INVERTER_SN,
+            },
+        ),
+        (
+            "sensor.luxpower_battery_comms",
+            bms_state,
+            {
+                "friendly_name": "LuxPower Battery Comms",
+                "icon": "mdi:battery-heart-variant",
+                "warning_code": data.get("warningCode"),
+                "fault_code": data.get("faultCode"),
+                "battery_color": data.get("batteryColor"),
+                "status_text": data.get("statusText"),
+                "warning_meaning": bms_meaning,
+            },
+        ),
     ]
 
     success_count = 0
@@ -579,11 +617,20 @@ def sync_luxpower(
     # TASK-32: the run record. Silent on success to the scheduler, but a healthy run
     # still leaves evidence here - the fault on 11 Nov looked identical to a healthy
     # sync from the outside because nothing recorded the values that were published.
-    lpc.log_event("INFO", "sync_run", ok=ok,
-                  soc=data.get("soc"), vbat=(data.get("vBat") or 0) / 10.0,
-                  ppv=data.get("ppv"), status=data.get("statusText"),
-                  published=success_count, sensors=len(sensors), attempts=attempts,
-                  deadline_expired=deadline_expired, soc_history_ok=soc_history_ok)
+    lpc.log_event(
+        "INFO",
+        "sync_run",
+        ok=ok,
+        soc=data.get("soc"),
+        vbat=(data.get("vBat") or 0) / 10.0,
+        ppv=data.get("ppv"),
+        status=data.get("statusText"),
+        published=success_count,
+        sensors=len(sensors),
+        attempts=attempts,
+        deadline_expired=deadline_expired,
+        soc_history_ok=soc_history_ok,
+    )
     return ok, event, state
 
 
@@ -601,9 +648,14 @@ def run_cli(fetch=None, ha_env_file=None):
     ok, event, state = sync_luxpower(fetch=fetch, ha_env_file=ha_env_file)
     if event:
         kind, streak = event
-        lpc.log_event("WARNING", "alert_emitted", kind=kind, streak=streak,
-                      reason=state.get("last_reason") or None,
-                      text=format_event(event, state))
+        lpc.log_event(
+            "WARNING",
+            "alert_emitted",
+            kind=kind,
+            streak=streak,
+            reason=state.get("last_reason") or None,
+            text=format_event(event, state),
+        )
         print(format_event(event, state))
     if ok:
         # Silent on success: this job runs every 2 minutes with Telegram delivery,
@@ -613,4 +665,3 @@ def run_cli(fetch=None, ha_env_file=None):
     print("LuxPower telemetry sync completed with errors.", file=sys.stderr)
     lpc.log_event("ERROR", "sync_completed_with_errors")
     return 1
-

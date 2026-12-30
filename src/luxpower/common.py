@@ -107,12 +107,12 @@ FLUX_SCHEDULE = {
 TARIFF_CHANGE_DATE = datetime.date(2026, 10, 19)
 
 LONDON_TZ = ZoneInfo("Europe/London")
-DAY_START_HOUR = 2          # operating day D runs 02:00 D -> 02:00 D+1
-PEAK_WINDOW = (16, 19)      # evening export window
-OFFPEAK_WINDOW = (2, 5)     # morning grid-charge window
+DAY_START_HOUR = 2  # operating day D runs 02:00 D -> 02:00 D+1
+PEAK_WINDOW = (16, 19)  # evening export window
+OFFPEAK_WINDOW = (2, 5)  # morning grid-charge window
 DEFAULT_SAFETY_FLOOR_PERCENT = 20.0
 
-MAX_SAMPLE_GAP_S = 900      # longer constant stretches are flagged as held-by-assumption
+MAX_SAMPLE_GAP_S = 900  # longer constant stretches are flagged as held-by-assumption
 
 # Forecast parser version stamped on every history and trial row (P-57).
 # Single source of truth: the planner writes this stamp and the Stage 1 exit gate
@@ -222,9 +222,7 @@ def publish_nextcloud_file(
     if not (user and pw and base):
         return False
     raw_parts = remote_rel_path.lstrip("/").split("/")
-    if not remote_rel_path.strip() or any(
-        part in ("", ".", "..") or "\\" in part for part in raw_parts
-    ):
+    if not remote_rel_path.strip() or any(part in ("", ".", "..") or "\\" in part for part in raw_parts):
         log_event("ERROR", "nextcloud_publish_invalid_path", target=remote_rel_path)
         return False
     encoded_parts = [urllib.parse.quote(part, safe="") for part in raw_parts]
@@ -426,11 +424,7 @@ def compute_operating_day_bill_delta(
 
     actual_gbp = round(actual_p / 100.0, 2) if have_actual else None
     baseline_gbp = round(baseline_p / 100.0, 2) if have_baseline else None
-    delta_gbp = (
-        round((baseline_p - actual_p) / 100.0, 2)
-        if (have_actual and have_baseline)
-        else None
-    )
+    delta_gbp = round((baseline_p - actual_p) / 100.0, 2) if (have_actual and have_baseline) else None
     return actual_gbp, baseline_gbp, delta_gbp
 
 
@@ -494,35 +488,93 @@ def median(values):
 # name, and the tail is dropped. That happened to both files.
 
 HISTORY_CSV_SCHEMA_VERSIONS = {
-    12: ("v1", (
-        "timestamp", "execution_pass", "physical_soc", "virtual_soc",
-        "solar_forecast_today_kwh", "target_cutoff_soc", "ac_charge_action",
-        "exportable_surplus_kwh", "export_target_watts", "arbitrage_viable",
-        "estimated_savings_gbp", "status",
-    )),
-    14: ("v2", (
-        "timestamp", "execution_pass", "physical_soc", "virtual_soc",
-        "solar_forecast_today_kwh", "target_cutoff_soc", "ac_charge_action",
-        "exportable_surplus_kwh", "export_target_watts", "arbitrage_viable",
-        "estimated_savings_gbp", "status", "soc_drift_percent", "calibration_event",
-    )),
-    20: ("v3", (
-        "timestamp", "execution_pass", "physical_soc", "virtual_soc",
-        "solar_forecast_today_kwh", "target_cutoff_soc", "ac_charge_action",
-        "exportable_surplus_kwh", "export_target_watts", "arbitrage_viable",
-        "estimated_savings_gbp", "status", "soc_drift_percent", "calibration_event",
-        "forecast_parser_version", "anchor_soc", "anchor_source",
-        "solar_calibration_factor", "calibration_days", "feasible",
-    )),
-    21: ("v4", (
-        "timestamp", "execution_pass", "physical_soc", "virtual_soc",
-        "solar_forecast_today_kwh", "target_cutoff_soc", "ac_charge_action",
-        "exportable_surplus_kwh", "export_target_watts", "arbitrage_viable",
-        "estimated_savings_gbp", "status", "soc_drift_percent", "calibration_event",
-        "forecast_parser_version", "anchor_soc", "anchor_source",
-        "solar_calibration_factor", "calibration_days", "feasible",
-        "expected_soc_1530",
-    )),
+    12: (
+        "v1",
+        (
+            "timestamp",
+            "execution_pass",
+            "physical_soc",
+            "virtual_soc",
+            "solar_forecast_today_kwh",
+            "target_cutoff_soc",
+            "ac_charge_action",
+            "exportable_surplus_kwh",
+            "export_target_watts",
+            "arbitrage_viable",
+            "estimated_savings_gbp",
+            "status",
+        ),
+    ),
+    14: (
+        "v2",
+        (
+            "timestamp",
+            "execution_pass",
+            "physical_soc",
+            "virtual_soc",
+            "solar_forecast_today_kwh",
+            "target_cutoff_soc",
+            "ac_charge_action",
+            "exportable_surplus_kwh",
+            "export_target_watts",
+            "arbitrage_viable",
+            "estimated_savings_gbp",
+            "status",
+            "soc_drift_percent",
+            "calibration_event",
+        ),
+    ),
+    20: (
+        "v3",
+        (
+            "timestamp",
+            "execution_pass",
+            "physical_soc",
+            "virtual_soc",
+            "solar_forecast_today_kwh",
+            "target_cutoff_soc",
+            "ac_charge_action",
+            "exportable_surplus_kwh",
+            "export_target_watts",
+            "arbitrage_viable",
+            "estimated_savings_gbp",
+            "status",
+            "soc_drift_percent",
+            "calibration_event",
+            "forecast_parser_version",
+            "anchor_soc",
+            "anchor_source",
+            "solar_calibration_factor",
+            "calibration_days",
+            "feasible",
+        ),
+    ),
+    21: (
+        "v4",
+        (
+            "timestamp",
+            "execution_pass",
+            "physical_soc",
+            "virtual_soc",
+            "solar_forecast_today_kwh",
+            "target_cutoff_soc",
+            "ac_charge_action",
+            "exportable_surplus_kwh",
+            "export_target_watts",
+            "arbitrage_viable",
+            "estimated_savings_gbp",
+            "status",
+            "soc_drift_percent",
+            "calibration_event",
+            "forecast_parser_version",
+            "anchor_soc",
+            "anchor_source",
+            "solar_calibration_factor",
+            "calibration_days",
+            "feasible",
+            "expected_soc_1530",
+        ),
+    ),
 }
 
 HISTORY_CSV_FIELDS = HISTORY_CSV_SCHEMA_VERSIONS[21][1]
@@ -570,6 +622,7 @@ def atomic_write_json(path, obj):
 # The store is the only writer since TASK-54: these helpers write and raise on
 # failure, because there is no flat-file copy left to fall back to. The
 # implementation and the schema live in luxpower_db / docs/db/schema_v2.sql.
+
 
 def db_history_rows():
     return _ldb.history_rows()

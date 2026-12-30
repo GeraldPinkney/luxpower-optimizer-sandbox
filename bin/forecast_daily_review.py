@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Cron entry point: daily forecast performance review (P-41)."""
+
 import pathlib
 import sys
 

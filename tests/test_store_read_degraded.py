@@ -15,6 +15,7 @@ review, /opt/data/reviews/T63-v4-migration-review.md):
 Contract these tests pin: absence of an artifact is not an error; a failure to
 read one is.
 """
+
 import datetime
 import sqlite3
 
@@ -31,7 +32,7 @@ def _v2_store(path):
     try:
         with open(ldb.SCHEMA_PATH, encoding="utf-8") as fh:
             con.executescript(fh.read())
-        con.execute("pragma user_version = 2")      # the schema files no longer stamp it
+        con.execute("pragma user_version = 2")  # the schema files no longer stamp it
         con.commit()
     finally:
         con.close()
@@ -54,8 +55,9 @@ def test_an_artifact_the_store_never_held_still_returns_none(tmp_path, monkeypat
     path = str(tmp_path / "v2.db")
     _v2_store(path)
     monkeypatch.setenv("LUXPOWER_DB", path)
-    assert ldb.phase2_rows_safe("luxpower_shadow_capture") is None, \
+    assert ldb.phase2_rows_safe("luxpower_shadow_capture") is None, (
         "an artifact the store has never held is absence, not a failure"
+    )
 
 
 def test_capture_does_not_write_after_a_failed_read(tmp_path, monkeypatch):
@@ -63,19 +65,17 @@ def test_capture_does_not_write_after_a_failed_read(tmp_path, monkeypatch):
     writes = []
     monkeypatch.setattr(shadow, "append_row", lambda *a, **k: writes.append(a))
     with pytest.raises(sqlite3.DatabaseError):
-        shadow.capture(day=datetime.date(2026, 11, 13),
-                       forecast_fn=lambda env, day: {12: 1.0})
-    assert writes == [], \
-        "a failed read must not be read as 'nothing captured today' and write a duplicate"
+        shadow.capture(day=datetime.date(2026, 11, 13), forecast_fn=lambda env, day: {12: 1.0})
+    assert writes == [], "a failed read must not be read as 'nothing captured today' and write a duplicate"
 
 
 def test_calibration_names_a_store_failure_instead_of_an_empty_log(tmp_path, monkeypatch):
     monkeypatch.setenv("LUXPOWER_DB", _unreadable_store(tmp_path))
     from luxpower import optimizer as opt
+
     factor, days, source = opt.solar_calibration_factor()
     assert (factor, days) == (1.0, 0), "the plan still proceeds on the safe default"
-    assert source == "store_error", \
-        f"an unreadable store must not report itself as {source!r}, which means 'empty log'"
+    assert source == "store_error", f"an unreadable store must not report itself as {source!r}, which means 'empty log'"
 
 
 def test_the_history_csv_contract_knows_the_v4_width():
@@ -83,5 +83,6 @@ def test_the_history_csv_contract_knows_the_v4_width():
     label, fields = lpc.schema_for_width(21)
     assert label, "a 21-wide optimizer history row has no schema version label"
     assert fields[-1] == "expected_soc_1530", fields[-1]
-    assert fields == lpc.HISTORY_CSV_FIELDS, \
+    assert fields == lpc.HISTORY_CSV_FIELDS, (
         "the current field list must be the v4 one, or a dump writes the wrong header"
+    )

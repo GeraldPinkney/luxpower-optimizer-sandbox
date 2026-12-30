@@ -79,10 +79,12 @@ def import_virtual_state(
     except ValueError as exc:
         problems.append(str(exc))
         return 0, []
-    return 1, [(
-        _writers._text(state.get("last_update")) or _writers._text(state.get("computed_at")),
-        _writers._text(state.get("pass")) or "UNKNOWN",
-    )]
+    return 1, [
+        (
+            _writers._text(state.get("last_update")) or _writers._text(state.get("computed_at")),
+            _writers._text(state.get("pass")) or "UNKNOWN",
+        )
+    ]
 
 
 def import_audit(
@@ -191,9 +193,7 @@ def import_phase2(
             if unknown:
                 # A header the table does not know is schema drift: refuse the file
                 # rather than write half a row into a mapping that no longer holds.
-                problems.append(
-                    f"{table}: source header has column(s) the table does not: {unknown}"
-                )
+                problems.append(f"{table}: source header has column(s) the table does not: {unknown}")
                 out[table] = (0, keys)
                 continue
             for row in reader:
@@ -221,46 +221,108 @@ PARITY: dict[str, tuple[Sequence[str], tuple[str, ...] | None]] = {
     "optimizer_history": (
         ("timestamp", "execution_pass"),
         (
-            "timestamp", "execution_pass", "operating_day", "inverter_sn", "bank_epoch",
-            "physical_soc", "virtual_soc", "solar_forecast_today_kwh", "target_cutoff_soc",
-            "ac_charge_action", "exportable_surplus_kwh", "export_target_watts", "arbitrage_viable",
-            "estimated_savings_gbp", "status", "soc_drift_percent", "calibration_event",
-            "forecast_parser_version", "anchor_soc", "anchor_source", "solar_calibration_factor",
-            "calibration_days", "feasible", "code_version",
+            "timestamp",
+            "execution_pass",
+            "operating_day",
+            "inverter_sn",
+            "bank_epoch",
+            "physical_soc",
+            "virtual_soc",
+            "solar_forecast_today_kwh",
+            "target_cutoff_soc",
+            "ac_charge_action",
+            "exportable_surplus_kwh",
+            "export_target_watts",
+            "arbitrage_viable",
+            "estimated_savings_gbp",
+            "status",
+            "soc_drift_percent",
+            "calibration_event",
+            "forecast_parser_version",
+            "anchor_soc",
+            "anchor_source",
+            "solar_calibration_factor",
+            "calibration_days",
+            "feasible",
+            "code_version",
         ),
     ),
     "trial_log": (
         ("operating_day",),
         (
-            "operating_day", "logged_at", "inverter_sn", "bank_epoch", "expected_solar_kwh",
-            "actual_solar_kwh", "solar_err_pct", "expected_soc_1530", "actual_soc_1530",
-            "soc_err_pts", "expected_export_kwh", "actual_export_kwh_peak", "export_err_pct",
-            "actual_export_total_kwh", "export_outside_peak_kwh", "expected_savings_gbp",
-            "actual_cash_gbp", "cash_err_gbp", "peak_import_kwh", "min_soc_evening",
-            "floor_breach", "ac_charge_action_expected", "forecast_ok",
-            "forecast_parser_version", "stage1_gate", "notes", "data_quality", "soc_liveness",
+            "operating_day",
+            "logged_at",
+            "inverter_sn",
+            "bank_epoch",
+            "expected_solar_kwh",
+            "actual_solar_kwh",
+            "solar_err_pct",
+            "expected_soc_1530",
+            "actual_soc_1530",
+            "soc_err_pts",
+            "expected_export_kwh",
+            "actual_export_kwh_peak",
+            "export_err_pct",
+            "actual_export_total_kwh",
+            "export_outside_peak_kwh",
+            "expected_savings_gbp",
+            "actual_cash_gbp",
+            "cash_err_gbp",
+            "peak_import_kwh",
+            "min_soc_evening",
+            "floor_breach",
+            "ac_charge_action_expected",
+            "forecast_ok",
+            "forecast_parser_version",
+            "stage1_gate",
+            "notes",
+            "data_quality",
+            "soc_liveness",
         ),
     ),
     "virtual_battery_state": (
         ("computed_at", "execution_pass"),
         (
-            "operating_day", "execution_pass", "computed_at", "inverter_sn", "bank_epoch",
-            "target_cutoff_soc", "virtual_soc_1530", "virtual_soc_end_of_day",
-            "last_calibration_drift_pct", "last_calibration_event",
+            "operating_day",
+            "execution_pass",
+            "computed_at",
+            "inverter_sn",
+            "bank_epoch",
+            "target_cutoff_soc",
+            "virtual_soc_1530",
+            "virtual_soc_end_of_day",
+            "last_calibration_drift_pct",
+            "last_calibration_event",
         ),
     ),
     "write_audit": (
         ("raw_json",),
         (
-            "timestamp", "inverter_sn", "action", "parameter", "value_written", "value_before",
-            "value_after", "read_back", "http_status", "response_json", "success_flag", "raw_json",
+            "timestamp",
+            "inverter_sn",
+            "action",
+            "parameter",
+            "value_written",
+            "value_before",
+            "value_after",
+            "read_back",
+            "http_status",
+            "response_json",
+            "success_flag",
+            "raw_json",
         ),
     ),
     "sync_state": (
         ("source",),
         (
-            "source", "consecutive_rejections", "last_good_at", "last_good_soc",
-            "last_rejected_at", "alert_sent", "last_attempts", "last_reason",
+            "source",
+            "consecutive_rejections",
+            "last_good_at",
+            "last_good_soc",
+            "last_rejected_at",
+            "alert_sent",
+            "last_attempts",
+            "last_reason",
         ),
     ),
     "heartbeat_alert_state": (
@@ -351,14 +413,16 @@ def import_all(
         key = _writers.PHASE2[table]["key"]
         stored_rows = _dump(con, table, None, key)
         missing = [k for k in set(keys) if k not in stored_rows]
-        report.append((
-            table,
-            _writers.PHASE2[table]["file"],
-            read,
-            len(set(keys)),
-            len(missing),
-            "ok" if read else "skipped",
-        ))
+        report.append(
+            (
+                table,
+                _writers.PHASE2[table]["file"],
+                read,
+                len(set(keys)),
+                len(missing),
+                "ok" if read else "skipped",
+            )
+        )
     return report, problems
 
 

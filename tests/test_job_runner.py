@@ -76,34 +76,40 @@ def test_schema_v6_upgrades_v5_db_idempotently_and_preserves_rows(tmp_path):
 
 def test_record_job_run_refuses_missing_or_unmigrated_db(tmp_path):
     absent = str(tmp_path / "absent.db")
-    assert ldb.record_job_run(
-        absent,
-        job_id="ha_sync",
-        started_at="2026-11-15T10:00:00+00:00",
-        finished_at="2026-11-15T10:00:01+00:00",
-        duration_ms=1000,
-        status="ok",
-        exit_code=0,
-        stdout_tail="",
-        stderr_tail="",
-        code_version="abc1234",
-    ) is None
+    assert (
+        ldb.record_job_run(
+            absent,
+            job_id="ha_sync",
+            started_at="2026-11-15T10:00:00+00:00",
+            finished_at="2026-11-15T10:00:01+00:00",
+            duration_ms=1000,
+            status="ok",
+            exit_code=0,
+            stdout_tail="",
+            stderr_tail="",
+            code_version="abc1234",
+        )
+        is None
+    )
     assert not os.path.exists(absent), "record_job_run must never auto-create the database"
 
     v5_file = tmp_path / "still_v5.db"
     _make_v5_db(v5_file)
-    assert ldb.record_job_run(
-        str(v5_file),
-        job_id="ha_sync",
-        started_at="2026-11-15T10:00:00+00:00",
-        finished_at="2026-11-15T10:00:01+00:00",
-        duration_ms=1000,
-        status="ok",
-        exit_code=0,
-        stdout_tail="",
-        stderr_tail="",
-        code_version="abc1234",
-    ) is None
+    assert (
+        ldb.record_job_run(
+            str(v5_file),
+            job_id="ha_sync",
+            started_at="2026-11-15T10:00:00+00:00",
+            finished_at="2026-11-15T10:00:01+00:00",
+            duration_ms=1000,
+            status="ok",
+            exit_code=0,
+            stdout_tail="",
+            stderr_tail="",
+            code_version="abc1234",
+        )
+        is None
+    )
     con = sqlite3.connect(v5_file)
     try:
         assert ldb.schema_version(con) == 5, "record_job_run must never auto-migrate the database"
@@ -479,13 +485,37 @@ def test_trial_heartbeat_and_preflight_detect_paused_jobs_from_jobs_override(tmp
     "label,local_date,probe_utc,shadow_utc,review_utc",
     [
         # BST summer (+01:00): 00:10 BST == 23:10 UTC previous UTC day
-        ("bst_summer", (2026, 7, 15), "2026-07-14T23:10:05+00:00", "2026-07-15T08:00:05+00:00", "2026-07-15T08:20:05+00:00"),
+        (
+            "bst_summer",
+            (2026, 7, 15),
+            "2026-07-14T23:10:05+00:00",
+            "2026-07-15T08:00:05+00:00",
+            "2026-07-15T08:20:05+00:00",
+        ),
         # GMT winter (+00:00): 00:10 GMT == 00:10 UTC same day
-        ("gmt_winter", (2026, 1, 15), "2026-01-15T00:10:05+00:00", "2026-01-15T09:00:05+00:00", "2026-01-15T09:20:05+00:00"),
+        (
+            "gmt_winter",
+            (2026, 1, 15),
+            "2026-01-15T00:10:05+00:00",
+            "2026-01-15T09:00:05+00:00",
+            "2026-01-15T09:20:05+00:00",
+        ),
         # Spring forward (2026-03-29): 00:10 is GMT (00:10 UTC), 09:00/09:20 are BST (08:00/08:20 UTC)
-        ("spring_forward", (2026, 3, 29), "2026-03-29T00:10:05+00:00", "2026-03-29T08:00:05+00:00", "2026-03-29T08:20:05+00:00"),
+        (
+            "spring_forward",
+            (2026, 3, 29),
+            "2026-03-29T00:10:05+00:00",
+            "2026-03-29T08:00:05+00:00",
+            "2026-03-29T08:20:05+00:00",
+        ),
         # Fall back (2026-10-25): 00:10 is BST (23:10 UTC Oct 24), 09:00/09:20 are GMT (09:00/09:20 UTC)
-        ("fall_back", (2026, 10, 25), "2026-10-24T23:10:05+00:00", "2026-10-25T09:00:05+00:00", "2026-10-25T09:20:05+00:00"),
+        (
+            "fall_back",
+            (2026, 10, 25),
+            "2026-10-24T23:10:05+00:00",
+            "2026-10-25T09:00:05+00:00",
+            "2026-10-25T09:20:05+00:00",
+        ),
     ],
 )
 def test_verify_daily_catchup_handles_bst_and_gmt_transitions(
@@ -526,9 +556,7 @@ def test_verify_daily_catchup_handles_bst_and_gmt_transitions(
     assert problems == [], f"{label} transition failed: {problems}"
 
 
-def test_job_runner_silent_on_success_truncation_override_precedence_and_cli(
-    tmp_path, monkeypatch, capsys
-):
+def test_job_runner_silent_on_success_truncation_override_precedence_and_cli(tmp_path, monkeypatch, capsys):
     from luxpower import job_runner as jr
 
     db_file = tmp_path / "cli.db"
@@ -718,8 +746,8 @@ def test_job_runner_active_locks_and_sigterm_records_failed_143(tmp_path, monkey
     assert status_data["jobs"]["slow_pass"]["exit_code"] == 143
 
 
-
 # --- Issue #17: Comprehensive job_runner coverage hardening ----------------------
+
 
 def test_schedule_and_override_validation_errors(tmp_path):
     from luxpower import job_runner as jr
@@ -755,28 +783,44 @@ def test_schedule_and_override_validation_errors(tmp_path):
     with pytest.raises(ValueError, match="invalid job id"):
         jr.load_schedule(_write_sched({"timezone": "Europe/London", "jobs": [{"id": "BAD-ID"}]}))
     with pytest.raises(ValueError, match="duplicate job id"):
-        jr.load_schedule(_write_sched({
-            "timezone": "Europe/London",
-            "jobs": [
-                {"id": "j1", "cron": "0 * * * *", "script": "bin/watch.py"},
-                {"id": "j1", "cron": "0 * * * *", "script": "bin/watch.py"},
-            ],
-        }))
+        jr.load_schedule(
+            _write_sched(
+                {
+                    "timezone": "Europe/London",
+                    "jobs": [
+                        {"id": "j1", "cron": "0 * * * *", "script": "bin/watch.py"},
+                        {"id": "j1", "cron": "0 * * * *", "script": "bin/watch.py"},
+                    ],
+                }
+            )
+        )
     with pytest.raises(ValueError, match="missing script"):
-        jr.load_schedule(_write_sched({
-            "timezone": "Europe/London",
-            "jobs": [{"id": "j1", "cron": "0 * * * *", "script": ""}],
-        }))
+        jr.load_schedule(
+            _write_sched(
+                {
+                    "timezone": "Europe/London",
+                    "jobs": [{"id": "j1", "cron": "0 * * * *", "script": ""}],
+                }
+            )
+        )
     with pytest.raises(ValueError, match="timeout_s must be positive"):
-        jr.load_schedule(_write_sched({
-            "timezone": "Europe/London",
-            "jobs": [{"id": "j1", "cron": "0 * * * *", "script": "bin/watch.py", "timeout_s": 0}],
-        }))
+        jr.load_schedule(
+            _write_sched(
+                {
+                    "timezone": "Europe/London",
+                    "jobs": [{"id": "j1", "cron": "0 * * * *", "script": "bin/watch.py", "timeout_s": 0}],
+                }
+            )
+        )
     with pytest.raises(ValueError, match="retention_days must be positive"):
-        jr.load_schedule(_write_sched({
-            "timezone": "Europe/London",
-            "jobs": [{"id": "j1", "cron": "0 * * * *", "script": "bin/watch.py", "retention_days": 0}],
-        }))
+        jr.load_schedule(
+            _write_sched(
+                {
+                    "timezone": "Europe/London",
+                    "jobs": [{"id": "j1", "cron": "0 * * * *", "script": "bin/watch.py", "retention_days": 0}],
+                }
+            )
+        )
 
     # load_jobs_override malformed payloads + forced enabled override
     ov = tmp_path / "ov.json"
@@ -791,10 +835,12 @@ def test_schedule_and_override_validation_errors(tmp_path):
         jr.load_jobs_override(str(ov))
 
     # effective_jobs forced-enabled path
-    sched_ok = _write_sched({
-        "timezone": "Europe/London",
-        "jobs": [{"id": "j1", "cron": "0 * * * *", "script": "bin/watch.py", "enabled": False}],
-    })
+    sched_ok = _write_sched(
+        {
+            "timezone": "Europe/London",
+            "jobs": [{"id": "j1", "cron": "0 * * * *", "script": "bin/watch.py", "enabled": False}],
+        }
+    )
     ov.write_text(json.dumps({"enabled": ["j1"]}), encoding="utf-8")
     eff = jr.effective_jobs(sched_ok, str(ov))
     assert eff[0]["enabled"] is True and eff[0]["state"] == "scheduled"
@@ -870,39 +916,59 @@ def test_run_job_config_error_unknown_script_error_prune_and_lock_error(tmp_path
     good_script = tmp_path / "ok_job.py"
     good_script.write_text("import sys; sys.stdout.write('hello_no_newline')\n", encoding="utf-8")
     sched = tmp_path / "sched.json"
-    sched.write_text(json.dumps({
-        "timezone": "Europe/London",
-        "jobs": [
-            {"id": "missing_script", "cron": "0 * * * *", "script": "bin/missing_xyz.py"},
-            {"id": "ok_job", "cron": "0 * * * *", "script": str(good_script), "silent_on_success": False, "prune": True},
-        ],
-    }), encoding="utf-8")
+    sched.write_text(
+        json.dumps(
+            {
+                "timezone": "Europe/London",
+                "jobs": [
+                    {"id": "missing_script", "cron": "0 * * * *", "script": "bin/missing_xyz.py"},
+                    {
+                        "id": "ok_job",
+                        "cron": "0 * * * *",
+                        "script": str(good_script),
+                        "silent_on_success": False,
+                        "prune": True,
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
     assert jr.run_job("nope", schedule_path=str(sched), db_path=str(db_file)) == 2
     assert "unknown job id" in capsys.readouterr().err
 
     # 3. Missing script error recorded as failed + exit 2
-    assert jr.run_job("missing_script", schedule_path=str(sched), db_path=str(db_file), locks_dir=str(tmp_path / "locks")) == 2
+    assert (
+        jr.run_job("missing_script", schedule_path=str(sched), db_path=str(db_file), locks_dir=str(tmp_path / "locks"))
+        == 2
+    )
     assert "script error" in capsys.readouterr().err
 
     # 4. Run job with stdout without trailing newline + prune path + prune error resilience
-    assert jr.run_job(
-        "ok_job",
-        schedule_path=str(sched),
-        db_path=str(db_file),
-        locks_dir=str(tmp_path / "locks"),
-        allow_external_scripts=True,
-    ) == 0
+    assert (
+        jr.run_job(
+            "ok_job",
+            schedule_path=str(sched),
+            db_path=str(db_file),
+            locks_dir=str(tmp_path / "locks"),
+            allow_external_scripts=True,
+        )
+        == 0
+    )
     assert capsys.readouterr().out == "hello_no_newline\n"
 
     monkeypatch.setattr(ldb, "prune_job_runs", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("prune boom")))
-    assert jr.run_job(
-        "ok_job",
-        schedule_path=str(sched),
-        db_path=str(db_file),
-        locks_dir=str(tmp_path / "locks"),
-        allow_external_scripts=True,
-        prune=True,
-    ) == 0
+    assert (
+        jr.run_job(
+            "ok_job",
+            schedule_path=str(sched),
+            db_path=str(db_file),
+            locks_dir=str(tmp_path / "locks"),
+            allow_external_scripts=True,
+            prune=True,
+        )
+        == 0
+    )
     assert "prune error" in capsys.readouterr().err
 
     # 5. Lock acquisition OSError -> exit 2
@@ -920,10 +986,15 @@ def test_job_runner_main_cli_modes(tmp_path, capsys):
     from luxpower import job_runner as jr
 
     sched = tmp_path / "sched.json"
-    sched.write_text(json.dumps({
-        "timezone": "Europe/London",
-        "jobs": [{"id": "j1", "cron": "0 * * * *", "script": "bin/watch.py"}],
-    }), encoding="utf-8")
+    sched.write_text(
+        json.dumps(
+            {
+                "timezone": "Europe/London",
+                "jobs": [{"id": "j1", "cron": "0 * * * *", "script": "bin/watch.py"}],
+            }
+        ),
+        encoding="utf-8",
+    )
 
     # --check-crontab out-of-sync and missing
     bad_tab = tmp_path / "bad.cron"
@@ -1018,10 +1089,15 @@ def test_job_runner_inprocess_sigterm_drain_and_msvcrt_lock_fallback(tmp_path, m
     script = tmp_path / "stub.py"
     script.write_text("pass\n", encoding="utf-8")
     sched = tmp_path / "sched.json"
-    sched.write_text(json.dumps({
-        "timezone": "Europe/London",
-        "jobs": [{"id": "j_sig", "cron": "0 * * * *", "script": str(script), "timeout_s": 5}],
-    }), encoding="utf-8")
+    sched.write_text(
+        json.dumps(
+            {
+                "timezone": "Europe/London",
+                "jobs": [{"id": "j_sig", "cron": "0 * * * *", "script": str(script), "timeout_s": 5}],
+            }
+        ),
+        encoding="utf-8",
+    )
 
     captured_handler: dict[str, object] = {}
     orig_signal = jr.signal.signal
@@ -1097,8 +1173,7 @@ def test_persist_and_log_surfaces_skipped_job_runs_write(tmp_path, monkeypatch):
         level="INFO",
     )
     assert any(
-        lvl == "WARNING" and ev == "job_run_not_recorded" and f.get("job_id") == "ha_sync"
-        for lvl, ev, f in events
+        lvl == "WARNING" and ev == "job_run_not_recorded" and f.get("job_id") == "ha_sync" for lvl, ev, f in events
     ), events
     job_run_events = [f for _, ev, f in events if ev == "job_run"]
     assert len(job_run_events) == 1
@@ -1134,6 +1209,7 @@ def test_persist_and_log_surfaces_skipped_job_runs_write(tmp_path, monkeypatch):
 
 
 # --- Wave 4B: #103 (CRON_TZ), #106 (SIGTERM during bookkeeping), #107 (killpg) --
+
 
 def test_render_crontab_emits_cron_tz_directive_and_check_crontab_works_without_tz_env(monkeypatch):
     """#103: render_crontab emits CRON_TZ=<tz> and --check-crontab works with TZ unset."""
@@ -1310,15 +1386,19 @@ def test_load_schedule_rejects_non_finite_timeout(tmp_path, bad_timeout):
     """#183: job_runner must reject non-finite timeout_s values."""
     sched = tmp_path / "schedule.json"
     sched.write_text(
-        json.dumps({
-            "timezone": "Europe/London",
-            "jobs": [{
-                "id": "j1",
-                "cron": "0 * * * *",
-                "script": "bin/watch.py",
-                "timeout_s": bad_timeout,
-            }],
-        }),
+        json.dumps(
+            {
+                "timezone": "Europe/London",
+                "jobs": [
+                    {
+                        "id": "j1",
+                        "cron": "0 * * * *",
+                        "script": "bin/watch.py",
+                        "timeout_s": bad_timeout,
+                    }
+                ],
+            }
+        ),
         encoding="utf-8",
     )
     from luxpower import job_runner as jr

@@ -37,6 +37,10 @@ select = ["E", "F", "I", "UP", "B", "SIM", "DTZ", "BLE", "S108", "S310", "S602",
 # PLW1514 requires ruff preview mode; defer until promoted to stable.
 ignore = ["E501"]
 
+[tool.ruff.format]
+# Keep db.py compact to satisfy tests/test_store_package.py's < 250-line facade contract.
+exclude = ["src/luxpower/db.py"]
+
 [tool.ruff.lint.per-file-ignores]
 # Test fixtures intentionally construct naive datetimes, mock urlopen, use /tmp strings, and query fixture tables.
 "tests/**" = ["BLE001", "DTZ001", "DTZ011", "S108", "S310", "S608"]

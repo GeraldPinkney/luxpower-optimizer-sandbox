@@ -92,13 +92,9 @@ def health_payload(
             else:
                 sync_age_min = round((now_utc - stamp.astimezone(dt.UTC)).total_seconds() / 60.0, 2)
                 if sync_age_min < -SYNC_FUTURE_TOLERANCE_MIN:
-                    reasons.append(
-                        f"ha_sync invalid: last_good_at is in the future ({abs(sync_age_min):.1f}m ahead)"
-                    )
+                    reasons.append(f"ha_sync invalid: last_good_at is in the future ({abs(sync_age_min):.1f}m ahead)")
                 elif sync_age_min > SYNC_STALE_MIN:
-                    reasons.append(
-                        f"ha_sync stale: last_good_at {sync_age_min:.1f}m ago (> {SYNC_STALE_MIN}m)"
-                    )
+                    reasons.append(f"ha_sync stale: last_good_at {sync_age_min:.1f}m ago (> {SYNC_STALE_MIN}m)")
         except sqlite3.Error as exc:
             reasons.append(f"database unreadable ({type(exc).__name__})")
         finally:
@@ -136,9 +132,7 @@ def status_payload(
     return int(HTTPStatus.OK), snap
 
 
-def _parse_int_param(
-    query: dict[str, list[str]], name: str, *, default: int, minimum: int, maximum: int
-) -> int:
+def _parse_int_param(query: dict[str, list[str]], name: str, *, default: int, minimum: int, maximum: int) -> int:
     raw_list = query.get(name)
     if not raw_list:
         return default
@@ -205,10 +199,7 @@ def trial_payload(
         con: sqlite3.Connection | None = None
         try:
             con = _open_ro(resolved_db)
-            all_rows = [
-                dict(r)
-                for r in con.execute("select * from trial_log order by operating_day asc").fetchall()
-            ]
+            all_rows = [dict(r) for r in con.execute("select * from trial_log order by operating_day asc").fetchall()]
         except sqlite3.Error:
             return int(HTTPStatus.SERVICE_UNAVAILABLE), {"error": "unable to read trial store"}
         finally:

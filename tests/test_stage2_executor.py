@@ -32,6 +32,7 @@ def merged_snapshot() -> dict:
 
 # --- AC charge plans (PASS_1_MORNING) --------------------------------------------
 
+
 def test_pass1_typical_against_wmanage_snapshot_emits_exact_soc_limit_diff():
     golden = load_fixture("planner_golden.json")
     plan = golden["pass1_dry_run_typical"]["plan"]
@@ -173,6 +174,7 @@ def test_pass1_full_ac_charge_diff_covers_enable_window_and_soc():
 
 # --- Forced discharge plans (PASS_2_EVENING) -------------------------------------
 
+
 def test_pass2_export_plan_diffs_forced_discharge_soc_limit():
     golden = load_fixture("planner_golden.json")
     plan = copy.deepcopy(golden["pass2_execute"]["plan"])
@@ -272,6 +274,7 @@ def test_pass2_full_forced_discharge_diff_covers_enable_soc_and_window():
 
 # --- Hold / no-op plans ----------------------------------------------------------
 
+
 def test_pass1_infeasible_matching_snapshot_is_noop():
     golden = load_fixture("planner_golden.json")
     plan = golden["pass1_infeasible_low_solar"]["plan"]
@@ -345,6 +348,7 @@ def test_pass2_export_matching_snapshot_is_noop():
 
 # --- Determinism, input immutability & snapshot formats --------------------------
 
+
 def test_output_is_deterministic_json_and_never_mutates_inputs():
     golden = load_fixture("planner_golden.json")
     plan = golden["pass1_dry_run_typical"]["plan"]
@@ -387,6 +391,7 @@ def test_equivalent_types_in_snapshot_do_not_produce_spurious_diffs():
 
 
 # --- Policy, allowlist, and validation guards ------------------------------------
+
 
 def test_refuses_forced_discharge_below_commanded_floor():
     golden = load_fixture("planner_golden.json")
@@ -446,6 +451,7 @@ def test_rejects_failed_snapshot_and_unknown_mode():
 
 # --- No write endpoints / no network invariant -----------------------------------
 
+
 def test_module_contains_no_write_endpoints_or_network_clients():
     source = MODULE_PATH.read_text(encoding="utf-8")
     for forbidden in (
@@ -462,6 +468,7 @@ def test_module_contains_no_write_endpoints_or_network_clients():
 
 
 # --- Hardened coercion, validation & branch coverage (#17) -----------------------
+
 
 def test_unwrap_snapshot_and_validate_allowlist_errors():
     with pytest.raises(s2.Stage2ExecutorError, match="snapshot must be a mapping"):
@@ -565,7 +572,10 @@ def test_desired_targets_validation_and_subset_allowlist_branches():
         },
         snapshot,
     )
-    assert any(c.param == "FUNC_FORCED_DISCHG_EN" and c.target_value is False for c in cs_p2_none.changes + cs_p2_none.unchanged)
+    assert any(
+        c.param == "FUNC_FORCED_DISCHG_EN" and c.target_value is False
+        for c in cs_p2_none.changes + cs_p2_none.unchanged
+    )
 
     for bad_surplus in (True, "invalid"):
         with pytest.raises(s2.Stage2ExecutorError, match="exportable_surplus_kwh must be numeric"):

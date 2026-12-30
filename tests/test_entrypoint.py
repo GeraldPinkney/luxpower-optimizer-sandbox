@@ -355,11 +355,7 @@ def test_dockerfile_dockerignore_compose_and_release_ci_safety_contracts():
             assert m, f"unparseable FROM: {arg!r}"
             image = m.group("image")
             alias = m.group("alias")
-            is_exempt = (
-                image.lower() == "scratch"
-                or image in declared_stages
-                or "${TARGETARCH}" in image
-            )
+            is_exempt = image.lower() == "scratch" or image in declared_stages or "${TARGETARCH}" in image
             if not is_exempt:
                 assert digest_tag_re.match(image), (
                     f"external FROM must use Dependabot-compatible image:tag@sha256:... pin: {image!r}"
@@ -478,9 +474,7 @@ def test_dockerfile_dockerignore_compose_and_release_ci_safety_contracts():
     assert "IMAGE_TAG" in svc["scalars"].get("image", "")
     assert ":latest" not in svc["scalars"].get("image", "")
     assert "ports" not in svc["lists"] and "ports" not in svc["scalars"]
-    compose_code = "\n".join(
-        ln for ln in compose.splitlines() if not ln.lstrip().startswith("#")
-    )
+    compose_code = "\n".join(ln for ln in compose.splitlines() if not ln.lstrip().startswith("#"))
     assert "docker.sock" not in compose_code
     assert "--execute" not in compose_code
 
@@ -572,9 +566,7 @@ def test_docker_gitignore_and_workflow_yaml_hygiene():
         )
 
     # 2. .gitignore must ignore deploy/.env while keeping deploy/.env.example tracked
-    gitignore_lines = {
-        ln.strip() for ln in (REPO_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
-    }
+    gitignore_lines = {ln.strip() for ln in (REPO_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()}
     assert "deploy/.env" in gitignore_lines
     assert "!deploy/.env.example" in gitignore_lines
 
@@ -931,6 +923,7 @@ def test_entrypoint_alert_delivery_warning_and_require_gate(tmp_path, monkeypatc
 
 # --- Issue #17: Comprehensive entrypoint coverage hardening ----------------------
 
+
 def test_entrypoint_run_child_once_and_signal_escalation(monkeypatch, capsys):
     from luxpower import entrypoint as ep
 
@@ -1050,6 +1043,7 @@ def test_entrypoint_supervise_empty_and_active_lock_drain_and_serve_errors(tmp_p
 
 # --- Wave 4B: #103 (serve TZ enforcement) & #108 (_run_child_once timeout) ------
 
+
 def test_serve_refuses_mismatched_or_unset_tz(tmp_path, monkeypatch, capsys):
     """#103: entrypoint serve must refuse startup when TZ != schedule.json timezone."""
     from luxpower import db as ldb
@@ -1069,7 +1063,9 @@ def test_serve_refuses_mismatched_or_unset_tz(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("LUXPOWER_DB", str(db_file))
     monkeypatch.setenv("LUXPOWER_SUPERCRONIC_BIN", str(fake_sc))
     monkeypatch.setenv("LUXPOWER_CRONTAB_FILE", str(fake_tab))
-    monkeypatch.setattr(ep, "supervise_processes", lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("must not start")))
+    monkeypatch.setattr(
+        ep, "supervise_processes", lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("must not start"))
+    )
 
     monkeypatch.delenv("TZ", raising=False)
     assert ep.main(["serve"]) == 2

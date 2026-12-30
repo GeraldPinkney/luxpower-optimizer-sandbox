@@ -9,6 +9,7 @@ Three families:
   windows, and `end_hour=24` / end<=start are the two cases a naive `combine` gets wrong;
 * the declared column contracts - a dump or archive identifies a row's shape by its width.
 """
+
 import datetime
 import os
 import subprocess
@@ -54,10 +55,16 @@ def test_two_processes_writing_at_once_both_land(tmp_path):
         con.close()
 
     script = _WRITER % os.path.join(ROOT, "src")
-    procs = [subprocess.Popen([sys.executable, "-c", script, tag],
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                              env=_child_env(db))
-             for tag in ("PASS_1_MORNING", "PASS_2_EVENING")]
+    procs = [
+        subprocess.Popen(
+            [sys.executable, "-c", script, tag],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=_child_env(db),
+        )
+        for tag in ("PASS_1_MORNING", "PASS_2_EVENING")
+    ]
     results = [(p.wait(timeout=120), *p.communicate()) for p in procs]
 
     for code, _out, err in results:
@@ -77,7 +84,7 @@ def test_window_bounds_handles_both_wrap_cases():
     assert (end.day, end.hour) == (14, 0), "end_hour 24 means midnight the next day"
     assert (end - start) == datetime.timedelta(hours=1)
 
-    start, end = lpc.window_bounds(day, 23, 2, tz=LONDON)      # crosses midnight
+    start, end = lpc.window_bounds(day, 23, 2, tz=LONDON)  # crosses midnight
     assert end.day == 14 and end.hour == 2
     assert (end - start) == datetime.timedelta(hours=3)
 

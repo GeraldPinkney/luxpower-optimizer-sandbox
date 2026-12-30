@@ -59,15 +59,19 @@ class FakeOpener:
 
     def open(self, req: urllib.request.Request, timeout: float | None = None):
         raw_body = req.data.decode("utf-8") if req.data else ""
-        form = {k: v[0] if len(v) == 1 else v for k, v in urllib.parse.parse_qs(raw_body, keep_blank_values=True).items()}
-        self._calls.append({
-            "opener_index": self._opener_index,
-            "url": req.full_url,
-            "method": req.get_method(),
-            "headers": dict(req.header_items()),
-            "form": form,
-            "timeout": timeout,
-        })
+        form = {
+            k: v[0] if len(v) == 1 else v for k, v in urllib.parse.parse_qs(raw_body, keep_blank_values=True).items()
+        }
+        self._calls.append(
+            {
+                "opener_index": self._opener_index,
+                "url": req.full_url,
+                "method": req.get_method(),
+                "headers": dict(req.header_items()),
+                "form": form,
+                "timeout": timeout,
+            }
+        )
         outcome = self._handler(req.full_url, form, timeout, self._opener_index)
         if isinstance(outcome, BaseException):
             raise outcome
@@ -101,6 +105,7 @@ def make_http_error(url: str, code: int, body: str = "") -> urllib.error.HTTPErr
 
 
 # --- Fixture contract tests ------------------------------------------------------
+
 
 def test_recorded_fixtures_cover_required_fields():
     login_eu = load_fixture("wmanage_login_eu.json")
@@ -144,6 +149,7 @@ def test_recorded_fixtures_cover_required_fields():
 
 
 # --- Login and cluster relogin ---------------------------------------------------
+
 
 def test_login_follows_cluster_relogin_with_fresh_session():
     login_eu = load_fixture("wmanage_login_eu.json")
@@ -239,6 +245,7 @@ def test_login_rejected_raises_auth_error_without_leaking_secret():
 
 
 # --- Parameter reading -----------------------------------------------------------
+
 
 def test_read_parameter_blocks_merges_0_127_and_127_plus():
     login_cluster = load_fixture("wmanage_login_cluster.json")
@@ -343,20 +350,23 @@ def test_read_parameters_api_failure_raises_api_error():
 
 # --- Event list & active events --------------------------------------------------
 
+
 def test_event_list_pagination_and_active_events_alignment():
     login_cluster = load_fixture("wmanage_login_cluster.json")
     events_fixture = load_fixture("wmanage_event_list.json")
     all_rows = list(events_fixture["rows"])
-    all_rows.append({
-        "event": "W009",
-        "eventText": "Other inverter notice",
-        "status": "OPEN",
-        "renormalTime": "",
-        "startTime": "2026-11-10 09:00:00",
-        "eventTypeText": "Notice",
-        "plantName": "Home",
-        "serialNum": "9999999999",
-    })
+    all_rows.append(
+        {
+            "event": "W009",
+            "eventText": "Other inverter notice",
+            "status": "OPEN",
+            "renormalTime": "",
+            "startTime": "2026-11-10 09:00:00",
+            "eventTypeText": "Notice",
+            "plantName": "Home",
+            "serialNum": "9999999999",
+        }
+    )
 
     def handler(url, form, _timeout, _idx):
         if url.endswith("/WManage/api/login"):
@@ -441,6 +451,7 @@ def test_parameter_and_url_validation():
 
 # --- Error handling --------------------------------------------------------------
 
+
 @pytest.mark.parametrize("status_code", [400, 502])
 def test_http_400_and_502_raise_http_error(status_code):
     login_cluster = load_fixture("wmanage_login_cluster.json")
@@ -520,6 +531,7 @@ def test_incomplete_explicit_credentials_raises_before_network_call():
 
 # --- Read-only invariants --------------------------------------------------------
 
+
 def test_no_write_endpoints_or_write_methods_exist():
     source = MODULE_PATH.read_text(encoding="utf-8")
     assert "remoteSet" not in source
@@ -528,9 +540,7 @@ def test_no_write_endpoints_or_write_methods_exist():
     assert "writeTime" not in source
 
     public_methods = {
-        name
-        for name, member in vars(wm.WManageReadOnlyClient).items()
-        if not name.startswith("_") and callable(member)
+        name for name, member in vars(wm.WManageReadOnlyClient).items() if not name.startswith("_") and callable(member)
     }
     assert public_methods == {
         "login",
@@ -547,6 +557,7 @@ def test_no_write_endpoints_or_write_methods_exist():
 
 
 # --- Issue #93: strict success is True and non-metadata payload checks ----------
+
 
 @pytest.mark.parametrize(
     "bad_payload",
@@ -568,18 +579,14 @@ def test_login_and_read_parameters_reject_missing_or_non_bool_true_success(bad_p
 
     # 2. Cluster relogin
     login_eu = load_fixture("wmanage_login_eu.json")
-    factory_cluster, _ = make_opener_factory(
-        lambda url, _f, _t, idx: login_eu if idx == 1 else bad_payload
-    )
+    factory_cluster, _ = make_opener_factory(lambda url, _f, _t, idx: login_eu if idx == 1 else bad_payload)
     client_cluster = wm.WManageReadOnlyClient(username="u", password="p", opener_factory=factory_cluster)
     with pytest.raises(wm.WManageProtocolError):
         client_cluster.login()
 
     # 3. read_parameters
     login_ok = load_fixture("wmanage_login_cluster.json")
-    factory_read, _ = make_opener_factory(
-        lambda url, _f, _t, _i: login_ok if "login" in url else bad_payload
-    )
+    factory_read, _ = make_opener_factory(lambda url, _f, _t, _i: login_ok if "login" in url else bad_payload)
     client_read = wm.WManageReadOnlyClient(
         username="u", password="p", inverter_sn="2232005016", opener_factory=factory_read
     )
@@ -591,9 +598,7 @@ def test_read_parameters_rejects_metadata_only_payload_while_accepting_flat_fixt
     """#93: read_parameters must contain at least one register key beyond metadata."""
     login_ok = load_fixture("wmanage_login_cluster.json")
     meta_only = {"success": True, "serialNum": "2232005016", "msg": "ok"}
-    factory_meta, _ = make_opener_factory(
-        lambda url, _f, _t, _i: login_ok if "login" in url else meta_only
-    )
+    factory_meta, _ = make_opener_factory(lambda url, _f, _t, _i: login_ok if "login" in url else meta_only)
     client_meta = wm.WManageReadOnlyClient(
         username="u", password="p", inverter_sn="2232005016", opener_factory=factory_meta
     )
@@ -603,9 +608,7 @@ def test_read_parameters_rejects_metadata_only_payload_while_accepting_flat_fixt
     # Flat live fixture (no "params" wrapper key) still succeeds.
     read_0 = load_fixture("wmanage_remote_read_0_127.json")
     assert "params" not in read_0
-    factory_flat, _ = make_opener_factory(
-        lambda url, _f, _t, _i: login_ok if "login" in url else read_0
-    )
+    factory_flat, _ = make_opener_factory(lambda url, _f, _t, _i: login_ok if "login" in url else read_0)
     client_flat = wm.WManageReadOnlyClient(
         username="u", password="p", inverter_sn="2232005016", opener_factory=factory_flat
     )
@@ -638,10 +641,7 @@ def test_login_rejects_untrusted_relogin_cluster_url(bad_url):
         return login_redirect
 
     factory, _ = make_opener_factory(handler)
-    client = wm.WManageReadOnlyClient(
-        username="u", password="p", inverter_sn="2232005016", opener_factory=factory
-    )
+    client = wm.WManageReadOnlyClient(username="u", password="p", inverter_sn="2232005016", opener_factory=factory)
     with pytest.raises(wm.WManageProtocolError):
         client.login()
     assert len(calls) == 1, f"credentials must never be POSTed to untrusted host {bad_url!r}"
-

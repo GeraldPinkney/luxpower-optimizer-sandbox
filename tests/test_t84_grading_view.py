@@ -18,6 +18,7 @@ Two things these tests exist to catch:
 - `post_analysis.DEFAULT_FIELDS` is referenced by nothing but its own definition. A
   field added to a dead tuple looks like a contract and is not one.
 """
+
 import os
 import sqlite3
 
@@ -28,9 +29,13 @@ from luxpower import post_analysis as pa
 
 GRADING_COLUMNS = {
     "operating_day",
-    "expected_export_kwh", "expected_export_effective_kwh",
-    "export_err_pct", "export_err_effective_pct",
-    "expected_savings_gbp", "actual_cash_gbp", "cash_err_gbp",
+    "expected_export_kwh",
+    "expected_export_effective_kwh",
+    "export_err_pct",
+    "export_err_effective_pct",
+    "expected_savings_gbp",
+    "actual_cash_gbp",
+    "cash_err_gbp",
 }
 
 
@@ -42,7 +47,7 @@ def _insert_trial_row(con, **over):
     row = {
         "operating_day": "2026-10-13",
         "logged_at": "2026-10-13T20:00:00+00:00",
-        "bank_epoch": "unassigned",   # the only epoch the schema seeds; P-62 swap history unresolved
+        "bank_epoch": "unassigned",  # the only epoch the schema seeds; P-62 swap history unresolved
         "expected_export_kwh": 5.63,
         "expected_export_effective_kwh": 2.668,
         "actual_export_kwh_peak": 2.733,
@@ -63,8 +68,7 @@ def test_grading_view_exists_after_ensure_schema(tmp_path):
     con = ldb.connect(str(tmp_path / "fresh.db"))
     try:
         ldb.ensure_schema(con)
-        assert "v_trial_grading" in {r[0] for r in con.execute(
-            "select name from sqlite_master where type='view'")}
+        assert "v_trial_grading" in {r[0] for r in con.execute("select name from sqlite_master where type='view'")}
         assert set(_cols(con, "v_trial_grading")) >= GRADING_COLUMNS
     finally:
         con.close()
@@ -92,13 +96,17 @@ def test_view_is_recreated_on_a_store_that_is_already_v5(tmp_path):
         ldb.ensure_schema(con)
         con.execute("drop view v_trial_grading")
         con.commit()
-        assert con.execute("pragma user_version").fetchone()[0] == ldb.SCHEMA_VERSION, "precondition: no version bump to do"
+        assert con.execute("pragma user_version").fetchone()[0] == ldb.SCHEMA_VERSION, (
+            "precondition: no version bump to do"
+        )
 
-        ldb.ensure_schema(con)                      # second open of an already-current store
-        assert "v_trial_grading" in {r[0] for r in con.execute(
-            "select name from sqlite_master where type='view'")}, \
+        ldb.ensure_schema(con)  # second open of an already-current store
+        assert "v_trial_grading" in {r[0] for r in con.execute("select name from sqlite_master where type='view'")}, (
             "ensure_schema must recreate the view without a schema-version change"
-        assert con.execute("pragma user_version").fetchone()[0] == ldb.SCHEMA_VERSION, "and must not claim a new version"
+        )
+        assert con.execute("pragma user_version").fetchone()[0] == ldb.SCHEMA_VERSION, (
+            "and must not claim a new version"
+        )
     finally:
         con.close()
 
@@ -108,9 +116,14 @@ def test_view_passes_values_through_and_keeps_unknown_as_null(tmp_path):
     try:
         ldb.ensure_schema(con)
         _insert_trial_row(con)
-        _insert_trial_row(con, operating_day="2026-11-20", expected_export_kwh=None,
-                          expected_export_effective_kwh=None, export_err_pct=None,
-                          export_err_effective_pct=None)
+        _insert_trial_row(
+            con,
+            operating_day="2026-11-20",
+            expected_export_kwh=None,
+            expected_export_effective_kwh=None,
+            export_err_pct=None,
+            export_err_effective_pct=None,
+        )
 
         con.row_factory = sqlite3.Row
         rows = {r["operating_day"]: r for r in con.execute("select * from v_trial_grading")}
@@ -144,8 +157,9 @@ def test_helper_reads_the_grading_view(tmp_path):
 
 
 def test_dead_tuple_is_gone():
-    assert not hasattr(pa, "DEFAULT_FIELDS"), \
+    assert not hasattr(pa, "DEFAULT_FIELDS"), (
         "nothing referenced DEFAULT_FIELDS; a field added to it looked like a contract"
+    )
 
 
 def test_v5_doc_artifact_exists():
@@ -155,8 +169,13 @@ def test_v5_doc_artifact_exists():
     assert os.path.exists(path), "docs/db/schema_v5.sql must exist"
     with open(path, encoding="utf-8") as fh:
         text = fh.read()
-    for needle in ("v_trial_grading", "expected_export_effective_kwh", "export_err_effective_pct",
-                   "expected_gbp_effective", "forced_discharge_reserve_soc"):
+    for needle in (
+        "v_trial_grading",
+        "expected_export_effective_kwh",
+        "export_err_effective_pct",
+        "expected_gbp_effective",
+        "forced_discharge_reserve_soc",
+    ):
         assert needle in text, needle
 
 

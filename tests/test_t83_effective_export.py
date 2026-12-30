@@ -12,6 +12,7 @@ denominator, not a control miss.
 These tests pin the physics, the floor selection, the persistence and the grading switch, and
 one measured replay so a "fix" that just inflates the estimate cannot pass.
 """
+
 import pytest
 
 from luxpower import db as ldb
@@ -32,6 +33,7 @@ REPLAY = [
 
 
 # --- the physics -------------------------------------------------------------------
+
 
 def test_clamps_plan_export_to_what_the_floor_allows():
     assert lpo.effective_export_kwh(5.63, 99.0, 70.0) == pytest.approx(2.668, abs=0.001)
@@ -67,8 +69,10 @@ def test_uses_discharge_efficiency_not_round_trip():
 
 # --- which floor applies -----------------------------------------------------------
 
-@pytest.mark.parametrize("plan_reserve,expected", [(None, 70.0), (30.0, 70.0),
-                                                   (70.0, 70.0), (75.0, 75.0), (100.0, 100.0)])
+
+@pytest.mark.parametrize(
+    "plan_reserve,expected", [(None, 70.0), (30.0, 70.0), (70.0, 70.0), (75.0, 75.0), (100.0, 100.0)]
+)
 def test_floor_is_the_highest_of_plan_reserve_and_device_limit(plan_reserve, expected):
     assert tl.export_floor_percent(plan_reserve) == expected
 
@@ -81,9 +85,15 @@ def test_floor_falls_back_to_the_command_floor_constant():
 
 # --- persistence and grading -------------------------------------------------------
 
+
 def test_trial_fields_carry_both_raw_and_effective_export():
-    for field in ("expected_export_kwh", "expected_export_effective_kwh",
-                  "actual_export_kwh_peak", "export_err_pct", "export_err_effective_pct"):
+    for field in (
+        "expected_export_kwh",
+        "expected_export_effective_kwh",
+        "actual_export_kwh_peak",
+        "export_err_pct",
+        "export_err_effective_pct",
+    ):
         assert field in tl.FIELDS
 
 
@@ -94,9 +104,15 @@ def test_unscored_fields_null_the_new_columns_too():
     `actual_export_kwh_peak` are raw provenance and stay (tests/test_luxpower_optimizer_trial_log.py
     pins that). Only the scored columns and the two new ones are cleared.
     """
-    row = {"expected_export_kwh": 5.63, "expected_export_effective_kwh": 2.668,
-           "actual_export_kwh_peak": 2.733, "export_err_pct": -51.5,
-           "export_err_effective_pct": 2.4, "cash_err_gbp": -0.2, "soc_err_pts": 60.0}
+    row = {
+        "expected_export_kwh": 5.63,
+        "expected_export_effective_kwh": 2.668,
+        "actual_export_kwh_peak": 2.733,
+        "export_err_pct": -51.5,
+        "export_err_effective_pct": 2.4,
+        "cash_err_gbp": -0.2,
+        "soc_err_pts": 60.0,
+    }
     out = tl.null_unscored_fields(dict(row))
 
     for field in ("export_err_pct", "export_err_effective_pct", "cash_err_gbp", "soc_err_pts"):
@@ -107,10 +123,14 @@ def test_unscored_fields_null_the_new_columns_too():
 
 def test_ratio_grades_against_the_effective_denominator():
     m = pa.compute_metrics(
-        expected_solar_kwh=10.0, actual_solar_kwh=10.0,
-        expected_load_kwh=10.0, actual_load_kwh=10.0,
-        expected_soc_pct=98.0, actual_soc_pct=98.0,
-        expected_gbp=0.95, realized_gbp=0.35,
+        expected_solar_kwh=10.0,
+        actual_solar_kwh=10.0,
+        expected_load_kwh=10.0,
+        actual_load_kwh=10.0,
+        expected_soc_pct=98.0,
+        actual_soc_pct=98.0,
+        expected_gbp=0.95,
+        realized_gbp=0.35,
         expected_gbp_effective=0.54,
     )
     assert m["expected_gbp"] == 0.95, "the raw plan expectation is retained beside the graded one"
@@ -120,10 +140,14 @@ def test_ratio_grades_against_the_effective_denominator():
 
 def test_ratio_falls_back_to_the_raw_expectation_when_no_effective_figure_exists():
     m = pa.compute_metrics(
-        expected_solar_kwh=1.0, actual_solar_kwh=1.0,
-        expected_load_kwh=1.0, actual_load_kwh=1.0,
-        expected_soc_pct=50.0, actual_soc_pct=50.0,
-        expected_gbp=0.50, realized_gbp=0.25,
+        expected_solar_kwh=1.0,
+        actual_solar_kwh=1.0,
+        expected_load_kwh=1.0,
+        actual_load_kwh=1.0,
+        expected_soc_pct=50.0,
+        actual_soc_pct=50.0,
+        expected_gbp=0.50,
+        realized_gbp=0.25,
     )
     assert m["realization_ratio"] == pytest.approx(0.5)
     assert m["expected_gbp_effective"] is None
@@ -134,7 +158,7 @@ def test_schema_v5_adds_the_columns_and_is_idempotent(tmp_path):
     con = ldb.connect(path)
     try:
         ldb.ensure_schema(con)
-        ldb.ensure_schema(con)                  # a second open must be a no-op, not an ALTER crash
+        ldb.ensure_schema(con)  # a second open must be a no-op, not an ALTER crash
 
         def cols(table):
             return {r[1] for r in con.execute(f"pragma table_info({table})")}
@@ -150,6 +174,7 @@ def test_schema_v5_adds_the_columns_and_is_idempotent(tmp_path):
 
 
 # --- measured replay ---------------------------------------------------------------
+
 
 def test_replay_13_to_17_oct_effective_error_collapses():
     """Hand-checked against the live store: the cap explains ~all of the export miss.

@@ -342,9 +342,7 @@ def require_alert_delivery() -> bool:
         return False
     if raw in ("1", "true", "yes", "on"):
         return True
-    raise ValueError(
-        f"LUXPOWER_REQUIRE_ALERT_DELIVERY must be a boolean (0/1/true/false), got {raw!r}"
-    )
+    raise ValueError(f"LUXPOWER_REQUIRE_ALERT_DELIVERY must be a boolean (0/1/true/false), got {raw!r}")
 
 
 def _cmd_serve(extra: list[str]) -> int:
@@ -495,7 +493,9 @@ def _cmd_backup(extra: list[str]) -> int:
     )
     target_group = parser.add_mutually_exclusive_group()
     target_group.add_argument("--label", default=None, help="optional suffix tag (e.g. pre-v6)")
-    target_group.add_argument("--output", default=None, help="explicit destination file path (mutually exclusive with --label)")
+    target_group.add_argument(
+        "--output", default=None, help="explicit destination file path (mutually exclusive with --label)"
+    )
     parser.add_argument("--db", default=None, help="source SQLite DB path (default: LUXPOWER_DB)")
     try:
         args = parser.parse_args(extra)

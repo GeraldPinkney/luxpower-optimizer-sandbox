@@ -1,4 +1,5 @@
 """Tests for P-71 pure portal fault-window overlap logic."""
+
 import datetime
 from zoneinfo import ZoneInfo
 
@@ -252,6 +253,7 @@ def test_naive_portal_timestamps_parse_as_london_even_with_utc_window():
 
 
 # --- Issue #105: merge overlapping fault intervals before summing ----------------
+
 
 def test_overlapping_duplicate_faults_do_not_double_count_across_quarantine_threshold():
     """#105: two concurrent 40-min W000 records equal 40 min (0.67h), not 80 min (FAULTED)."""

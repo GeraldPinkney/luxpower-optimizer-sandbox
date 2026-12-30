@@ -25,6 +25,7 @@ from luxpower.store import connection, legacy_import, migrations
 
 # --- clients/portal.py ---------------------------------------------------------
 
+
 def test_portal_client_opener_before_login_and_env_credential_load(tmp_path, monkeypatch):
     client = portal.PortalClient()
     with pytest.raises(RuntimeError, match="not logged in"):
@@ -48,6 +49,7 @@ def test_portal_client_opener_before_login_and_env_credential_load(tmp_path, mon
 
 
 # --- store/legacy_import.py ----------------------------------------------------
+
 
 def test_legacy_import_records_problems_on_missing_and_malformed_inputs(tmp_path):
     db_file = str(tmp_path / "imp.db")
@@ -94,8 +96,13 @@ def test_legacy_import_records_problems_on_missing_and_malformed_inputs(tmp_path
         assert legacy_import.import_heartbeat(con, str(bad_hb), str(bad_mute), problems) == (0, [])
 
         good_mute = tmp_path / "good_mute.json"
-        good_mute.write_text(json.dumps({"muted": [{"key": "W000", "until": "2099-01-01T00:00:00+00:00"}]}), encoding="utf-8")
-        assert legacy_import.import_heartbeat(con, str(tmp_path / "no_hb.json"), str(good_mute), problems) == (1, ["W000"])
+        good_mute.write_text(
+            json.dumps({"muted": [{"key": "W000", "until": "2099-01-01T00:00:00+00:00"}]}), encoding="utf-8"
+        )
+        assert legacy_import.import_heartbeat(con, str(tmp_path / "no_hb.json"), str(good_mute), problems) == (
+            1,
+            ["W000"],
+        )
 
         assert len(problems) >= 7, problems
     finally:
@@ -113,6 +120,7 @@ def test_legacy_import_missing_csv_raises_file_not_found(tmp_path):
 
 # --- solar_history.py ----------------------------------------------------------
 
+
 def test_solar_history_validation_and_parsing_edge_cases():
     assert sh._parse_utc(True) is None
     assert sh._parse_utc(float("nan")) is None
@@ -128,9 +136,23 @@ def test_solar_history_validation_and_parsing_edge_cases():
         sh.local_hour_to_utc(dt.date(2026, 6, 15), 24)
 
     with pytest.raises(ValueError, match="JSON object"):
-        sh.rows_from_plane_capture({"captured_at": "2026-06-15T00:00:00Z", "operating_day": "2026-06-15", "entry_id": "e", "hourly_wh_json": "[]"})
+        sh.rows_from_plane_capture(
+            {
+                "captured_at": "2026-06-15T00:00:00Z",
+                "operating_day": "2026-06-15",
+                "entry_id": "e",
+                "hourly_wh_json": "[]",
+            }
+        )
     with pytest.raises(ValueError, match="non-finite"):
-        sh.rows_from_plane_capture({"captured_at": "2026-06-15T00:00:00Z", "operating_day": "2026-06-15", "entry_id": "e", "hourly_wh_json": {"10": "inf"}})
+        sh.rows_from_plane_capture(
+            {
+                "captured_at": "2026-06-15T00:00:00Z",
+                "operating_day": "2026-06-15",
+                "entry_id": "e",
+                "hourly_wh_json": {"10": "inf"},
+            }
+        )
 
     # rows_from_live_shadow skips empty/null curves and rejects non-dict/non-finite
     base = {"captured_at": "2026-06-15T00:00:00Z", "forecast_group_name": "ew"}
@@ -139,10 +161,13 @@ def test_solar_history_validation_and_parsing_edge_cases():
         sh.rows_from_live_shadow({**base, "forecast_solar_raw_curve_json": "[]"})
     with pytest.raises(ValueError, match="non-finite"):
         sh.rows_from_live_shadow({**base, "forecast_solar_raw_curve_json": {"2026-06-15T10:00:00+00:00": "nan"}})
-    assert sh.rows_from_live_shadow({**base, "forecast_solar_raw_curve_json": {"2026-06-15T10:00:00+00:00": None}}) == []
+    assert (
+        sh.rows_from_live_shadow({**base, "forecast_solar_raw_curve_json": {"2026-06-15T10:00:00+00:00": None}}) == []
+    )
 
 
 # --- forecast_plane_probe.py ---------------------------------------------------
+
 
 def test_forecast_plane_probe_report_and_main_dispatch(monkeypatch, capsys):
     monkeypatch.setattr(fpp, "_read", lambda _p: [])
@@ -168,7 +193,9 @@ def test_forecast_plane_probe_report_and_main_dispatch(monkeypatch, capsys):
     monkeypatch.setattr(
         fpp,
         "score_day",
-        lambda day: [{"operating_day": day.isoformat(), "label": "ew", "forecast_kwh": 4.2, "actual_kwh": 4.0, "error_pct": 5.0}],
+        lambda day: [
+            {"operating_day": day.isoformat(), "label": "ew", "forecast_kwh": 4.2, "actual_kwh": 4.0, "error_pct": 5.0}
+        ],
     )
 
     assert fpp.main(["capture", "--day", "2026-06-15"]) == 0
@@ -183,6 +210,7 @@ def test_forecast_plane_probe_report_and_main_dispatch(monkeypatch, capsys):
 
 
 # --- forecast_live_shadow.py ---------------------------------------------------
+
 
 def test_forecast_live_shadow_validation_and_dst_guard(monkeypatch):
     monkeypatch.delenv("HOME_LAT", raising=False)

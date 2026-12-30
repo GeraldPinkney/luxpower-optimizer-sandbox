@@ -16,6 +16,7 @@ The two fixture tests asserted the post-regeneration values while the fixture st
 pre-fix ones; they were gated on LUX_GOLDEN_FIXED=1 for the implementation run and the gate is
 now removed, so a reverted estimate fails them as well as the golden.
 """
+
 import json
 import os
 
@@ -28,8 +29,9 @@ FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "
 # Tariffs the golden scenarios run on (pre 19 Oct 2026).
 G_EXPORT_PEAK = 29.005
 G_IMPORT_OFFPEAK = 14.608
-G_SPREAD = G_EXPORT_PEAK - G_IMPORT_OFFPEAK           # 14.397 as recorded in the fixture
+G_SPREAD = G_EXPORT_PEAK - G_IMPORT_OFFPEAK  # 14.397 as recorded in the fixture
 G_MARGIN = G_EXPORT_PEAK * 0.8648 - G_IMPORT_OFFPEAK  # 10.476 after ETA_RTL
+
 
 def _fixture(name):
     with open(FIXTURE, encoding="utf-8") as fh:
@@ -54,8 +56,9 @@ def test_helper_prices_export_at_round_trip_efficiency():
 
 def test_helper_is_the_only_margin_definition():
     """PASS_1 and PASS_2 must not be able to disagree: one helper, both passes."""
-    assert lpo.arbitrage_savings_gbp(5.63, G_EXPORT_PEAK, G_IMPORT_OFFPEAK) == 0.59, \
+    assert lpo.arbitrage_savings_gbp(5.63, G_EXPORT_PEAK, G_IMPORT_OFFPEAK) == 0.59, (
         "the figure PASS_2 already reported for 13 Oct"
+    )
 
     from luxpower import planner
 
@@ -64,8 +67,9 @@ def test_helper_is_the_only_margin_definition():
     with open(lpo.__file__, encoding="utf-8") as fh:
         optimizer_source = fh.read()
     assert planner_source.count("arbitrage_savings_gbp(") >= 3, "helper definition plus two call sites"
-    assert 'ctx["export_peak_p"] - ctx["import_offpeak_p"]' not in planner_source + optimizer_source, \
+    assert 'ctx["export_peak_p"] - ctx["import_offpeak_p"]' not in planner_source + optimizer_source, (
         "the uncorrected spread must not survive anywhere in the planner"
+    )
 
 
 def test_helper_goes_negative_when_efficiency_kills_the_spread():

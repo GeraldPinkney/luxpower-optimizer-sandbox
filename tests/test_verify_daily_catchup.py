@@ -59,7 +59,7 @@ def test_check_jobs(env, tmp_path):
         ldb.ensure_schema(con)
         con.commit()
 
-        job_id = list(env.JOBS.keys())[0]   # forecast_plane_probe (00:10)
+        job_id = list(env.JOBS.keys())[0]  # forecast_plane_probe (00:10)
         job_id2 = list(env.JOBS.keys())[1]  # shadow_forecast (09:00)
         job_id3 = list(env.JOBS.keys())[2]  # forecast_daily_review (09:20)
 

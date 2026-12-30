@@ -52,8 +52,7 @@ def test_operational_docs_reference_current_schema_and_avoid_stale_current_pins(
             for m in pat.finditer(text):
                 found = int(m.group(1))
                 assert found == cur, (
-                    f"{rel} pins stale schema v{found} in {m.group(0)!r}; "
-                    f"current SCHEMA_VERSION is {cur}"
+                    f"{rel} pins stale schema v{found} in {m.group(0)!r}; current SCHEMA_VERSION is {cur}"
                 )
 
 
@@ -135,9 +134,7 @@ def test_script_inventory_lists_all_bin_entrypoints_and_no_active_removed_shims(
 def test_adr_index_links_all_adr_files():
     adr_dir = REPO_ROOT / "docs" / "adr"
     index_text = (adr_dir / "README.md").read_text(encoding="utf-8")
-    adr_files = sorted(
-        p.name for p in adr_dir.glob("[0-9][0-9][0-9][0-9]-*.md") if p.name != "0000-template.md"
-    )
+    adr_files = sorted(p.name for p in adr_dir.glob("[0-9][0-9][0-9][0-9]-*.md") if p.name != "0000-template.md")
     assert adr_files, "expected numbered ADR files"
     for fname in adr_files:
         assert fname in index_text, f"docs/adr/README.md missing link to {fname}"
@@ -173,6 +170,4 @@ def test_active_docs_avoid_deleted_sh_wrappers_and_stdlib_only_claim():
             f"{rel} falsely claims 'Production code is stdlib-only' (websockets is a runtime dep)"
         )
         for wrapper in deleted_wrappers:
-            assert wrapper not in text, (
-                f"{rel} references deleted root wrapper {wrapper!r}; use bin/*.py or job ID"
-            )
+            assert wrapper not in text, f"{rel} references deleted root wrapper {wrapper!r}; use bin/*.py or job ID"

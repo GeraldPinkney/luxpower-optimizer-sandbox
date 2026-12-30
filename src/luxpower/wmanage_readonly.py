@@ -36,11 +36,13 @@ LOGIN_API_PATH = "/WManage/api/login"
 REMOTE_READ_PATH = "/WManage/web/maintain/remoteRead/read"
 EVENT_LIST_PATH = "/WManage/api/analyze/event/list"
 
-VOLATILE_PARAM_FIELDS = frozenset({
-    "valueFrame",
-    "HOLD_TIME",
-    "inverterRuntimeDeviceTime",
-})
+VOLATILE_PARAM_FIELDS = frozenset(
+    {
+        "valueFrame",
+        "HOLD_TIME",
+        "inverterRuntimeDeviceTime",
+    }
+)
 _READ_METADATA_KEYS = frozenset({"success", "serialNum", "msg", "message"})
 
 
@@ -136,9 +138,7 @@ def extract_cluster_base(
 
     is_loopback = host in _LOOPBACK_HOSTS
     if scheme != "https" and not (scheme == "http" and allow_http_loopback and is_loopback):
-        raise WManageProtocolError(
-            f"reloginClusterUrl must use https scheme, got {parsed.scheme!r}: {relogin_url!r}"
-        )
+        raise WManageProtocolError(f"reloginClusterUrl must use https scheme, got {parsed.scheme!r}: {relogin_url!r}")
     if not (
         host == _ALLOWED_CLUSTER_DOMAIN
         or host.endswith(f".{_ALLOWED_CLUSTER_DOMAIN}")
@@ -215,10 +215,7 @@ class WManageReadOnlyClient:
         self._authenticated = False
 
     def __repr__(self) -> str:
-        return (
-            f"<WManageReadOnlyClient base_url={self.active_base_url!r} "
-            f"authenticated={self._authenticated}>"
-        )
+        return f"<WManageReadOnlyClient base_url={self.active_base_url!r} authenticated={self._authenticated}>"
 
     def __enter__(self) -> WManageReadOnlyClient:
         return self
@@ -259,8 +256,7 @@ class WManageReadOnlyClient:
         pw = self._password or ""
         if not user or not pw:
             raise lpc.CredentialError(
-                "incomplete credentials passed to WManageReadOnlyClient "
-                "(expected both username and password)"
+                "incomplete credentials passed to WManageReadOnlyClient (expected both username and password)"
             )
         return user, pw
 
@@ -302,9 +298,7 @@ class WManageReadOnlyClient:
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise WManageProtocolError(f"malformed JSON response from {url}: {exc}") from exc
         if not isinstance(payload, dict):
-            raise WManageProtocolError(
-                f"expected JSON object from {url}, got {type(payload).__name__}"
-            )
+            raise WManageProtocolError(f"expected JSON object from {url}, got {type(payload).__name__}")
         return payload
 
     def login(self) -> dict[str, Any]:
@@ -325,23 +319,17 @@ class WManageReadOnlyClient:
             detail = payload.get("msg") or payload.get("message") or "success=false"
             raise WManageAuthError(f"WManage login rejected: {detail}")
         if payload.get("success") is not True:
-            raise WManageProtocolError(
-                f"WManage login returned non-True success flag: {payload.get('success')!r}"
-            )
+            raise WManageProtocolError(f"WManage login returned non-True success flag: {payload.get('success')!r}")
 
         final_payload = payload
         if payload.get("needReloginCluster"):
             relogin_raw = str(payload.get("reloginClusterUrl") or "").strip()
             if not relogin_raw:
-                raise WManageProtocolError(
-                    "login returned needReloginCluster=true without reloginClusterUrl"
-                )
+                raise WManageProtocolError("login returned needReloginCluster=true without reloginClusterUrl")
             fallback_scheme = urllib.parse.urlsplit(self.base_url).scheme or "https"
             cluster_base = _extract_cluster_base(relogin_raw, fallback_scheme=fallback_scheme)
             if cluster_base == self.base_url:
-                raise WManageProtocolError(
-                    f"cluster relogin points back to current host {cluster_base}"
-                )
+                raise WManageProtocolError(f"cluster relogin points back to current host {cluster_base}")
 
             # Cluster hosts require their own session cookie jar before serving reads.
             self._opener = self._opener_factory()
@@ -359,9 +347,7 @@ class WManageReadOnlyClient:
                     f"WManage cluster relogin returned non-True success flag: {cluster_payload.get('success')!r}"
                 )
             if cluster_payload.get("needReloginCluster"):
-                raise WManageProtocolError(
-                    f"unexpected nested needReloginCluster from cluster host {cluster_base}"
-                )
+                raise WManageProtocolError(f"unexpected nested needReloginCluster from cluster host {cluster_base}")
 
             if cluster_payload.get("plants"):
                 final_payload = {**payload, **cluster_payload}
@@ -393,9 +379,7 @@ class WManageReadOnlyClient:
         if len(serials) == 1:
             return serials[0]
         if len(serials) > 1:
-            raise WManageError(
-                f"multiple inverters on account ({serials}); specify inverter_sn explicitly"
-            )
+            raise WManageError(f"multiple inverters on account ({serials}); specify inverter_sn explicitly")
         raise WManageError("no inverter_sn provided and none discovered during login")
 
     def read_parameters(
@@ -493,9 +477,7 @@ class WManageReadOnlyClient:
         page = 1
         while True:
             if page > max_pages:
-                raise WManageProtocolError(
-                    f"event/list pagination exceeded max_pages={max_pages}"
-                )
+                raise WManageProtocolError(f"event/list pagination exceeded max_pages={max_pages}")
             payload = self._post_form(
                 url,
                 {"page": page, "rows": int(page_size)},
@@ -508,22 +490,16 @@ class WManageReadOnlyClient:
             if rows is None:
                 rows = []
             if not isinstance(rows, list):
-                raise WManageProtocolError(
-                    f"event/list expected 'rows' list, got {type(rows).__name__}"
-                )
+                raise WManageProtocolError(f"event/list expected 'rows' list, got {type(rows).__name__}")
             for row in rows:
                 if not isinstance(row, dict):
-                    raise WManageProtocolError(
-                        f"event/list row must be an object, got {type(row).__name__}"
-                    )
+                    raise WManageProtocolError(f"event/list row must be an object, got {type(row).__name__}")
             events.extend(rows)
             raw_total = payload.get("total", len(events))
             try:
                 total = int(raw_total)
             except (TypeError, ValueError) as exc:
-                raise WManageProtocolError(
-                    f"event/list returned invalid total: {raw_total!r}"
-                ) from exc
+                raise WManageProtocolError(f"event/list returned invalid total: {raw_total!r}") from exc
             if len(events) >= total or not rows:
                 break
             page += 1

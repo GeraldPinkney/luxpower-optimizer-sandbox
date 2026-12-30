@@ -46,9 +46,11 @@ APPROVED_WRITE_PARAMETERS: frozenset[str] = frozenset(
 )
 # Outside the 0-127 register read range in docs/stage2-control-path.md, so
 # writes cannot be verified by read-back and must always be refused.
-FORBIDDEN_PARAMETERS: frozenset[str] = frozenset({
-    "HOLD_AC_CHARGE_START_BATTERY_SOC",
-})
+FORBIDDEN_PARAMETERS: frozenset[str] = frozenset(
+    {
+        "HOLD_AC_CHARGE_START_BATTERY_SOC",
+    }
+)
 
 _AC_WINDOW_PARAMS = (
     "HOLD_AC_CHARGE_START_HOUR",
@@ -160,9 +162,7 @@ def _extract_changeset(
     if isinstance(changeset, s2.ChangeSet):
         return list(changeset.changes) + list(changeset.unchanged), changeset.operating_day
     if not isinstance(changeset, Mapping):
-        raise InterlockError(
-            [f"changeset must be a ChangeSet or mapping, got {type(changeset).__name__}"]
-        )
+        raise InterlockError([f"changeset must be a ChangeSet or mapping, got {type(changeset).__name__}"])
 
     entries: list[s2.ParameterChange] = []
     for bucket, default_changed in (("changes", True), ("unchanged", False)):
@@ -176,9 +176,7 @@ def _extract_changeset(
                 entries.append(item)
                 continue
             if not isinstance(item, Mapping):
-                raise InterlockError(
-                    [f"changeset.{bucket} items must be mappings, got {type(item).__name__}"]
-                )
+                raise InterlockError([f"changeset.{bucket} items must be mappings, got {type(item).__name__}"])
             if "param" not in item:
                 raise InterlockError([f"changeset.{bucket} item missing 'param'"])
             entries.append(
@@ -222,9 +220,7 @@ def _check_allowlist(
                 else:
                     disallowed.append(cat)
             if disallowed:
-                reasons.append(
-                    f"allowlist violation: plan allowlist contains unapproved categories: {disallowed}"
-                )
+                reasons.append(f"allowlist violation: plan allowlist contains unapproved categories: {disallowed}")
             plan_allowed = plan_allowed_set
 
     for entry in entries:
@@ -237,19 +233,14 @@ def _check_allowlist(
             )
             continue
         if param not in APPROVED_WRITE_PARAMETERS:
-            reasons.append(
-                f"allowlist violation: parameter {param!r} is not in the approved Stage 2 allowlist"
-            )
+            reasons.append(f"allowlist violation: parameter {param!r} is not in the approved Stage 2 allowlist")
             continue
         if category not in _ALLOWLIST_SET or param not in s2.CATEGORY_PARAMETERS.get(category, ()):
-            reasons.append(
-                f"allowlist violation: parameter {param!r} does not match approved category {category!r}"
-            )
+            reasons.append(f"allowlist violation: parameter {param!r} does not match approved category {category!r}")
             continue
         if plan_allowed is not None and category not in plan_allowed:
             reasons.append(
-                f"allowlist violation: parameter {param!r} (category {category!r}) "
-                f"is not permitted by plan allowlist"
+                f"allowlist violation: parameter {param!r} (category {category!r}) is not permitted by plan allowlist"
             )
 
     return reasons
@@ -282,13 +273,10 @@ def _check_plan_freshness(
             age_minutes = (now_utc - plan_utc).total_seconds() / 60.0
             if age_minutes > max_plan_age_minutes:
                 reasons.append(
-                    f"stale plan: {ts_field} is {age_minutes:.1f} min old "
-                    f"(max {max_plan_age_minutes:.1f} min)"
+                    f"stale plan: {ts_field} is {age_minutes:.1f} min old (max {max_plan_age_minutes:.1f} min)"
                 )
             elif age_minutes < -5.0:
-                reasons.append(
-                    f"stale plan: {ts_field} is {-age_minutes:.1f} min in the future"
-                )
+                reasons.append(f"stale plan: {ts_field} is {-age_minutes:.1f} min in the future")
 
     expected_day = _operating_day_for(now_london)
     raw_day = plan.get("operating_day")
@@ -308,8 +296,7 @@ def _check_plan_freshness(
         else:
             if plan_day != expected_day:
                 reasons.append(
-                    f"stale plan: operating_day {plan_day!r} does not match "
-                    f"current operating_day {expected_day!r}"
+                    f"stale plan: operating_day {plan_day!r} does not match current operating_day {expected_day!r}"
                 )
             if (
                 changeset_operating_day is not None
@@ -329,10 +316,7 @@ def _normalize_active_events(
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Normalise raw WManage payloads or ``watch.active_events()`` lists."""
     if active_events is None:
-        return [], [
-            "active fault check: active_events must be provided "
-            "(pass [] when portal reports no active events)"
-        ]
+        return [], ["active fault check: active_events must be provided (pass [] when portal reports no active events)"]
 
     if isinstance(active_events, Mapping):
         if active_events.get("success") is False:
@@ -358,9 +342,7 @@ def _normalize_active_events(
     normalized_active: list[dict[str, Any]] = []
     for item in items:
         if not isinstance(item, Mapping):
-            return [], [
-                f"active fault check: event entry must be a mapping, got {type(item).__name__}"
-            ]
+            return [], [f"active fault check: event entry must be a mapping, got {type(item).__name__}"]
         # Normalized items from watch.active_events() carry 'code' and lack raw 'event'.
         if "code" in item and "event" not in item:
             status = str(item.get("status") or "").strip().upper()
@@ -445,9 +427,7 @@ def _check_forced_discharge_floor(
                 f"forced-discharge floor (hardware EOD is {HARDWARE_EOD_SOC_PERCENT:g}%)"
             )
         elif numeric > 100.0:
-            reasons.append(
-                f"safety floor violation: {label}={numeric:g}% exceeds 100%"
-            )
+            reasons.append(f"safety floor violation: {label}={numeric:g}% exceeds 100%")
 
     entry_limit_present = False
     for entry in entries:
@@ -463,9 +443,7 @@ def _check_forced_discharge_floor(
     if "FUNC_FORCED_DISCHG_EN" in target_params:
         fd_enabled = _is_truthy(target_params["FUNC_FORCED_DISCHG_EN"])
     else:
-        fd_enabled = bool(
-            snapshot_params is not None and _is_truthy(snapshot_params.get("FUNC_FORCED_DISCHG_EN"))
-        )
+        fd_enabled = bool(snapshot_params is not None and _is_truthy(snapshot_params.get("FUNC_FORCED_DISCHG_EN")))
 
     if fd_enabled and not entry_limit_present:
         if snapshot_params is None:
@@ -524,10 +502,7 @@ def _parse_hour_minute_pair(hour_raw: Any, min_raw: Any) -> int | None:
 
 
 def _format_window(start_min: int, end_min: int) -> str:
-    return (
-        f"{start_min // 60:02d}:{start_min % 60:02d}-"
-        f"{end_min // 60:02d}:{end_min % 60:02d}"
-    )
+    return f"{start_min // 60:02d}:{start_min % 60:02d}-{end_min // 60:02d}:{end_min % 60:02d}"
 
 
 def _window_from_mapping(window: Any) -> tuple[int, int] | None:
@@ -599,9 +574,7 @@ def _check_window_block(
             reasons.append(f"window check: invalid plan charge_window {raw_charge_win!r}")
         else:
             _add_unique_window(ac_windows, parsed_charge)
-    if any(p in target_params for p in _AC_WINDOW_PARAMS) or _is_truthy(
-        target_params.get("FUNC_AC_CHARGE")
-    ):
+    if any(p in target_params for p in _AC_WINDOW_PARAMS) or _is_truthy(target_params.get("FUNC_AC_CHARGE")):
         _add_unique_window(
             ac_windows,
             _window_from_param_map({**params, **target_params}, _AC_WINDOW_PARAMS),
@@ -618,9 +591,7 @@ def _check_window_block(
             reasons.append(f"window check: invalid plan export_window {raw_export_win!r}")
         else:
             _add_unique_window(fd_windows, parsed_export)
-    if any(p in target_params for p in _FD_WINDOW_PARAMS) or _is_truthy(
-        target_params.get("FUNC_FORCED_DISCHG_EN")
-    ):
+    if any(p in target_params for p in _FD_WINDOW_PARAMS) or _is_truthy(target_params.get("FUNC_FORCED_DISCHG_EN")):
         _add_unique_window(
             fd_windows,
             _window_from_param_map({**params, **target_params}, _FD_WINDOW_PARAMS),
@@ -734,9 +705,7 @@ class ApprovedChangeSet:
 
     def __post_init__(self) -> None:
         if self._token is not _GATE_TOKEN:
-            raise InterlockError(
-                ["ApprovedChangeSet can only be issued by stage2_interlocks.enforce_interlocks"]
-            )
+            raise InterlockError(["ApprovedChangeSet can only be issued by stage2_interlocks.enforce_interlocks"])
         if not self.interlock_result.allowed:
             raise InterlockError(
                 ["ApprovedChangeSet requires a passing InterlockResult"],
@@ -774,9 +743,11 @@ def issue_approved_change_set(
 ) -> ApprovedChangeSet:
     """Wrap a validated ``changeset`` and passing ``InterlockResult`` into an ``ApprovedChangeSet``."""
     if not isinstance(interlock_result, InterlockResult) or not interlock_result.allowed:
-        reasons = interlock_result.reasons if isinstance(interlock_result, InterlockResult) else [
-            "missing passing InterlockResult"
-        ]
+        reasons = (
+            interlock_result.reasons
+            if isinstance(interlock_result, InterlockResult)
+            else ["missing passing InterlockResult"]
+        )
         raise InterlockError(
             reasons,
             result=interlock_result if isinstance(interlock_result, InterlockResult) else None,
@@ -787,11 +758,7 @@ def issue_approved_change_set(
             result=interlock_result,
         )
     entries, _ = _extract_changeset(changeset)
-    mutations = tuple(
-        changeset.changes
-        if isinstance(changeset, s2.ChangeSet)
-        else [e for e in entries if e.changed]
-    )
+    mutations = tuple(changeset.changes if isinstance(changeset, s2.ChangeSet) else [e for e in entries if e.changed])
     inv_sn = (
         changeset.inverter_sn
         if isinstance(changeset, s2.ChangeSet)

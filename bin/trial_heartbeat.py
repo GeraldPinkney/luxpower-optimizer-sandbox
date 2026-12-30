@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Cron entry point: hourly trial health heartbeat."""
+
 import pathlib
 import sys
 

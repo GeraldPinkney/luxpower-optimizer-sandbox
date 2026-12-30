@@ -32,12 +32,12 @@ CRON_JOBS = (
 
 TRACKED_SUFFIXES = (".py", ".sh")
 VALID_ROLES = {
-    "cron_entry",       # the scheduler runs this file directly
-    "library",          # imported by something above
-    "cli_tool",         # run by a human
-    "ops",              # shell/ops helper
-    "shim_external",    # cron-contract wrapper around code that lives elsewhere
-    "test",             # part of the suite
+    "cron_entry",  # the scheduler runs this file directly
+    "library",  # imported by something above
+    "cli_tool",  # run by a human
+    "ops",  # shell/ops helper
+    "shim_external",  # cron-contract wrapper around code that lives elsewhere
+    "test",  # part of the suite
 }
 
 
@@ -92,9 +92,9 @@ def local_imports(path, root=ROOT):
                     base = os.path.dirname(base)
                 parts = node.module.split(".") if node.module else []
                 pkg_dir = os.path.join(base, *parts)
-                for candidate in ([os.path.join(pkg_dir, "__init__.py"), pkg_dir + ".py"]
-                                  + [os.path.join(pkg_dir, a.name + ".py")
-                                     for a in node.names if a.name != "*"]):
+                for candidate in [os.path.join(pkg_dir, "__init__.py"), pkg_dir + ".py"] + [
+                    os.path.join(pkg_dir, a.name + ".py") for a in node.names if a.name != "*"
+                ]:
                     if os.path.exists(candidate):
                         rel = os.path.relpath(candidate, os.path.abspath(root)).replace(os.sep, "/")
                         if not rel.startswith(".."):
@@ -116,7 +116,7 @@ def import_closure(entry, root=ROOT, seen=None):
 def cron_entry_files(jobs_path=CRON_JOBS, root=ROOT):
     """Repo files the scheduler runs, from each job's `script` field (supports shared scripts)."""
     if not os.path.exists(jobs_path):
-        return None                                  # no scheduler here; skip that half
+        return None  # no scheduler here; skip that half
     with open(jobs_path, encoding="utf-8") as f:
         raw = json.load(f)
     jobs = raw if isinstance(raw, list) else raw.get("jobs", [])
@@ -126,8 +126,10 @@ def cron_entry_files(jobs_path=CRON_JOBS, root=ROOT):
         if not script:
             continue
         name = os.path.basename(script)
-        path = script if os.path.exists(os.path.join(root, script)) else (
-            name if os.path.exists(os.path.join(root, name)) else script
+        path = (
+            script
+            if os.path.exists(os.path.join(root, script))
+            else (name if os.path.exists(os.path.join(root, name)) else script)
         )
         entries.append(
             {
@@ -164,8 +166,10 @@ def check(root=ROOT, allowlist=None, jobs_path=CRON_JOBS):
             continue
         meta = allowlist.get(path)
         if meta is None:
-            errors.append(f"UNCLASSIFIED {path}: not reachable from any cron entry point and not in "
-                          f"repo_boundary_allowlist.json — classify it (role + owner) or remove it")
+            errors.append(
+                f"UNCLASSIFIED {path}: not reachable from any cron entry point and not in "
+                f"repo_boundary_allowlist.json — classify it (role + owner) or remove it"
+            )
             continue
         role = meta.get("role")
         if role not in VALID_ROLES:
@@ -178,8 +182,10 @@ def check(root=ROOT, allowlist=None, jobs_path=CRON_JOBS):
             if not job_id:
                 errors.append(f"NO_JOB {path}: role cron_entry but no cron_job recorded")
             elif not running_list:
-                errors.append(f"NOT_SCHEDULED {path}: declared cron_entry for job {job_id}, but no job "
-                              f"runs it any more — update the allowlist or the job")
+                errors.append(
+                    f"NOT_SCHEDULED {path}: declared cron_entry for job {job_id}, but no job "
+                    f"runs it any more — update the allowlist or the job"
+                )
 
     for path in allowlist:
         if path not in files:
@@ -188,8 +194,10 @@ def check(root=ROOT, allowlist=None, jobs_path=CRON_JOBS):
     # The reverse direction: a job whose script this repo no longer provides.
     for meta in entries or []:
         if not os.path.exists(os.path.join(root, meta["path"])):
-            errors.append(f"MISSING_SCRIPT {meta['basename']}: job {meta['job_id']} ({meta['name']}) runs it, "
-                          f"but the file is not in this repo")
+            errors.append(
+                f"MISSING_SCRIPT {meta['basename']}: job {meta['job_id']} ({meta['name']}) runs it, "
+                f"but the file is not in this repo"
+            )
 
     classified = {p for p in files if p in allowlist}
     return errors, reachable, classified
@@ -198,8 +206,10 @@ def check(root=ROOT, allowlist=None, jobs_path=CRON_JOBS):
 def main():
     errors, reachable, classified = check()
     files = tracked_files()
-    print(f"{len(files)} tracked scripts: {len(reachable)} reachable from cron, "
-          f"{len(classified)} classified, {len(reachable & classified)} both")
+    print(
+        f"{len(files)} tracked scripts: {len(reachable)} reachable from cron, "
+        f"{len(classified)} classified, {len(reachable & classified)} both"
+    )
     for e in errors:
         print("FAIL " + e)
     print(f"=== {'ALL BOUNDARY CHECKS PASSED' if not errors else f'{len(errors)} BOUNDARY FAILURES'} ===")
@@ -220,12 +230,13 @@ def _make_synthetic_tests():
     @pytest.fixture
     def synthetic(tmp_path, monkeypatch):
         """Run check() over an injected file list, allowlist and scheduler."""
+
         def build(files, allowlist, jobs=None):
-            monkeypatch.setattr(sys.modules[__name__], "tracked_files",
-                                lambda root=ROOT: list(files))
+            monkeypatch.setattr(sys.modules[__name__], "tracked_files", lambda root=ROOT: list(files))
             jobs_path = tmp_path / "jobs.json"
             jobs_path.write_text(json.dumps({"jobs": jobs or []}), encoding="utf-8")
             return check(root=str(tmp_path), allowlist=allowlist, jobs_path=str(jobs_path))
+
         return build
 
     return synthetic
@@ -262,16 +273,14 @@ def test_a_cron_entry_without_a_job_id_is_an_error(synthetic):
 
 
 def test_a_cron_entry_no_longer_scheduled_is_an_error(synthetic):
-    errors, _, _ = synthetic(["a.py"], {"a.py": {"role": "cron_entry", "owner": "x",
-                                                 "cron_job": "j1"}})
+    errors, _, _ = synthetic(["a.py"], {"a.py": {"role": "cron_entry", "owner": "x", "cron_job": "j1"}})
     assert any(e.startswith("NOT_SCHEDULED a.py") for e in errors), errors
 
 
 def test_a_reachable_file_needs_no_classification(synthetic, tmp_path):
     """Reachability wins: a file a job runs is in the repo by definition."""
     (tmp_path / "a.py").write_text("VALUE = 1\n", encoding="utf-8")
-    errors, reachable, _ = synthetic(["a.py"], {},
-                                     jobs=[{"id": "j1", "name": "n", "script": "a.py"}])
+    errors, reachable, _ = synthetic(["a.py"], {}, jobs=[{"id": "j1", "name": "n", "script": "a.py"}])
     assert reachable == {"a.py"}
     assert errors == [], errors
 
@@ -289,11 +298,9 @@ def test_a_job_whose_script_is_missing_is_an_error(synthetic):
 def test_reachability_follows_local_imports(tmp_path, monkeypatch):
     (tmp_path / "entry.py").write_text("import lib\n", encoding="utf-8")
     (tmp_path / "lib.py").write_text("VALUE = 1\n", encoding="utf-8")
-    monkeypatch.setattr(sys.modules[__name__], "tracked_files",
-                        lambda root=ROOT: ["entry.py", "lib.py"])
+    monkeypatch.setattr(sys.modules[__name__], "tracked_files", lambda root=ROOT: ["entry.py", "lib.py"])
     jobs_path = tmp_path / "jobs.json"
-    jobs_path.write_text(json.dumps({"jobs": [{"id": "j1", "name": "n",
-                                               "script": "entry.py"}]}), encoding="utf-8")
+    jobs_path.write_text(json.dumps({"jobs": [{"id": "j1", "name": "n", "script": "entry.py"}]}), encoding="utf-8")
     errors, reachable, _ = check(root=str(tmp_path), allowlist={}, jobs_path=str(jobs_path))
     assert errors == [], errors
     assert reachable == {"entry.py", "lib.py"}

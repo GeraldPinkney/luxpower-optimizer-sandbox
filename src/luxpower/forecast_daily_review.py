@@ -25,14 +25,22 @@ import urllib.request
 from luxpower import common as lpc  # noqa: E402
 from luxpower import config as _cfg  # noqa: E402
 
-LOGS = lpc.data_dir()   # env-overridable via LUXPOWER_DATA_DIR; was a private root derivation
+LOGS = lpc.data_dir()  # env-overridable via LUXPOWER_DATA_DIR; was a private root derivation
 ALT_SCORES_CSV = os.path.join(LOGS, "forecast_alt_scores.csv")
 SHADOW_SCORES_CSV = os.path.join(LOGS, "luxpower_shadow_score.csv")
 LAT = float(os.environ.get("HOME_LAT", "51.4357051"))
 LON = float(os.environ.get("HOME_LON", "-0.9527968"))
 TZ = "Europe/London"
-ALT_FIELDS = ["scored_at", "operating_day", "ghi_kwh_m2", "k_used", "days_in_fit",
-              "forecast_kwh", "actual_kwh", "error_pct"]
+ALT_FIELDS = [
+    "scored_at",
+    "operating_day",
+    "ghi_kwh_m2",
+    "k_used",
+    "days_in_fit",
+    "forecast_kwh",
+    "actual_kwh",
+    "error_pct",
+]
 MISS_THRESHOLD_PCT = 40.0
 
 
@@ -42,17 +50,22 @@ def om_historical_forecast(day, lat=LAT, lon=LON, fetch=None):
     This returns the forecast as issued at the time (not the reanalysis), so
     the comparison against actuals is honest. Raises on any fetch/parse error.
     """
+
     def _get(url):
         with urllib.request.urlopen(url, timeout=30) as res:  # noqa: S310  # http/https URL from config or fixed endpoint
             return json.loads(res.read())
 
     fetch = fetch or _get
-    url = ("https://historical-forecast-api.open-meteo.com/v1/forecast?"
-           + urllib.parse.urlencode({
-               "latitude": lat, "longitude": lon,
-               "hourly": "shortwave_radiation",
-               "start_date": day.isoformat(), "end_date": day.isoformat(),
-               "timezone": TZ}))
+    url = "https://historical-forecast-api.open-meteo.com/v1/forecast?" + urllib.parse.urlencode(
+        {
+            "latitude": lat,
+            "longitude": lon,
+            "hourly": "shortwave_radiation",
+            "start_date": day.isoformat(),
+            "end_date": day.isoformat(),
+            "timezone": TZ,
+        }
+    )
     hourly = fetch(url).get("hourly", {})
     out = {}
     for t, ghi in zip(hourly.get("time", []), hourly.get("shortwave_radiation", []), strict=False):
@@ -68,8 +81,7 @@ _TABLES: dict[str, str] = {}
 
 def _table(path):
     _TABLES.setdefault(os.path.abspath(ALT_SCORES_CSV), "forecast_alt_scores")
-    _TABLES.setdefault(os.path.abspath(os.path.join(LOGS, "luxpower_shadow_score.csv")),
-                       "luxpower_shadow_score")
+    _TABLES.setdefault(os.path.abspath(os.path.join(LOGS, "luxpower_shadow_score.csv")), "luxpower_shadow_score")
     return _TABLES.get(os.path.abspath(path))
 
 
@@ -79,6 +91,7 @@ def _read(path):
     if table is None:
         raise ValueError(f"no store table for {path!r}; the CSV fallback is gone (TASK-55)")
     from luxpower import db as ldb
+
     return ldb.phase2_rows_safe(table) or []
 
 
@@ -88,6 +101,7 @@ HA_ENV_FILE = _cfg.DEFAULT_HA_ENV_FILE
 def actual_kwh(day, history_fn=None):
     """Measured PV energy for `day` via the same path the plane probe uses."""
     from luxpower import forecast_plane_probe as probe
+
     history_fn = history_fn or lpc.fetch_history
     env_path = _cfg.ha_env_file(module_value=HA_ENV_FILE)
     env = lpc.load_ha_env(env_path)
@@ -122,6 +136,7 @@ def score_alt_day(day, ghi_by_hour, actual, history_k=None):
         "error_pct": round((forecast - actual) / actual * 100.0, 1),
     }
     from luxpower import db as ldb
+
     ldb.write("forecast_alt_scores", row)
     return row
 
@@ -140,19 +155,18 @@ def review(window=7):
     for r in recent_shadow:
         d = r["operating_day"]
         a = alt_by_day.get(d)
-        lines.append(f"{d} | {r['solar_error_pct']} | "
-                     f"{a['error_pct'] if a else '-'}")
+        lines.append(f"{d} | {r['solar_error_pct']} | {a['error_pct'] if a else '-'}")
+
     def mean_abs(rows, key):
         vals = [abs(float(r[key])) for r in rows if r.get(key) not in ("", None)]
         return sum(vals) / len(vals) if vals else None
+
     v3_mae = mean_abs(recent_shadow, "solar_error_pct")
-    om_mae = mean_abs([alt_by_day[r["operating_day"]] for r in recent_shadow
-                       if r["operating_day"] in alt_by_day], "error_pct")
-    v3_part = f"v3 {v3_mae:.1f}%" if v3_mae is not None else "v3 n/a"
-    lines.append(
-        f"mean |err| {window}d: {v3_part}"
-        + (f" vs openmeteo {om_mae:.1f}%" if om_mae is not None else "")
+    om_mae = mean_abs(
+        [alt_by_day[r["operating_day"]] for r in recent_shadow if r["operating_day"] in alt_by_day], "error_pct"
     )
+    v3_part = f"v3 {v3_mae:.1f}%" if v3_mae is not None else "v3 n/a"
+    lines.append(f"mean |err| {window}d: {v3_part}" + (f" vs openmeteo {om_mae:.1f}%" if om_mae is not None else ""))
     streak = 0
     for r in reversed(recent_shadow):
         if r.get("notes") and "LARGE_MISS" in r["notes"]:

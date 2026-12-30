@@ -5,6 +5,7 @@ Since TASK-60 retired the one-off ETL tools this is the only production path to
 contract that matters is what it does to a store at each version, what it refuses, and that a
 refusal leaves the store exactly as it found it.
 """
+
 import os
 import sqlite3
 import subprocess
@@ -23,8 +24,7 @@ CLI = os.path.join(ROOT, "src", "luxpower", "db.py")
 def _run(*args, cwd=ROOT):
     """Run the CLI in a subprocess, as cron and a human would."""
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONPATH=os.path.join(ROOT, "src"))
-    return subprocess.run([sys.executable, CLI, *args], capture_output=True, text=True,
-                          cwd=cwd, env=env, timeout=120)
+    return subprocess.run([sys.executable, CLI, *args], capture_output=True, text=True, cwd=cwd, env=env, timeout=120)
 
 
 def _store_at(tmp_path, version, name="luxpower.db"):
@@ -47,8 +47,7 @@ def _store_at(tmp_path, version, name="luxpower.db"):
             if version >= 7:
                 ldb.migrate_v7(con)
             if version < 4:
-                assert "expected_soc_1530" not in {
-                    r[1] for r in con.execute("pragma table_info(optimizer_history)")}
+                assert "expected_soc_1530" not in {r[1] for r in con.execute("pragma table_info(optimizer_history)")}
         if version < ldb.SCHEMA_VERSION:
             con.execute(f"pragma user_version = {version}")
             con.commit()
@@ -138,7 +137,6 @@ def test_migrate_brings_a_v3_store_forward(tmp_path):
     res = _run("migrate", "--db", path)
     assert res.returncode == 0, res.stderr
     assert _version(path) == ldb.SCHEMA_VERSION
-
 
 
 @pytest.mark.parametrize("start_version", [2, 3, 4, 5, 6, 7])
@@ -275,15 +273,18 @@ def test_ensure_schema_never_lowers_the_stamp(tmp_path):
 def test_a_killed_migration_can_be_rerun_without_losing_history(tmp_path):
     import queue
     import threading
+
     path = _store_at(tmp_path, 3)
     con = ldb.connect(path)
     try:
-        con.execute("insert into optimizer_history (timestamp, execution_pass, operating_day, bank_epoch, physical_soc) "
-                    "values ('2026-11-13T12:00:00+00:00', 'PASS_1', '2026-11-13', 'unassigned', 68)")
+        con.execute(
+            "insert into optimizer_history (timestamp, execution_pass, operating_day, bank_epoch, physical_soc) "
+            "values ('2026-11-13T12:00:00+00:00', 'PASS_1', '2026-11-13', 'unassigned', 68)"
+        )
         con.commit()
     finally:
         con.close()
-    script = '''
+    script = """
 import sys
 from luxpower import db
 con = db.connect(sys.argv[1])
@@ -293,11 +294,16 @@ def trace(sql):
         sys.stdin.readline()
 con.set_trace_callback(trace)
 db.migrate_v4(con)
-'''
-    proc = subprocess.Popen([sys.executable, '-c', script, path], cwd=ROOT,
-                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            env=dict(os.environ, PYTHONPATH=os.path.join(ROOT, "src")),
-                            text=True)
+"""
+    proc = subprocess.Popen(
+        [sys.executable, "-c", script, path],
+        cwd=ROOT,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=dict(os.environ, PYTHONPATH=os.path.join(ROOT, "src")),
+        text=True,
+    )
     lines_q: queue.Queue[str] = queue.Queue()
 
     def _read_marker() -> None:
@@ -310,9 +316,9 @@ db.migrate_v4(con)
         try:
             marker = lines_q.get(timeout=15)
         except queue.Empty:
-            raise AssertionError('migration never reached interruption point') from None
+            raise AssertionError("migration never reached interruption point") from None
         reader.join(timeout=5)
-        assert marker.strip() == 'between-drop-and-create'
+        assert marker.strip() == "between-drop-and-create"
         proc.kill()
         proc.communicate(timeout=15)
     finally:
@@ -329,12 +335,12 @@ db.migrate_v4(con)
     assert _wait_for_wal_recovery(path) == 3
     assert _version(path, readonly=False) == 3
     assert _view_columns(path, readonly=False) == []
-    res = _run('migrate', '--db', path)
+    res = _run("migrate", "--db", path)
     assert res.returncode == 0, res.stderr
     assert _version(path) == ldb.SCHEMA_VERSION
     rows = ldb.history_rows(path)
-    assert len(rows) == 1 and rows[0]['physical_soc'] == 68
-    assert rows[0]['expected_soc_1530'] is None
+    assert len(rows) == 1 and rows[0]["physical_soc"] == 68
+    assert rows[0]["expected_soc_1530"] is None
 
 
 def test_wait_for_wal_recovery_retries_transient_disk_io_error_and_closes_handles(tmp_path):
@@ -362,13 +368,16 @@ def test_wait_for_wal_recovery_retries_transient_disk_io_error_and_closes_handle
             return _FakeCon(sqlite3.OperationalError("disk I/O error"))
         return _FakeCon(None)
 
-    assert _wait_for_wal_recovery(
-        path,
-        max_attempts=5,
-        delay_s=0.01,
-        connect_fn=flaky_connect,
-        sleep_fn=sleeps.append,
-    ) == 3
+    assert (
+        _wait_for_wal_recovery(
+            path,
+            max_attempts=5,
+            delay_s=0.01,
+            connect_fn=flaky_connect,
+            sleep_fn=sleeps.append,
+        )
+        == 3
+    )
     assert len(calls) == 3
     assert sleeps == [0.01, 0.01]
     assert len(closed) == 3
@@ -422,4 +431,3 @@ def test_version_subcommand_opens_store_readonly(tmp_path):
         assert f"schema v{ldb.SCHEMA_VERSION}" in res.stdout
     finally:
         os.chmod(path, 0o644)
-

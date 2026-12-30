@@ -9,6 +9,7 @@ Pins the parts that should not drift without a commit:
 
 Runs unconditionally in offline CI (no dependency on `/opt/data/cron/jobs.json`).
 """
+
 import json
 import os
 import pathlib
@@ -65,18 +66,14 @@ def test_every_job_that_runs_a_script_here_is_in_the_table():
     listed = set(_table_scripts())
     missing = sorted(set(_repo_jobs()) - listed)
     assert missing == [], (
-        "these jobs run a script in this repo but are missing from the README "
-        f"Scheduled jobs table: {missing}"
+        f"these jobs run a script in this repo but are missing from the README Scheduled jobs table: {missing}"
     )
 
 
 def test_every_listed_script_is_a_real_job():
     listed = set(_table_scripts())
     stale = sorted(listed - set(_repo_jobs()))
-    assert stale == [], (
-        "the README lists scripts that no scheduler job runs (or that are not in "
-        f"this repo): {stale}"
-    )
+    assert stale == [], f"the README lists scripts that no scheduler job runs (or that are not in this repo): {stale}"
 
 
 def test_every_listed_script_exists():

@@ -36,18 +36,12 @@ DEFAULT_BACKUP_DIR = "/opt/data/scripts/backups"
 DEFAULT_DASHBOARD_HTML = "/opt/data/scripts/logs/luxpower_dashboard.html"
 DEFAULT_SOLAR_PAGE_FILE = "/opt/data/scripts/logs/solar_kiosk.html"
 DEFAULT_SOLAR_PUBLISH_STATE_FILENAME = "solar_publish_state.json"
-DEFAULT_SOLAR_PUBLISH_STATE_FILE = os.path.join(
-    DEFAULT_DATA_DIR, DEFAULT_SOLAR_PUBLISH_STATE_FILENAME
-)
+DEFAULT_SOLAR_PUBLISH_STATE_FILE = os.path.join(DEFAULT_DATA_DIR, DEFAULT_SOLAR_PUBLISH_STATE_FILENAME)
 DEFAULT_FORECAST_GROUPS_FILENAME = "forecast_plane_groups.json"
-DEFAULT_FORECAST_GROUPS_FILE = os.path.join(
-    DEFAULT_DATA_DIR, DEFAULT_FORECAST_GROUPS_FILENAME
-)
+DEFAULT_FORECAST_GROUPS_FILE = os.path.join(DEFAULT_DATA_DIR, DEFAULT_FORECAST_GROUPS_FILENAME)
 DEFAULT_SCHEDULE_FILE = os.path.join(REPO_ROOT, "config", "schedule.json")
 DEFAULT_JOBS_OVERRIDE_FILENAME = "jobs_override.json"
-DEFAULT_JOBS_OVERRIDE_FILE = os.path.join(
-    DEFAULT_DATA_DIR, DEFAULT_JOBS_OVERRIDE_FILENAME
-)
+DEFAULT_JOBS_OVERRIDE_FILE = os.path.join(DEFAULT_DATA_DIR, DEFAULT_JOBS_OVERRIDE_FILENAME)
 DEFAULT_LOCKS_DIR = os.path.join(DEFAULT_DATA_DIR, "locks")
 DEFAULT_ALERTS_FILENAME = "alerts.jsonl"
 DEFAULT_ALERTS_FILE = os.path.join(DEFAULT_DATA_DIR, DEFAULT_ALERTS_FILENAME)
@@ -91,10 +85,7 @@ def _resolve(
         if from_env:
             return from_env
     if module_value is not None:
-        is_default = (
-            bool(module_value)
-            and os.path.normpath(os.fspath(module_value)) == os.path.normpath(default)
-        )
+        is_default = bool(module_value) and os.path.normpath(os.fspath(module_value)) == os.path.normpath(default)
         if not is_default:
             return module_value
     for dir_env in dir_envs:

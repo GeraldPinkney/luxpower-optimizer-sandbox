@@ -62,28 +62,14 @@ def compute_metrics(
     real_gbp = _to_float(realized_gbp)
     exp_bill_delta = None if expected_bill_delta_gbp is _UNSET else _to_float(expected_bill_delta_gbp)
 
-    delta_solar = (
-        round(act_solar - exp_solar, 3)
-        if (exp_solar is not None and act_solar is not None)
-        else None
-    )
-    delta_load = (
-        round(act_load - exp_load, 3)
-        if (exp_load is not None and act_load is not None)
-        else None
-    )
-    delta_soc = (
-        round(act_soc - exp_soc, 1)
-        if (exp_soc is not None and act_soc is not None)
-        else None
-    )
+    delta_solar = round(act_solar - exp_solar, 3) if (exp_solar is not None and act_solar is not None) else None
+    delta_load = round(act_load - exp_load, 3) if (exp_load is not None and act_load is not None) else None
+    delta_soc = round(act_soc - exp_soc, 1) if (exp_soc is not None and act_soc is not None) else None
     if expected_bill_delta_gbp is not _UNSET:
         denom = exp_bill_delta
     else:
         denom = exp_gbp_eff if (exp_gbp_eff is not None and exp_gbp_eff > 0) else exp_gbp
-    realization_ratio = (
-        None if denom is None or denom <= 0 or real_gbp is None else round(real_gbp / denom, 4)
-    )
+    realization_ratio = None if denom is None or denom <= 0 or real_gbp is None else round(real_gbp / denom, 4)
 
     return {
         "delta_solar_kwh": delta_solar,
@@ -154,13 +140,9 @@ def evaluate_day(env, day, db_path=None, events=None):
             p2_soc = tl.fnum(p2, "expected_soc_1530")
         floor = tl.export_floor_percent(ldb.reserve_by_day(db_path).get(day.isoformat()))
         eff_export = opt.effective_export_kwh(p2_exportable, p2_soc, floor)
-    expected_gbp, expected_gbp_effective = tl.expected_arbitrage_cash_gbp(
-        p1, p2, eff_export, tariffs
-    )
+    expected_gbp, expected_gbp_effective = tl.expected_arbitrage_cash_gbp(p1, p2, eff_export, tariffs)
 
-    load_profile, load_profile_source = opt._fetch_load_profile_for_run(
-        env, now=day_start
-    )
+    load_profile, load_profile_source = opt._fetch_load_profile_for_run(env, now=day_start)
     expected_load = round(sum(load_profile.values()), 3)
 
     solar_hist = lpc.fetch_history(env, tl.ENTITY_SOLAR, solar_start, day_end)
@@ -201,9 +183,7 @@ def evaluate_day(env, day, db_path=None, events=None):
         cons_start=solar_start,
         cons_end=solar_end,
     )
-    checkpoint_faulted, checkpoint_note = tl._check_soc_checkpoint_freshness(
-        day, p15_30, db_path=db_path
-    )
+    checkpoint_faulted, checkpoint_note = tl._check_soc_checkpoint_freshness(day, p15_30, db_path=db_path)
     data_quality = (
         "FAULTED"
         if (
@@ -267,9 +247,7 @@ def evaluate_day(env, day, db_path=None, events=None):
         "delta_soc_pct": delta_soc_pct,
         "expected_gbp": expected_gbp,
         "expected_gbp_effective": expected_gbp_effective,
-        "expected_bill_delta_gbp": (
-            round(expected_bill_delta, 2) if expected_bill_delta is not None else None
-        ),
+        "expected_bill_delta_gbp": (round(expected_bill_delta, 2) if expected_bill_delta is not None else None),
         "actual_bill_gbp": actual_bill_gbp,
         "baseline_bill_gbp": baseline_bill_gbp,
         "bill_delta_gbp": bill_delta_gbp,
@@ -358,13 +336,9 @@ def _render_gbp_svg(rows):
             f'<rect x="{cx + 2:.1f}" y="{ry:.1f}" width="{bar_w:.1f}" height="{max(1.0, rh):.1f}" rx="2" fill="{real_fill}" />'
         )
         day_lbl = _html.escape(str(r.get("day") or "")[-5:])
-        parts.append(
-            f'<text x="{cx:.1f}" y="{bottom + 18}" text-anchor="middle" class="axis-label">{day_lbl}</text>'
-        )
+        parts.append(f'<text x="{cx:.1f}" y="{bottom + 18}" text-anchor="middle" class="axis-label">{day_lbl}</text>')
         if quality == "FAULTED":
-            parts.append(
-                f'<text x="{cx:.1f}" y="{bottom + 34}" text-anchor="middle" class="fault-tag">FAULTED</text>'
-            )
+            parts.append(f'<text x="{cx:.1f}" y="{bottom + 34}" text-anchor="middle" class="fault-tag">FAULTED</text>')
         elif ratio is not None:
             parts.append(
                 f'<text x="{cx:.1f}" y="{bottom + 34}" text-anchor="middle" class="ratio-tag">{ratio * 100.0:.0f}%</text>'
@@ -420,9 +394,7 @@ def _render_delta_svg(rows):
             f'<rect x="{cx + 2:.1f}" y="{ly:.1f}" width="{bar_w:.1f}" height="{max(1.0, lh):.1f}" rx="2" fill="#38bdf8" />'
         )
         day_lbl = _html.escape(str(r.get("day") or "")[-5:])
-        parts.append(
-            f'<text x="{cx:.1f}" y="{bottom + 18}" text-anchor="middle" class="axis-label">{day_lbl}</text>'
-        )
+        parts.append(f'<text x="{cx:.1f}" y="{bottom + 18}" text-anchor="middle" class="axis-label">{day_lbl}</text>')
 
     parts.append("</svg>")
     return "\n".join(parts)
@@ -702,14 +674,8 @@ def _summarize_performance_rows(rows: list[dict]) -> dict:
     option_a_rows = [r for r in rows if _to_float(r.get("expected_bill_delta_gbp")) is not None]
     gbp_rows = option_a_rows if option_a_rows else rows
     legacy_excluded = len(rows) - len(option_a_rows) if option_a_rows else 0
-    measured_gbp_rows = [
-        r for r in gbp_rows if (r.get("data_quality") or "MEASURED").upper() == "MEASURED"
-    ]
-    faulted_days = [
-        str(r.get("day") or "")
-        for r in rows
-        if (r.get("data_quality") or "MEASURED").upper() == "FAULTED"
-    ]
+    measured_gbp_rows = [r for r in gbp_rows if (r.get("data_quality") or "MEASURED").upper() == "MEASURED"]
+    faulted_days = [str(r.get("day") or "") for r in rows if (r.get("data_quality") or "MEASURED").upper() == "FAULTED"]
     latest_soc_delta_val = None if latest_quality == "FAULTED" else _to_float(latest.get("delta_soc_pct"))
     return {
         "latest_day": latest_day,

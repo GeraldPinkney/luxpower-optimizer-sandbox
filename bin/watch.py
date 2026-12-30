@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Cron entry point: hourly inverter active-event watchdog."""
+
 import pathlib
 import sys
 

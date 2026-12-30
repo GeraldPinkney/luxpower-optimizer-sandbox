@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Cron entry point: P-64 daily catch-up verification."""
+
 import pathlib
 import sys
 

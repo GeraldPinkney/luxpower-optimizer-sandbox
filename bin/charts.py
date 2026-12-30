@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Cron entry point: solar dashboard render and Nextcloud publish."""
+
 import pathlib
 import sys
 

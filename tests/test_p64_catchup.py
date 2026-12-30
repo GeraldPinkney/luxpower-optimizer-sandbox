@@ -14,6 +14,7 @@ stale-day report and the missing-job report - are marked `liveseed` and skip wit
 store. The healthy-store case is expected to be **red** while P-62 keeps the optimizer
 jobs paused: that is the check working, not a regression.
 """
+
 import datetime as dt
 import importlib.util
 import os
@@ -58,13 +59,15 @@ def load(monkeypatch, root=LIVE, db=LIVE_DB):
     monkeypatch.setenv("P64_DB", db)
     monkeypatch.setenv("LUXPOWER_LIVE", root)
     spec = importlib.util.spec_from_file_location(
-        "verify_daily_catchup", os.path.join(SCRIPTS, "src", "luxpower", "verify_daily_catchup.py"))
+        "verify_daily_catchup", os.path.join(SCRIPTS, "src", "luxpower", "verify_daily_catchup.py")
+    )
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
 
 
 # --- the deployment: the real store and the real scheduler ------------------------
+
 
 @pytest.mark.liveseed
 @needs_store
@@ -81,9 +84,11 @@ def test_a_healthy_live_store_passes_every_check(monkeypatch):
     assert not problems, problems[:2]
 
 
-@pytest.mark.skip(reason="TODO(bank-replacement): verify_daily_catchup has no check_frozen; "
-                         "implement it with a FAULTED exclusion after the HANCHU bank is "
-                         "replaced - a frozen check now would fire on the static 68% every run")
+@pytest.mark.skip(
+    reason="TODO(bank-replacement): verify_daily_catchup has no check_frozen; "
+    "implement it with a FAULTED exclusion after the HANCHU bank is "
+    "replaced - a frozen check now would fire on the static 68% every run"
+)
 @pytest.mark.liveseed
 @needs_store
 def test_a_frozen_soc_series_is_reported(monkeypatch):
@@ -97,8 +102,7 @@ def test_a_frozen_soc_series_is_reported(monkeypatch):
 @needs_store
 def test_a_day_without_runs_is_reported(monkeypatch):
     m = load(monkeypatch)
-    later = (dt.datetime.now(m.TZ) + dt.timedelta(days=1)).replace(
-        hour=10, minute=0, second=0, microsecond=0)
+    later = (dt.datetime.now(m.TZ) + dt.timedelta(days=1)).replace(hour=10, minute=0, second=0, microsecond=0)
     stale = []
     m.check_freshness(later, stale)
     assert len(stale) >= 5, len(stale)
@@ -108,8 +112,7 @@ def test_a_day_without_runs_is_reported(monkeypatch):
 @needs_store
 def test_missing_runs_for_the_three_daily_jobs_are_reported(monkeypatch):
     m = load(monkeypatch)
-    later = (dt.datetime.now(m.TZ) + dt.timedelta(days=1)).replace(
-        hour=10, minute=0, second=0, microsecond=0)
+    later = (dt.datetime.now(m.TZ) + dt.timedelta(days=1)).replace(hour=10, minute=0, second=0, microsecond=0)
     jobs = []
     m.check_jobs(later, jobs)
     assert len(jobs) >= 3, jobs
@@ -117,10 +120,12 @@ def test_missing_runs_for_the_three_daily_jobs_are_reported(monkeypatch):
 
 # --- parity, on the controlled sample ---------------------------------------------
 
+
 @pytest.fixture
 def sample_parity(monkeypatch, tmp_path, store_sample):
     """The sample store and the module pointed at it, so parity has both sides."""
     from luxpower import db as ldb
+
     db = str(tmp_path / "sample.db")
     con = ldb.connect(db)
     ldb.ensure_schema(con)
@@ -133,8 +138,10 @@ def sample_parity(monkeypatch, tmp_path, store_sample):
 
 def test_a_rewritten_history_row_is_caught(sample_parity):
     m, con = sample_parity
-    con.execute("update optimizer_history set estimated_savings_gbp = 999.5 "
-                "where rowid = (select min(rowid) from optimizer_history)")
+    con.execute(
+        "update optimizer_history set estimated_savings_gbp = 999.5 "
+        "where rowid = (select min(rowid) from optimizer_history)"
+    )
     con.commit()
     bad = []
     m.check_parity(bad)
@@ -143,8 +150,10 @@ def test_a_rewritten_history_row_is_caught(sample_parity):
 
 def test_a_live_state_row_moving_on_is_not_counted(sample_parity):
     m, con = sample_parity
-    con.execute("update optimizer_history set estimated_savings_gbp = 999.5 "
-                "where rowid = (select min(rowid) from optimizer_history)")
+    con.execute(
+        "update optimizer_history set estimated_savings_gbp = 999.5 "
+        "where rowid = (select min(rowid) from optimizer_history)"
+    )
     con.commit()
     bad = []
     m.check_parity(bad)
@@ -152,6 +161,7 @@ def test_a_live_state_row_moving_on_is_not_counted(sample_parity):
 
 
 # --- a missing store --------------------------------------------------------------
+
 
 def test_a_missing_store_is_reported_not_raised(monkeypatch, tmp_path):
     m = load(monkeypatch, root=str(tmp_path), db=str(tmp_path / "absent.db"))
@@ -162,52 +172,52 @@ def test_a_missing_store_is_reported_not_raised(monkeypatch, tmp_path):
 
 # --- deterministic daily-slot checks (TASK-65) ---
 
+
 @pytest.fixture
 def scheduled_store(monkeypatch, tmp_path):
-    m = load(monkeypatch, root=str(tmp_path), db=str(tmp_path / 'store.db'))
+    m = load(monkeypatch, root=str(tmp_path), db=str(tmp_path / "store.db"))
     day = dt.datetime(2026, 7, 15, tzinfo=m.TZ)
     with closing(sqlite3.connect(m.DB)) as con, con:
         for table, column, due in m.FRESH.values():
-            con.execute(f'create table {table} ({column} text)')
+            con.execute(f"create table {table} ({column} text)")
             stamp = day.replace(hour=due.hour, minute=due.minute)
             if due != dt.time(0, 10):
                 stamp -= dt.timedelta(days=1)
-            con.execute(f'insert into {table} values (?)', (stamp.astimezone(dt.UTC).isoformat(),))
-        con.execute('create table sync_state (updated_at text)')
-        con.execute('insert into sync_state values (?)', (day.replace(hour=8).astimezone(dt.UTC).isoformat(),))
+            con.execute(f"insert into {table} values (?)", (stamp.astimezone(dt.UTC).isoformat(),))
+        con.execute("create table sync_state (updated_at text)")
+        con.execute("insert into sync_state values (?)", (day.replace(hour=8).astimezone(dt.UTC).isoformat(),))
         con.execute(
-            'create table job_runs (id integer primary key autoincrement, job_id text, '
-            'started_at text, finished_at text, duration_ms integer, status text, '
-            'exit_code integer, stdout_tail text, stderr_tail text, code_version text)'
+            "create table job_runs (id integer primary key autoincrement, job_id text, "
+            "started_at text, finished_at text, duration_ms integer, status text, "
+            "exit_code integer, stdout_tail text, stderr_tail text, code_version text)"
         )
         run_ts = day.replace(minute=10).astimezone(dt.UTC).isoformat()
         con.execute(
-            'insert into job_runs (job_id, started_at, finished_at, duration_ms, status, exit_code) '
-            'values (?, ?, ?, ?, ?, ?)',
-            ('forecast_plane_probe', run_ts, run_ts, 100, 'ok', 0),
+            "insert into job_runs (job_id, started_at, finished_at, duration_ms, status, exit_code) "
+            "values (?, ?, ?, ?, ?, ?)",
+            ("forecast_plane_probe", run_ts, run_ts, 100, "ok", 0),
         )
     return m, day
 
 
-@pytest.mark.parametrize('hour,minute,expected', [(8,0,0),(8,59,0),(9,0,4),
-                                                (9,19,4),(9,20,6),(10,0,6)])
+@pytest.mark.parametrize("hour,minute,expected", [(8, 0, 0), (8, 59, 0), (9, 0, 4), (9, 19, 4), (9, 20, 6), (10, 0, 6)])
 def test_scheduled_expectations_follow_the_exact_slot(scheduled_store, hour, minute, expected):
     m, day = scheduled_store
     now = day.replace(hour=hour, minute=minute)
     with closing(sqlite3.connect(m.DB)) as con, con:
-        con.execute('update sync_state set updated_at=?', (now.astimezone(dt.UTC).isoformat(),))
+        con.execute("update sync_state set updated_at=?", (now.astimezone(dt.UTC).isoformat(),))
     problems = []
     m.check_jobs(now, problems)
     m.check_freshness(now, problems)
     assert len(problems) == expected, problems
-    assert all('no completed run' in p or 'newest row' in p for p in problems)
+    assert all("no completed run" in p or "newest row" in p for p in problems)
 
 
 def test_utc_clock_uses_london_summer_slots(scheduled_store):
     m, day = scheduled_store
     now = day.replace(hour=9).astimezone(dt.UTC)
     with closing(sqlite3.connect(m.DB)) as con, con:
-        con.execute('update sync_state set updated_at=?', (now.isoformat(),))
+        con.execute("update sync_state set updated_at=?", (now.isoformat(),))
     problems = []
     m.check_jobs(now, problems)
     m.check_freshness(now, problems)
@@ -217,11 +227,11 @@ def test_utc_clock_uses_london_summer_slots(scheduled_store):
 def test_missing_overnight_output_is_reported_before_morning_slots(scheduled_store):
     m, day = scheduled_store
     with closing(sqlite3.connect(m.DB)) as con, con:
-        con.execute('delete from forecast_planes_capture')
-        con.execute('delete from forecast_planes_scores')
+        con.execute("delete from forecast_planes_capture")
+        con.execute("delete from forecast_planes_scores")
     problems = []
     m.check_freshness(day.replace(hour=8), problems)
-    assert problems == ['planes capture: no rows', 'planes scores: no rows']
+    assert problems == ["planes capture: no rows", "planes scores: no rows"]
 
 
 def test_early_failure_and_open_incident_are_not_hidden(scheduled_store):
@@ -229,33 +239,34 @@ def test_early_failure_and_open_incident_are_not_hidden(scheduled_store):
     early_ts = day.replace(hour=7).astimezone(dt.UTC).isoformat()
     with closing(sqlite3.connect(m.DB)) as con, con:
         con.execute(
-            'insert into job_runs (job_id, started_at, finished_at, duration_ms, status, exit_code) '
-            'values (?, ?, ?, ?, ?, ?)',
-            ('shadow_forecast', early_ts, early_ts, 100, 'failed', 1),
+            "insert into job_runs (job_id, started_at, finished_at, duration_ms, status, exit_code) "
+            "values (?, ?, ?, ?, ?, ?)",
+            ("shadow_forecast", early_ts, early_ts, 100, "failed", 1),
         )
         con.execute(
-            'insert into job_runs (job_id, started_at, finished_at, duration_ms, status, exit_code) '
-            'values (?, ?, ?, ?, ?, ?)',
-            ('forecast_daily_review', early_ts, early_ts, 100, 'timeout', 124),
+            "insert into job_runs (job_id, started_at, finished_at, duration_ms, status, exit_code) "
+            "values (?, ?, ?, ?, ?, ?)",
+            ("forecast_daily_review", early_ts, early_ts, 100, "timeout", 124),
         )
     problems = []
     m.check_jobs(day.replace(hour=8), problems)
     assert len(problems) == 2, problems
-    assert any('failed run(s)' in p for p in problems)
-    assert any('timeout' in p for p in problems)
-    assert not any('no completed run' in p for p in problems)
+    assert any("failed run(s)" in p for p in problems)
+    assert any("timeout" in p for p in problems)
+    assert not any("no completed run" in p for p in problems)
 
 
 def test_stopped_sync_is_reported_before_morning_slots(scheduled_store):
     m, day = scheduled_store
     with closing(sqlite3.connect(m.DB)) as con, con:
-        con.execute('update sync_state set updated_at=?', (day.replace(hour=7).astimezone(dt.UTC).isoformat(),))
+        con.execute("update sync_state set updated_at=?", (day.replace(hour=7).astimezone(dt.UTC).isoformat(),))
     problems = []
     m.check_freshness(day.replace(hour=8), problems)
-    assert len(problems) == 1 and '2-minute sync has stopped' in problems[0], problems
+    assert len(problems) == 1 and "2-minute sync has stopped" in problems[0], problems
 
 
 # --- offline-safe defaults and live-store schema gate (#66) -----------------------
+
 
 def test_pytest_ini_excludes_live_and_liveseed_by_default():
     import tomllib

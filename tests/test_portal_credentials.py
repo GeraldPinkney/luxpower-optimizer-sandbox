@@ -9,6 +9,7 @@ messages. Nothing here touches the network or deployment state: the sync is stub
 where the credential gate is under test, and the live-file cases skip when the file
 is absent.
 """
+
 import io
 import os
 import pathlib
@@ -24,8 +25,7 @@ from luxpower import watch as watch
 SCRIPTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SECRET = "s3cret-value-xyz"
 
-LITERAL_RE = re.compile(
-    r"""os\.environ\.get\(\s*["']LUX_(?:USER|PASS)["']\s*,\s*["'][^"']+["']\s*\)""")
+LITERAL_RE = re.compile(r"""os\.environ\.get\(\s*["']LUX_(?:USER|PASS)["']\s*,\s*["'][^"']+["']\s*\)""")
 
 
 def write_env(path, body, mode=0o600):
@@ -37,21 +37,18 @@ def write_env(path, body, mode=0o600):
 
 
 def _boom(**_kwargs):
-    raise lpc.CredentialError(
-        "credential file not found: /x/.luxpower.env (expected LUX_USER and LUX_PASS)")
+    raise lpc.CredentialError("credential file not found: /x/.luxpower.env (expected LUX_USER and LUX_PASS)")
 
 
 def test_loader_reads_the_file(tmp_path):
     good = write_env(tmp_path / "good.env", f"LUX_USER=tester\nLUX_PASS={SECRET}\n")
-    assert lpc.load_portal_env(good) == {"LUX_USER": "tester", "LUX_PASS": SECRET}, \
-        "a 0600 file is read"
+    assert lpc.load_portal_env(good) == {"LUX_USER": "tester", "LUX_PASS": SECRET}, "a 0600 file is read"
 
 
 def test_environment_wins_over_the_file(tmp_path, monkeypatch):
     good = write_env(tmp_path / "good.env", f"LUX_USER=tester\nLUX_PASS={SECRET}\n")
     monkeypatch.setenv("LUX_PASS", "from-env")
-    assert lpc.load_portal_env(good)["LUX_PASS"] == "from-env", \
-        "a real environment variable wins over the file"
+    assert lpc.load_portal_env(good)["LUX_PASS"] == "from-env", "a real environment variable wins over the file"
 
 
 def test_missing_file_raises_and_names_the_keys(tmp_path):
@@ -60,8 +57,9 @@ def test_missing_file_raises_and_names_the_keys(tmp_path):
         lpc.load_portal_env(missing)
     assert isinstance(excinfo.value, lpc.CredentialError), "a missing file raises CredentialError"
     text = str(excinfo.value)
-    assert missing in text and "LUX_USER" in text and "LUX_PASS" in text, \
+    assert missing in text and "LUX_USER" in text and "LUX_PASS" in text, (
         f"the message names the file and both keys {text}"
+    )
 
 
 def test_partial_file_names_the_missing_key(tmp_path):
@@ -69,8 +67,9 @@ def test_partial_file_names_the_missing_key(tmp_path):
     with pytest.raises(lpc.CredentialError) as excinfo:
         lpc.load_portal_env(partial)
     message = str(excinfo.value)
-    assert "LUX_PASS" in message and "LUX_USER" not in message.split("missing")[-1], \
+    assert "LUX_PASS" in message and "LUX_USER" not in message.split("missing")[-1], (
         f"a partial file raises naming the missing key {message}"
+    )
 
 
 def test_world_readable_file_is_called_out(tmp_path):
@@ -80,12 +79,18 @@ def test_world_readable_file_is_called_out(tmp_path):
         lpc.load_portal_env(loose)
     assert "600" in buf.getvalue(), f"a world-readable file is called out {buf.getvalue()}"
     source = pathlib.Path(SCRIPTS, "src", "luxpower", "common.py").read_text(encoding="utf-8")
-    assert SECRET not in buf.getvalue() and SECRET not in source, \
-        "no message ever contains the value"
+    assert SECRET not in buf.getvalue() and SECRET not in source, "no message ever contains the value"
 
 
-@pytest.mark.parametrize("rel", ["src/luxpower/ha_sync.py", "src/luxpower/watch.py",
-                                 "tools/probe_write_path.py", "tools/test_write_propagation.py"])
+@pytest.mark.parametrize(
+    "rel",
+    [
+        "src/luxpower/ha_sync.py",
+        "src/luxpower/watch.py",
+        "tools/probe_write_path.py",
+        "tools/test_write_propagation.py",
+    ],
+)
 def test_no_credential_literal_remains(rel):
     src = pathlib.Path(SCRIPTS, rel).read_text(encoding="utf-8")
     literal = LITERAL_RE.search(src)
@@ -95,8 +100,7 @@ def test_no_credential_literal_remains(rel):
 @pytest.mark.parametrize("rel", ["tools/probe_write_path.py", "tools/test_write_propagation.py"])
 def test_tools_no_longer_scrape_the_secret(rel):
     src = pathlib.Path(SCRIPTS, rel).read_text(encoding="utf-8")
-    assert "literal(" not in src and "LUX_WATCH" not in src, \
-        f"{rel}: no longer scrapes the secret out of another file"
+    assert "literal(" not in src and "LUX_WATCH" not in src, f"{rel}: no longer scrapes the secret out of another file"
 
 
 def test_portal_credentials_reads_the_loader(monkeypatch):
@@ -118,8 +122,9 @@ def test_missing_env_file_fails_the_sync_before_any_portal_call(monkeypatch):
     with redirect_stderr(err):
         rc = sync.run_cli(fetch=None)
     assert rc == 2, f"a missing env file fails the sync with exit 2, before any portal call {rc}"
-    assert ".luxpower.env" in err.getvalue() and len(err.getvalue().strip().splitlines()) == 1, \
+    assert ".luxpower.env" in err.getvalue() and len(err.getvalue().strip().splitlines()) == 1, (
         f"that failure names the file on one line {err.getvalue()}"
+    )
 
 
 def test_watchdog_reports_a_credential_fault(monkeypatch):
@@ -127,8 +132,9 @@ def test_watchdog_reports_a_credential_fault(monkeypatch):
     out = io.StringIO()
     with redirect_stdout(out):
         rc = watch.main()
-    assert rc == 1 and out.getvalue().startswith("CHECK_FAILED"), \
+    assert rc == 1 and out.getvalue().startswith("CHECK_FAILED"), (
         f"the watchdog reports a credential fault as CHECK_FAILED and exits 1 {out.getvalue()[:80]}"
+    )
 
 
 def test_live_env_file_permissions():
@@ -144,5 +150,4 @@ def test_live_env_file_holds_both_keys():
     if not os.path.exists(real):
         pytest.skip("live env file not present in this environment")
     live = lpc.load_portal_env(real, required=False)
-    assert bool(live.get("LUX_USER")) and bool(live.get("LUX_PASS")), \
-        "the live env file holds both keys"
+    assert bool(live.get("LUX_USER")) and bool(live.get("LUX_PASS")), "the live env file holds both keys"

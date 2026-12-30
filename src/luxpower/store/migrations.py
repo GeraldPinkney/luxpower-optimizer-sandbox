@@ -122,11 +122,7 @@ def migrate_v6(
         raise RuntimeError(f"database is schema v{schema_version(con)}, code is at v{max_ver}")
     if not os.path.exists(v6_path):
         raise RuntimeError(f"missing schema file: {v6_path}")
-    had_table = bool(
-        con.execute(
-            "select 1 from sqlite_master where type='table' and name='job_runs'"
-        ).fetchone()
-    )
+    had_table = bool(con.execute("select 1 from sqlite_master where type='table' and name='job_runs'").fetchone())
     con.executescript(Path(v6_path).read_text(encoding="utf-8"))
     changed = 0 if had_table else 1
     if schema_version(con) < 6:
@@ -296,9 +292,7 @@ def ensure_schema(
         migrate_v8(con, schema_version_max=schema_version_max, schema_v8_path=schema_v8_path)
     else:
         v8_path = SCHEMA_V8_PATH if schema_v8_path is None else schema_v8_path
-        has_view = con.execute(
-            "select 1 from sqlite_master where type='view' and name='v_trial_grading'"
-        ).fetchone()
+        has_view = con.execute("select 1 from sqlite_master where type='view' and name='v_trial_grading'").fetchone()
         if not has_view and os.path.exists(v8_path):
             con.executescript(Path(v8_path).read_text(encoding="utf-8"))
             con.commit()

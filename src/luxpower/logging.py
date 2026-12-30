@@ -48,9 +48,9 @@ else:
 
 LOG_CANONICAL_DIR = _cfg.DEFAULT_DATA_DIR
 LOG_FILENAME = _cfg.DEFAULT_LOG_FILENAME
-LOG_FILE_ENV = "LUXPOWER_LOG"           # explicit file (tests, probes)
-LOG_LEVEL_ENV = "LUXPOWER_LOG_LEVEL"    # DEBUG/INFO/WARNING/ERROR, default INFO
-LOG_MAX_BYTES = 5 * 1024 * 1024         # roll at 5 MB, keep three generations
+LOG_FILE_ENV = "LUXPOWER_LOG"  # explicit file (tests, probes)
+LOG_LEVEL_ENV = "LUXPOWER_LOG_LEVEL"  # DEBUG/INFO/WARNING/ERROR, default INFO
+LOG_MAX_BYTES = 5 * 1024 * 1024  # roll at 5 MB, keep three generations
 LOG_BACKUPS = 3
 LEVELS: tuple[str, ...] = ("DEBUG", "INFO", "WARNING", "ERROR")
 
@@ -143,9 +143,7 @@ def log_event(level: str | None, event: str, **detail: Any) -> bool:
     if norm_level not in LEVELS or LEVELS.index(norm_level) < LEVELS.index(log_level()):
         return False
     record: dict[str, Any] = {
-        "ts": datetime.datetime.now(datetime.UTC)
-        .isoformat(timespec="seconds")
-        .replace("+00:00", "Z"),
+        "ts": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds").replace("+00:00", "Z"),
         "level": norm_level,
         "script": _log_source(),
         "event": event,

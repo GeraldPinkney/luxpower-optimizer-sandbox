@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Cron entry point: LuxPower optimizer pass (Pass 1 morning / Pass 2 evening)."""
+
 import json
 import pathlib
 import sys

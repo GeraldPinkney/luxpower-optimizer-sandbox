@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """CLI entry point: 1280x800 kitchen-display solar page render and SSH publish."""
+
 import pathlib
 import sys
 

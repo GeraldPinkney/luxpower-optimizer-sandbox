@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Cron entry point: standalone LuxPower job runner (supercronic / CLI)."""
+
 import pathlib
 import sys
 

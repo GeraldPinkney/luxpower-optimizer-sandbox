@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """CLI entry point: read-only trial restart preflight."""
+
 import pathlib
 import sys
 

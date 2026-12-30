@@ -22,9 +22,7 @@ HA_ENV_FILE = _cfg.DEFAULT_HA_ENV_FILE
 HTML_OUTPUT_FILE = _cfg.DEFAULT_DASHBOARD_HTML
 DAV_ENV_FILE = _cfg.DEFAULT_DAV_ENV_FILE
 REMOTE_DASHBOARD_PATH = "Documents/hermes_dir/luxpower_dashboard.html"
-DASHBOARD_TEMPLATE_FILE = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "templates", "dashboard.html"
-)
+DASHBOARD_TEMPLATE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates", "dashboard.html")
 
 
 def dashboard_html_path(output_file=None):
@@ -35,8 +33,7 @@ def dashboard_html_path(output_file=None):
 def load_ha_env(ha_env_file=None):
     """HA_URL/HA_TOKEN from the env file, defaulting the URL as before."""
     env = lpc.load_ha_env(_cfg.ha_env_file(ha_env_file, module_value=HA_ENV_FILE))
-    return {"HA_URL": env.get("HA_URL") or _cfg.DEFAULT_HA_URL,
-            "HA_TOKEN": env.get("HA_TOKEN", "")}
+    return {"HA_URL": env.get("HA_URL") or _cfg.DEFAULT_HA_URL, "HA_TOKEN": env.get("HA_TOKEN", "")}
 
 
 from luxpower import common as lpc  # noqa: E402
@@ -126,10 +123,7 @@ def fetch_data(ha_env_file=None, now=None):
         ts_local = ts_utc.astimezone(lpc.LONDON_TZ)
         if ts_local.date() == today_london:
             actual_soc_hourly[ts_local.hour].append(val)
-    actual_soc = {
-        h: round(actual_soc_hourly[h][-1], 1) if actual_soc_hourly[h] else None
-        for h in range(24)
-    }
+    actual_soc = {h: round(actual_soc_hourly[h][-1], 1) if actual_soc_hourly[h] else None for h in range(24)}
 
     # Virtual SoC Digital Twin State: the store's latest row mapped onto the day.
     # A missing, empty or unreadable store leaves the twin line off the chart
@@ -137,13 +131,13 @@ def fetch_data(ha_env_file=None, now=None):
     virtual_soc = {}
     try:
         from luxpower import db as _ldb
+
         v_data = _ldb.virtual_state() or {}
         if v_data:
             v_target = v_data.get("target_cutoff_soc", 50.0)
             v_1530 = v_data.get("virtual_soc_1530", 50.0)
             v_end = v_data.get("virtual_soc_end_of_day", 15.0)
-            virtual_soc = {h: (v_target if h < 5 else v_1530 if h < 16 else v_end)
-                           for h in range(24)}
+            virtual_soc = {h: (v_target if h < 5 else v_1530 if h < 16 else v_end) for h in range(24)}
     except Exception:  # noqa: BLE001  # boundary fallback/logging
         virtual_soc = {}
 
@@ -157,17 +151,17 @@ def fetch_data(ha_env_file=None, now=None):
         "current_hour": now_london.hour,
     }
 
+
 def print_cli_ascii_charts(data):
-    """Print the compact terminal charts.
-    """
+    """Print the compact terminal charts."""
     sf, sa = data["solar_forecast"], data["actual_solar"]
     lf, la = data["load_forecast"], data["actual_usage"]
     soc, vsoc = data["actual_soc"], data["virtual_soc"]
     curr_h = data["current_hour"]
 
-    print("\n" + "="*80)
+    print("\n" + "=" * 80)
     print(" ☀️  SOLAR YIELD: FORECAST vs. ACTUAL GENERATION (kWh)")
-    print("="*80)
+    print("=" * 80)
     print("Hour  | Forecast Solar           | Actual Solar")
     print("------|--------------------------|--------------------------")
     for h in range(6, 20):
@@ -176,9 +170,9 @@ def print_cli_ascii_charts(data):
         mark = " ◄ CURRENT" if h == curr_h else ""
         print(f"{h:02d}:00 | {f_kwh:5.2f} kWh {f_bar:<16} | {a_kwh:5.2f} kWh {a_bar:<16}{mark}")
 
-    print("\n" + "="*80)
+    print("\n" + "=" * 80)
     print(" 🏠  HOUSEHOLD CONSUMPTION: FORECAST (7D Rolling) vs. ACTUAL (kWh)")
-    print("="*80)
+    print("=" * 80)
     print("Hour  | Forecast Usage (Rolling) | Actual Usage")
     print("------|--------------------------|--------------------------")
     for h in range(0, 24):
@@ -187,9 +181,9 @@ def print_cli_ascii_charts(data):
         mark = " ◄ CURRENT" if h == curr_h else ""
         print(f"{h:02d}:00 | {f_kwh:5.2f} kWh {f_bar:<16} | {a_kwh:5.2f} kWh {a_bar:<16}{mark}")
 
-    print("\n" + "="*80)
+    print("\n" + "=" * 80)
     print(" 🔋  BATTERY STATE OF CHARGE (SoC %): PHYSICAL vs. VIRTUAL DIGITAL TWIN")
-    print("="*80)
+    print("=" * 80)
     print("Hour  | Physical Inverter SoC (%)| Virtual Digital Twin SoC (%)")
     print("------|--------------------------|--------------------------")
     for h in range(0, 24):
@@ -201,6 +195,7 @@ def print_cli_ascii_charts(data):
         v_bar = "▒" * int((v_val or 0) / 5.0)
         mark = " ◄ CURRENT" if h == curr_h else ""
         print(f"{h:02d}:00 | {p_str} {p_bar:<20} | {v_str} {v_bar:<20}{mark}")
+
 
 def generated_at_label(now=None):
     """Local timestamp with the zone's real abbreviation (BST/GMT), never a literal.
@@ -217,9 +212,22 @@ def generated_at_label(now=None):
     return now.strftime("%Y-%m-%d %H:%M:%S %Z")
 
 
-def _render_svg_series(hours, forecast, actual, soc, *, x_for_hour, bar_width,
-                       bar2_offset, text_x_offset, label_fmt, soc_x_offset,
-                       circle_r, forecast_class, actual_class):
+def _render_svg_series(
+    hours,
+    forecast,
+    actual,
+    soc,
+    *,
+    x_for_hour,
+    bar_width,
+    bar2_offset,
+    text_x_offset,
+    label_fmt,
+    soc_x_offset,
+    circle_r,
+    forecast_class,
+    actual_class,
+):
     """Render SVG bar pairs and an overlaid SoC polyline for one chart."""
     max_val = max(max(forecast.values() or [1]), max(actual.values() or [1]), 1.0)
     lines = []
@@ -237,9 +245,7 @@ def _render_svg_series(hours, forecast, actual, soc, *, x_for_hour, bar_width,
             f'            <rect x="{x + bar2_offset}" y="{180 - a_h}" width="{bar_width}" height="{a_h}" '
             f'class="{actual_class}"><title>Hour {h:02d}:00 Actual: {actual.get(h, 0.0):.2f} kWh</title></rect>\n'
         )
-        lines.append(
-            f'            <text x="{x + text_x_offset}" y="200" text-anchor="middle">{label}</text>\n'
-        )
+        lines.append(f'            <text x="{x + text_x_offset}" y="200" text-anchor="middle">{label}</text>\n')
 
         s_val = soc.get(h)
         if s_val is not None:
@@ -405,21 +411,23 @@ def load_comparison_history(db_path=None, days=30, today=None, live_data=None) -
         if not e["has_om"] and qual == "MEASURED":
             qual = "FIT_WARMUP"
 
-        result_days.append({
-            "day": d_str,
-            "actual": [round(x, 3) for x in e["actual"]],
-            "ew": [round(x, 3) for x in e["ew"]] if e["has_ew"] else None,
-            "ew_raw": [round(x, 3) for x in e["ew_raw"]] if e["has_ew_raw"] else None,
-            "om": [round(x, 3) for x in e["om"]] if e["has_om"] else None,
-            "actual_kwh": act_tot,
-            "ew_kwh": ew_tot,
-            "om_kwh": om_tot,
-            "ew_err_pct": ew_err,
-            "om_err_pct": om_err,
-            "ew_mae_w": ew_mae_w,
-            "om_mae_w": om_mae_w,
-            "data_quality": qual,
-        })
+        result_days.append(
+            {
+                "day": d_str,
+                "actual": [round(x, 3) for x in e["actual"]],
+                "ew": [round(x, 3) for x in e["ew"]] if e["has_ew"] else None,
+                "ew_raw": [round(x, 3) for x in e["ew_raw"]] if e["has_ew_raw"] else None,
+                "om": [round(x, 3) for x in e["om"]] if e["has_om"] else None,
+                "actual_kwh": act_tot,
+                "ew_kwh": ew_tot,
+                "om_kwh": om_tot,
+                "ew_err_pct": ew_err,
+                "om_err_pct": om_err,
+                "ew_mae_w": ew_mae_w,
+                "om_mae_w": om_mae_w,
+                "data_quality": qual,
+            }
+        )
 
     return {"days": result_days}
 
@@ -446,7 +454,10 @@ def generate_html_dashboard(data, output_file=None, template_file=None):
     latest_soc_text = f"{latest_soc:.1f}%" if latest_soc is not None else "N/A"
 
     solar_svg = _render_svg_series(
-        range(6, 21), sf, sa, soc,
+        range(6, 21),
+        sf,
+        sa,
+        soc,
         x_for_hour=lambda h: (h - 6) * 50 + 40,
         bar_width=18,
         bar2_offset=20,
@@ -458,7 +469,10 @@ def generate_html_dashboard(data, output_file=None, template_file=None):
         actual_class="bar-actual",
     )
     usage_svg = _render_svg_series(
-        range(0, 24), lf, la, soc,
+        range(0, 24),
+        lf,
+        la,
+        soc,
         x_for_hour=lambda h: h * 40 + 20,
         bar_width=14,
         bar2_offset=16,
@@ -517,8 +531,7 @@ def publish_dashboard(html_content, remote_path=None, dav_env_file=None):
     )
 
 
-def main(output_file=None, template_file=None, ha_env_file=None,
-         dav_env_file=None, remote_path=None):
+def main(output_file=None, template_file=None, ha_env_file=None, dav_env_file=None, remote_path=None):
     output_file = dashboard_html_path(output_file)
     template_file = template_file or DASHBOARD_TEMPLATE_FILE
     ha_env_file = _cfg.ha_env_file(ha_env_file, module_value=HA_ENV_FILE)
@@ -528,9 +541,6 @@ def main(output_file=None, template_file=None, ha_env_file=None,
     lpc.log_event("INFO", "dashboard_run_start")
     data = fetch_data(ha_env_file=ha_env_file)
     print_cli_ascii_charts(data)
-    html = generate_html_dashboard(
-        data, output_file=output_file, template_file=template_file
-    )
+    html = generate_html_dashboard(data, output_file=output_file, template_file=template_file)
     publish_dashboard(html, remote_path=remote_path, dav_env_file=dav_env_file)
     return 0
-

@@ -46,49 +46,53 @@ def shadow():
         day=DAY,
         start=start,
         flat_power=flat_power,
-        forecast=lambda e, d: {h: 0.5 for h in range(10, 16)},   # 3.0 kWh
+        forecast=lambda e, d: {h: 0.5 for h in range(10, 16)},  # 3.0 kWh
     )
 
 
 # --- capture ----------------------------------------------------------------------
 
+
 def test_capture_stamps_and_sums_the_forecast(shadow):
     row = sf.capture(shadow.day, env={}, forecast_fn=shadow.forecast, version="abc1234")
     assert row["data_quality"] == "SHADOW_CAPTURE", "capture stamps SHADOW_CAPTURE"
-    assert str(row["forecast_parser_version"]) == str(sf.opt.FORECAST_PARSER_VERSION), \
+    assert str(row["forecast_parser_version"]) == str(sf.opt.FORECAST_PARSER_VERSION), (
         "capture records the parser version"
+    )
     assert row["code_version"] == "abc1234", "capture records the code version"
-    assert row["solar_forecast_kwh"] == 3.0, \
-        f"capture sums the hourly points {row['solar_forecast_kwh']}"
+    assert row["solar_forecast_kwh"] == 3.0, f"capture sums the hourly points {row['solar_forecast_kwh']}"
     assert row["forecast_hours"] == 6, "capture counts the hourly points"
 
 
 def test_a_second_capture_of_the_same_day_is_skipped(shadow):
     sf.capture(shadow.day, env={}, forecast_fn=shadow.forecast, version="abc1234")
-    assert sf.capture(shadow.day, env={}, forecast_fn=shadow.forecast) is None, \
+    assert sf.capture(shadow.day, env={}, forecast_fn=shadow.forecast) is None, (
         "a second capture of the same day is skipped"
+    )
     assert len(sf.read_csv(shadow.cap)) == 1, "only one capture row exists"
 
 
 def test_a_forecast_with_no_entries_is_flagged_not_scored(shadow):
-    row_no = sf.capture(datetime.date(2026, 10, 19), env={},
-                        forecast_fn=lambda e, d: {}, version="abc")
-    assert "NO_FORECAST_ENTRIES" in row_no["notes"], \
+    row_no = sf.capture(datetime.date(2026, 10, 19), env={}, forecast_fn=lambda e, d: {}, version="abc")
+    assert "NO_FORECAST_ENTRIES" in row_no["notes"], (
         f"a forecast with no entries is flagged, not scored {row_no['notes']}"
+    )
 
 
 # --- score ------------------------------------------------------------------------
 
+
 def test_the_score_row_integrates_the_actual_and_blanks_what_it_cannot_know(shadow):
-    srow = sf.build_score_row(shadow.day, 3.0, 2, env={},
-                              history_fn=lambda e, ent, s, t: shadow.flat_power(500.0),
-                              version="abc1234")
+    srow = sf.build_score_row(
+        shadow.day, 3.0, 2, env={}, history_fn=lambda e, ent, s, t: shadow.flat_power(500.0), version="abc1234"
+    )
     assert srow["data_quality"] == "SHADOW", "score stamps SHADOW"
-    assert abs(srow["solar_actual_kwh"] - 12.0) < 0.2, \
+    assert abs(srow["solar_actual_kwh"] - 12.0) < 0.2, (
         f"actual integrates the 500 W day to ~12 kWh {srow['solar_actual_kwh']}"
-    assert srow["solar_error_pct"] == round(
-        (3.0 - srow["solar_actual_kwh"]) / srow["solar_actual_kwh"] * 100, 1), \
+    )
+    assert srow["solar_error_pct"] == round((3.0 - srow["solar_actual_kwh"]) / srow["solar_actual_kwh"] * 100, 1), (
         f"error is (forecast-actual)/actual {srow['solar_error_pct']}"
+    )
     assert srow["soc_at_1530"] == "", "SoC is blank, not zero"
     assert srow["expected_export_kwh"] == "", "expected export is blank, not zero"
     assert srow["realised_cash_gbp"] == "", "realised cash is blank, not zero"
@@ -96,27 +100,30 @@ def test_the_score_row_integrates_the_actual_and_blanks_what_it_cannot_know(shad
 
 
 def test_a_day_with_no_generation_data_scores_nothing(shadow):
-    empty = sf.build_score_row(shadow.day, 3.0, 2, env={},
-                               history_fn=lambda e, ent, s, t: [], version="abc")
-    assert empty["solar_error_pct"] == "" and "NO_GENERATION_DATA" in empty["notes"], \
+    empty = sf.build_score_row(shadow.day, 3.0, 2, env={}, history_fn=lambda e, ent, s, t: [], version="abc")
+    assert empty["solar_error_pct"] == "" and "NO_GENERATION_DATA" in empty["notes"], (
         "a day with no generation data scores nothing"
+    )
 
 
 # --- pending selection and the scoring run ----------------------------------------
+
 
 def test_pending_selection(shadow):
     sf.capture(shadow.day, env={}, forecast_fn=shadow.forecast, version="abc1234")
     sf.capture(datetime.date(2026, 10, 19), env={}, forecast_fn=lambda e, d: {}, version="abc")
     later = datetime.datetime(2026, 10, 22, 9, 0)
     pend = sf.pending_captures(now=later)
-    assert [r["operating_day"] for r in pend] == ["2026-10-20"], \
+    assert [r["operating_day"] for r in pend] == ["2026-10-20"], (
         f"only the day that actually held a forecast is pending {[r.get('operating_day') for r in pend]}"
+    )
     early = datetime.datetime(2026, 10, 20, 12, 0)
-    assert [r["operating_day"] for r in
-            sf.pending_captures(now=early)] == [], \
+    assert [r["operating_day"] for r in sf.pending_captures(now=early)] == [], (
         "a capture is not scored before its operating day completes"
-    assert all(r["operating_day"] != "2026-10-19" for r in pend), \
+    )
+    assert all(r["operating_day"] != "2026-10-19" for r in pend), (
         "an unscorable capture (no forecast entries) is never scored later"
+    )
 
 
 def test_scoring_is_idempotent(shadow):
@@ -135,19 +142,19 @@ def test_the_summary_counts_and_medians_the_scored_days(shadow):
     n, med, mae = sf.summarise(shadow.score, 10)
     assert n == 1, f"summary counts the scored day n={n}"
     assert med == rows[0]["solar_error_pct"], f"summary reports the median error {med}"
-    assert sf.summarise(shadow.score, 10)[0] == 1, \
-        "blank-scored rows are excluded from the summary"
+    assert sf.summarise(shadow.score, 10)[0] == 1, "blank-scored rows are excluded from the summary"
 
 
 # --- guards -----------------------------------------------------------------------
 
+
 def test_the_module_never_touches_the_write_paths():
     with open(os.path.join(SCRIPTS, "src", "luxpower", "shadow_forecast.py"), encoding="utf-8") as f:
         src = f.read()
-    assert "TRIAL_CSV" not in src and "luxpower_optimizer_history" not in src, \
+    assert "TRIAL_CSV" not in src and "luxpower_optimizer_history" not in src, (
         "never touches the trial or optimizer-history CSV"
-    assert "run_optimization" not in src and "log_execution_csv" not in src, \
-        "never imports the inverter write path"
+    )
+    assert "run_optimization" not in src and "log_execution_csv" not in src, "never imports the inverter write path"
     assert "update_ha_sensor" not in src and "POST" not in src, "only reads Home Assistant"
 
 
@@ -155,8 +162,7 @@ def test_no_write_changes_nothing(shadow, monkeypatch):
     sf.capture(shadow.day, env={}, forecast_fn=shadow.forecast, version="abc1234")
     # The scoring pass must actually run for this to prove anything, so give it
     # credentials and a measured series; --no-write is what must stop the append.
-    monkeypatch.setattr(sf.lpc, "load_ha_env",
-                        lambda *a, **k: {"HA_URL": "http://ha", "HA_TOKEN": "token"})
+    monkeypatch.setattr(sf.lpc, "load_ha_env", lambda *a, **k: {"HA_URL": "http://ha", "HA_TOKEN": "token"})
     monkeypatch.setattr(sf.lpc, "fetch_history", lambda *a, **k: [])
     rc = sf.main(["--score-only", "--no-write"])
     assert rc == 0, f"--no-write exits 0 rc={rc}"
@@ -165,19 +171,18 @@ def test_no_write_changes_nothing(shadow, monkeypatch):
 
 # --- scheduler wiring: the default scheduled run includes the live alternative -----
 
+
 @pytest.fixture
 def scheduled(monkeypatch):
     """The scheduler's collaborators, stubbed: no HA, no capture, no scoring."""
-    monkeypatch.setattr(sf.lpc, "load_ha_env",
-                        lambda *a, **k: {"HA_URL": "http://ha", "HA_TOKEN": "token"})
+    monkeypatch.setattr(sf.lpc, "load_ha_env", lambda *a, **k: {"HA_URL": "http://ha", "HA_TOKEN": "token"})
     monkeypatch.setattr(sf, "capture", lambda *a, **k: None)
     monkeypatch.setattr(sf, "score_pending", lambda *a, **k: [])
 
 
 def test_the_scheduled_run_includes_the_live_comparison(scheduled, monkeypatch, capsys):
     calls = []
-    monkeypatch.setattr(live_shadow, "run",
-                        lambda *a, **k: calls.append(1) or "LIVE OPENMETEO SHADOW")
+    monkeypatch.setattr(live_shadow, "run", lambda *a, **k: calls.append(1) or "LIVE OPENMETEO SHADOW")
     rc = sf.main([])
     out = capsys.readouterr().out
     assert rc == 0 and calls, "scheduled shadow run calls live Open-Meteo comparison"
@@ -193,6 +198,7 @@ def test_a_live_shadow_failure_fails_the_job(scheduled, monkeypatch, capsys):
 
     def boom(*a, **k):
         raise RuntimeError("forecast unavailable")
+
     monkeypatch.setattr(live_shadow, "run", boom)
     rc = sf.main([])
     out = capsys.readouterr().out

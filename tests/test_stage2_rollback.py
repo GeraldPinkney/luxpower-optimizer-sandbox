@@ -45,9 +45,7 @@ def fresh_plan(
     generated_at = (now - datetime.timedelta(minutes=age_minutes)).astimezone(datetime.UTC)
     now_london = now.astimezone(LONDON)
     op_day = (
-        now_london.date()
-        if now_london.hour >= 2
-        else (now_london - datetime.timedelta(days=1)).date()
+        now_london.date() if now_london.hour >= 2 else (now_london - datetime.timedelta(days=1)).date()
     ).isoformat()
     plan["generated_at"] = generated_at.isoformat()
     plan["operating_day"] = op_day
@@ -160,6 +158,7 @@ class _FakeOpener:
 
 # --- 1. Clean drill ---------------------------------------------------------------
 
+
 def test_clean_drill_apply_readback_revert_and_verify():
     initial = load_fixture("wmanage_remote_read_0_127.json")
     inverter = MockInverter(initial)
@@ -240,8 +239,12 @@ def test_clean_drill_multi_parameter_and_wmanage_readonly_client_integration():
         "HOLD_FORCED_DISCHARGE_END_MINUTE",
     ]
     assert report.revert_attempted == list(reversed(report.writes_attempted))
-    for key in ("FUNC_FORCED_DISCHG_EN", "HOLD_FORCED_DISCHG_SOC_LIMIT",
-                "HOLD_FORCED_DISCHARGE_START_HOUR", "HOLD_FORCED_DISCHARGE_END_MINUTE"):
+    for key in (
+        "FUNC_FORCED_DISCHG_EN",
+        "HOLD_FORCED_DISCHG_SOC_LIMIT",
+        "HOLD_FORCED_DISCHARGE_START_HOUR",
+        "HOLD_FORCED_DISCHARGE_END_MINUTE",
+    ):
         assert inverter.state[key] == initial[key]
 
 
@@ -272,6 +275,7 @@ def test_clean_drill_accepts_mutable_dict_snapshot_and_noop_changeset():
 
 # --- 2. Volatile-key ignore -------------------------------------------------------
 
+
 def test_volatile_keys_changing_between_reads_do_not_fail_verification():
     initial = load_fixture("wmanage_remote_read_0_127.json")
     inverter = MockInverter(initial, tick_volatile_on_read=True)
@@ -300,6 +304,7 @@ def test_volatile_keys_changing_between_reads_do_not_fail_verification():
 
 
 # --- 3. Read-back mismatch triggers auto-revert -----------------------------------
+
 
 def test_post_write_mismatch_triggers_auto_revert_even_when_auto_revert_false():
     initial = load_fixture("wmanage_remote_read_0_127.json")
@@ -354,9 +359,7 @@ def test_collateral_change_during_write_is_detected_and_marked_unclean_if_not_re
     }
     assert report.reverted is False
     # Collateral key was not part of changeset revert targets, so post_revert_diff catches it.
-    assert report.post_revert_diff == {
-        "FUNC_FEED_IN_GRID_EN": {"expected": True, "actual": False}
-    }
+    assert report.post_revert_diff == {"FUNC_FEED_IN_GRID_EN": {"expected": True, "actual": False}}
     assert report.verified_clean is False
 
 
@@ -378,13 +381,12 @@ def test_dirty_post_revert_state_marks_verified_clean_false():
 
     assert report.post_write_diff == {}
     assert report.reverted is False
-    assert report.post_revert_diff == {
-        "HOLD_AC_CHARGE_SOC_LIMIT": {"expected": 100, "actual": 46}
-    }
+    assert report.post_revert_diff == {"HOLD_AC_CHARGE_SOC_LIMIT": {"expected": 100, "actual": 46}}
     assert report.verified_clean is False
 
 
 # --- 4. Exception mid-write triggers finally auto-revert --------------------------
+
 
 def test_exception_mid_write_triggers_finally_auto_revert_and_restores_state():
     initial = load_fixture("wmanage_remote_read_0_127.json")
@@ -440,6 +442,7 @@ def test_exception_mid_write_with_raise_on_error_still_reverts_first():
 
 # --- 5. Interlock failure aborts before writer is ever called ---------------------
 
+
 def test_interlock_failure_aborts_before_writer_is_ever_called():
     initial = load_fixture("wmanage_remote_read_0_127.json")
     inverter = MockInverter(initial)
@@ -490,6 +493,7 @@ def test_window_block_and_raise_on_interlock_abort_before_writer():
 
 # --- 6. Offline / no-write-URL module invariant -----------------------------------
 
+
 def test_module_contains_no_write_endpoints_or_network_clients():
     source = MODULE_PATH.read_text(encoding="utf-8")
     for forbidden in (
@@ -506,6 +510,7 @@ def test_module_contains_no_write_endpoints_or_network_clients():
 
 
 # --- 7. Hardened edge-case & error-path coverage (#17) ---------------------------
+
 
 def test_read_snapshot_read_parameters_fallback_and_invalid_source():
     class _LegacyClient:
@@ -544,19 +549,21 @@ def test_extract_changes_mapping_validation_and_parsing():
         category="ac_charge_soc_limit",
         changed=True,
     )
-    parsed, sn2 = s2r._extract_changes({
-        "changes": [
-            pc,
-            {
-                "param": "FUNC_AC_CHARGE",
-                "current_value": False,
-                "target_value": True,
-                "category": "ac_charge_enable",
-                "changed": True,
-            },
-        ],
-        "inverter_sn": "",
-    })
+    parsed, sn2 = s2r._extract_changes(
+        {
+            "changes": [
+                pc,
+                {
+                    "param": "FUNC_AC_CHARGE",
+                    "current_value": False,
+                    "target_value": True,
+                    "category": "ac_charge_enable",
+                    "changed": True,
+                },
+            ],
+            "inverter_sn": "",
+        }
+    )
     assert len(parsed) == 2
     assert parsed[0] is pc
     assert parsed[1].param == "FUNC_AC_CHARGE"
@@ -668,6 +675,7 @@ def test_run_rollback_drill_invalid_callables_and_revert_failures():
 
 
 # --- Wave 5: #92 (writer response check), #91 (pre-write journal), #102 (gate token) ---
+
 
 @pytest.mark.parametrize(
     "bad_resp",
@@ -901,4 +909,3 @@ def test_rollback_drill_removes_journal_on_clean_auto_revert_false(tmp_path):
     assert rep.verified_clean is True
     assert rep.reverted is False
     assert not journal.exists(), "journal should be removed when verified_clean is True"
-

@@ -14,6 +14,7 @@ exercised over the network here. The seams are replaced instead:
 The twin block reads the store (TASK-54/55 removed the csv read mode), so its
 check is against a temp DB built by the real schema, not a csv/sqlite A/B.
 """
+
 import builtins
 import datetime
 import json
@@ -55,8 +56,7 @@ def _history(points):
 
 def _install_ha(monkeypatch, payloads, solar_forecast=None, load_forecast=None):
     """Point fetch_data at fixture payloads keyed by entity id."""
-    monkeypatch.setattr(gsc, "load_ha_env",
-                        lambda ha_env_file=None: {"HA_URL": "http://ha.test", "HA_TOKEN": "token"})
+    monkeypatch.setattr(gsc, "load_ha_env", lambda ha_env_file=None: {"HA_URL": "http://ha.test", "HA_TOKEN": "token"})
 
     def fake_urlopen(req, timeout=None):
         for entity, payload in payloads.items():
@@ -70,8 +70,9 @@ def _install_ha(monkeypatch, payloads, solar_forecast=None, load_forecast=None):
         return solar_forecast if solar_forecast is not None else {}
 
     monkeypatch.setattr(gsc, "get_hourly_solar_forecast", fake_solar_forecast)
-    monkeypatch.setattr(gsc, "get_historical_load_profile",
-                        lambda env, days=7: load_forecast if load_forecast is not None else {})
+    monkeypatch.setattr(
+        gsc, "get_historical_load_profile", lambda env, days=7: load_forecast if load_forecast is not None else {}
+    )
 
 
 def _data(**overrides):
@@ -109,14 +110,16 @@ def _no_upload(monkeypatch):
 
 # --- fetch_data: series assembly -------------------------------------------
 
+
 def test_history_rows_are_averaged_into_hourly_kwh(monkeypatch):
-    _install_ha(monkeypatch, {
-        SOLAR: _history([("2000", "2026-11-12T10:05:00+00:00"),
-                         ("4000", "2026-11-12T10:35:00+00:00")]),
-        USAGE: _history([("500", "2026-11-12T00:10:00+00:00")]),
-        SOC: _history([("60", "2026-11-12T10:05:00+00:00"),
-                       ("62", "2026-11-12T10:35:00+00:00")]),
-    })
+    _install_ha(
+        monkeypatch,
+        {
+            SOLAR: _history([("2000", "2026-11-12T10:05:00+00:00"), ("4000", "2026-11-12T10:35:00+00:00")]),
+            USAGE: _history([("500", "2026-11-12T00:10:00+00:00")]),
+            SOC: _history([("60", "2026-11-12T10:05:00+00:00"), ("62", "2026-11-12T10:35:00+00:00")]),
+        },
+    )
 
     data = gsc.fetch_data(now=datetime.datetime(2026, 11, 12, 12, 0, tzinfo=datetime.UTC))
 
@@ -134,13 +137,20 @@ def test_history_rows_are_averaged_into_hourly_kwh(monkeypatch):
 
 
 def test_unparseable_points_are_skipped_not_fatal(monkeypatch):
-    _install_ha(monkeypatch, {
-        SOLAR: _history([("unavailable", "2026-11-12T10:05:00+00:00"),
-                         ("1000", "2026-11-12T10:35:00+00:00"),
-                         ("1000", "not-a-timestamp")]),
-        USAGE: _history([]),
-        SOC: _history([("unknown", "2026-11-12T10:05:00+00:00")]),
-    })
+    _install_ha(
+        monkeypatch,
+        {
+            SOLAR: _history(
+                [
+                    ("unavailable", "2026-11-12T10:05:00+00:00"),
+                    ("1000", "2026-11-12T10:35:00+00:00"),
+                    ("1000", "not-a-timestamp"),
+                ]
+            ),
+            USAGE: _history([]),
+            SOC: _history([("unknown", "2026-11-12T10:05:00+00:00")]),
+        },
+    )
 
     data = gsc.fetch_data(now=datetime.datetime(2026, 11, 12, 12, 0, tzinfo=datetime.UTC))
 
@@ -168,9 +178,12 @@ def test_a_failing_history_call_warns_and_zeroes_that_series(monkeypatch, capsys
 
 
 def test_forecast_series_are_passed_through(monkeypatch):
-    _install_ha(monkeypatch, {SOLAR: _history([]), USAGE: _history([]), SOC: _history([])},
-                solar_forecast={h: 1.5 for h in range(24)},
-                load_forecast={h: 0.75 for h in range(24)})
+    _install_ha(
+        monkeypatch,
+        {SOLAR: _history([]), USAGE: _history([]), SOC: _history([])},
+        solar_forecast={h: 1.5 for h in range(24)},
+        load_forecast={h: 0.75 for h in range(24)},
+    )
 
     data = gsc.fetch_data()
 
@@ -180,13 +193,14 @@ def test_forecast_series_are_passed_through(monkeypatch):
 
 # --- the twin block --------------------------------------------------------
 
+
 def _seed_virtual_state(con, target=50.0, at_1530=80.0, end_of_day=15.0):
     con.execute(
         "insert into virtual_battery_state (operating_day, execution_pass, computed_at,"
         " bank_epoch, target_cutoff_soc, virtual_soc_1530, virtual_soc_end_of_day)"
         " values (?, ?, ?, ?, ?, ?, ?)",
-        ("2026-11-12", "MORNING", "2026-11-12T06:00:00Z", "unassigned",
-         target, at_1530, end_of_day))
+        ("2026-11-12", "MORNING", "2026-11-12T06:00:00Z", "unassigned", target, at_1530, end_of_day),
+    )
     con.commit()
 
 
@@ -219,6 +233,7 @@ def test_twin_series_is_empty_when_the_store_raises(monkeypatch, sample_db):
 
 
 # --- the HTML dashboard ----------------------------------------------------
+
 
 def test_dashboard_writes_the_file_and_never_uploads(monkeypatch, tmp_path):
     out = tmp_path / "dashboard.html"
@@ -268,6 +283,7 @@ def test_dashboard_shows_the_latest_measured_soc(monkeypatch, tmp_path):
 
 # --- the terminal charts ---------------------------------------------------
 
+
 def test_cli_charts_render_hours_na_and_the_current_marker(capsys):
     gsc.print_cli_ascii_charts(_data(actual_soc={0: 50.0}, virtual_soc={}, current_hour=10))
 
@@ -282,10 +298,13 @@ def test_cli_charts_render_hours_na_and_the_current_marker(capsys):
 
 # --- the Nextcloud publish (split out of the render) -----------------------
 
+
 def _dav_env(tmp_path, **overrides):
-    values = {"NEXTCLOUD_USER": "gerald",
-              "NEXTCLOUD_APP_PASSWORD": "app-password",
-              "NEXTCLOUD_WEBDAV_URL": "https://cloud.test/nextcloud/remote.php/dav/files/gerald"}
+    values = {
+        "NEXTCLOUD_USER": "gerald",
+        "NEXTCLOUD_APP_PASSWORD": "app-password",
+        "NEXTCLOUD_WEBDAV_URL": "https://cloud.test/nextcloud/remote.php/dav/files/gerald",
+    }
     values.update(overrides)
     path = tmp_path / "dav.env"
     path.write_text("".join(f"{k}={v}\n" for k, v in values.items()))
@@ -323,8 +342,9 @@ def test_publish_puts_the_dashboard_to_the_hermes_dir(monkeypatch, tmp_path):
     monkeypatch.setattr(gsc.urllib.request, "build_opener", lambda *a, **k: _Opener())
 
     assert gsc.publish_dashboard("<html>dash</html>", dav_env_file=_dav_env(tmp_path)) is True
-    assert seen["url"] == ("https://cloud.test/nextcloud/remote.php/dav/files/gerald"
-                           "/Documents/hermes_dir/luxpower_dashboard.html")
+    assert seen["url"] == (
+        "https://cloud.test/nextcloud/remote.php/dav/files/gerald/Documents/hermes_dir/luxpower_dashboard.html"
+    )
     assert seen["method"] == "PUT"
     assert seen["body"] == b"<html>dash</html>"
     assert seen["timeout"] == 15
@@ -344,14 +364,18 @@ def test_publish_reports_a_failed_upload_without_raising(monkeypatch, tmp_path, 
 def test_publish_skips_an_incomplete_dav_env(monkeypatch, tmp_path):
     attempts = _no_upload(monkeypatch)
 
-    assert gsc.publish_dashboard(
-        "<html></html>",
-        dav_env_file=_dav_env(tmp_path, NEXTCLOUD_APP_PASSWORD=""),
-    ) is False
+    assert (
+        gsc.publish_dashboard(
+            "<html></html>",
+            dav_env_file=_dav_env(tmp_path, NEXTCLOUD_APP_PASSWORD=""),
+        )
+        is False
+    )
     assert attempts == []
 
 
 # --- the generated-at stamp -------------------------------------------------
+
 
 def test_the_stamp_uses_the_real_zone_abbreviation():
     from zoneinfo import ZoneInfo
@@ -361,8 +385,9 @@ def test_the_stamp_uses_the_real_zone_abbreviation():
     winter = datetime.datetime(2026, 1, 15, 12, 0, tzinfo=london)
 
     assert gsc.generated_at_label(summer) == "2026-07-01 12:00:00 BST"
-    assert gsc.generated_at_label(winter) == "2026-01-15 12:00:00 GMT", \
+    assert gsc.generated_at_label(winter) == "2026-01-15 12:00:00 GMT", (
         "the label follows the date, it is not a literal"
+    )
 
 
 def test_the_dashboard_stamps_the_local_zone(monkeypatch, tmp_path):
@@ -373,35 +398,37 @@ def test_the_dashboard_stamps_the_local_zone(monkeypatch, tmp_path):
 
     html = out.read_text(encoding="utf-8")
     assert f"Generated: {gsc.generated_at_label()}</p>" in html
-    assert "BST</p>" not in html or gsc.generated_at_label().endswith("BST"), \
+    assert "BST</p>" not in html or gsc.generated_at_label().endswith("BST"), (
         "a BST label is only correct while the local zone is BST"
+    )
 
 
 def test_twin_series_is_empty_when_the_store_returns_a_non_mapping(monkeypatch, sample_db):
     _install_ha(monkeypatch, {SOLAR: _history([]), USAGE: _history([]), SOC: _history([])})
     monkeypatch.setattr(ldb, "virtual_state", lambda path=None: ["not", "a", "mapping"])
 
-    assert gsc.fetch_data()["virtual_soc"] == {}, \
+    assert gsc.fetch_data()["virtual_soc"] == {}, (
         "a malformed payload must not crash the dashboard or half-fill the series"
+    )
 
 
 def test_fetch_data_solar_forecast_integration(monkeypatch, tmp_path):
     """Ensure get_hourly_solar_forecast runs end-to-end without an asyncio.run wrapper."""
     from luxpower import optimizer as lpo
-    
+
     # Keep the real imported function
     real_get_hourly_solar_forecast = gsc.get_hourly_solar_forecast
-    
+
     _install_ha(monkeypatch, {SOLAR: _history([]), USAGE: _history([]), SOC: _history([])})
-    
+
     # Restore the real get_hourly_solar_forecast overriding _install_ha's mock
     monkeypatch.setattr(gsc, "get_hourly_solar_forecast", real_get_hourly_solar_forecast)
-    
+
     group_file = tmp_path / "groups.json"
     group_file.write_text(json.dumps({"test_group": {"entries": ["entry_1"], "forecast_scale": 1.0}}))
     monkeypatch.setattr(lpo, "FORECAST_GROUPS_JSON", str(group_file))
     monkeypatch.setattr(lpo, "FORECAST_GROUP_NAME", "test_group")
-    
+
     # Stamps are LOCAL, not "+00:00": the forecast path buckets by
     # lpc.local_hour(), so a UTC literal puts the rows at 11 and 12 under BST
     # and this test would start failing every March.
@@ -409,13 +436,12 @@ def test_fetch_data_solar_forecast_integration(monkeypatch, tmp_path):
     local_tz = ZoneInfo("Europe/London")
 
     def _stamp(hour):
-        return datetime.datetime.combine(today, datetime.time(hour),
-                                         tzinfo=local_tz).isoformat()
+        return datetime.datetime.combine(today, datetime.time(hour), tzinfo=local_tz).isoformat()
 
     mock_response = {"wh_period": {_stamp(10): 1500, _stamp(11): 2000}}
-    
+
     monkeypatch.setattr(lpo, "fetch_forecast_entries", lambda env: [("entry_1", mock_response)])
-    
+
     data = gsc.fetch_data()
     assert data["solar_forecast"][10] == 1.5
     assert data["solar_forecast"][11] == 2.0
@@ -521,11 +547,14 @@ def test_charts_explicit_template_ha_env_and_remote_path_overrides(monkeypatch, 
             return _Res()
 
     monkeypatch.setattr(gsc.urllib.request, "build_opener", lambda *a, **k: _Opener())
-    assert gsc.publish_dashboard(
-        rendered,
-        remote_path="Custom/dir/dash.html",
-        dav_env_file=_dav_env(tmp_path),
-    ) is True
+    assert (
+        gsc.publish_dashboard(
+            rendered,
+            remote_path="Custom/dir/dash.html",
+            dav_env_file=_dav_env(tmp_path),
+        )
+        is True
+    )
     assert seen["url"] == "https://cloud.test/nextcloud/remote.php/dav/files/gerald/Custom/dir/dash.html"
 
 
@@ -560,7 +589,14 @@ def test_load_comparison_history_precedence_and_kpis(tmp_path):
             VALUES (?, ?, ?, 'EW', ?, ?, ?)
             """,
             [
-                ("2026-11-16T06:00:00+00:00", "2026-11-16", "2026-11-16T12:00:00+00:00", "forecast.solar", "calibrated", 1.2),
+                (
+                    "2026-11-16T06:00:00+00:00",
+                    "2026-11-16",
+                    "2026-11-16T12:00:00+00:00",
+                    "forecast.solar",
+                    "calibrated",
+                    1.2,
+                ),
                 ("2026-11-16T06:00:00+00:00", "2026-11-16", "2026-11-16T12:00:00+00:00", "open-meteo", "raw", 1.0),
             ],
         )
@@ -691,18 +727,24 @@ def test_fetch_data_integrates_kwh_in_london_bst_and_escapes_script_json(tmp_pat
 
     # 2026-07-15 12:00 BST == 11:00 UTC. A 3000W spike for 1 min + 100W for 59 min = 0.148 kWh (not 1.55 kWh mean!).
     now_utc = datetime.datetime(2026, 7, 15, 13, 0, tzinfo=datetime.UTC)  # 14:00 BST
-    series_usage = [[
-        {"state": "100", "last_updated": "2026-07-15T11:00:00Z"},
-        {"state": "3000", "last_updated": "2026-07-15T11:30:00Z"},
-        {"state": "100", "last_updated": "2026-07-15T11:31:00Z"},
-    ]]
-    series_soc = [[
-        {"state": "45.0", "last_updated": "2026-07-15T11:05:00Z"},
-        {"state": "62.5", "last_updated": "2026-07-15T11:55:00Z"},
-    ]]
-    series_solar = [[
-        {"state": "1200", "last_updated": "2026-07-15T11:00:00Z"},
-    ]]
+    series_usage = [
+        [
+            {"state": "100", "last_updated": "2026-07-15T11:00:00Z"},
+            {"state": "3000", "last_updated": "2026-07-15T11:30:00Z"},
+            {"state": "100", "last_updated": "2026-07-15T11:31:00Z"},
+        ]
+    ]
+    series_soc = [
+        [
+            {"state": "45.0", "last_updated": "2026-07-15T11:05:00Z"},
+            {"state": "62.5", "last_updated": "2026-07-15T11:55:00Z"},
+        ]
+    ]
+    series_solar = [
+        [
+            {"state": "1200", "last_updated": "2026-07-15T11:00:00Z"},
+        ]
+    ]
 
     class _FakeResp:
         def __init__(self, body):

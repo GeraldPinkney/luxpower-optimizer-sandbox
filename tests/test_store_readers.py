@@ -13,6 +13,7 @@ repeated here; the four that had no coverage anywhere else - `already_logged`,
 `load_virtual_state`, `sync.load_state`, `watch.load_mutes` - plus `read_logged_row` and
 the phase-2 tables, are.
 """
+
 import csv
 import datetime
 import json
@@ -76,16 +77,19 @@ def store(seeded_sample_db):
 
 # --- 1. a stored trial day --------------------------------------------------------
 
+
 @pytest.mark.parametrize("day", TRIAL_DAYS)
 def test_a_stored_day_is_already_logged(store, day):
-    assert tl.already_logged(datetime.date.fromisoformat(day)), \
+    assert tl.already_logged(datetime.date.fromisoformat(day)), (
         f"already_logged {day}: the sample has a row for that day"
+    )
 
 
 def test_a_day_absent_from_the_sample_is_not_logged(store):
     absent = (datetime.date.fromisoformat(LAST_TRIAL_DAY) + datetime.timedelta(days=1)).isoformat()
-    assert not tl.already_logged(datetime.date.fromisoformat(absent)), \
+    assert not tl.already_logged(datetime.date.fromisoformat(absent)), (
         f"already_logged {absent}: no row for a day the sample never saw"
+    )
 
 
 @pytest.mark.parametrize("day", TRIAL_DAYS)
@@ -97,31 +101,31 @@ def test_the_logged_row_matches_the_archive(store, day):
     for column in ("actual_solar_kwh", "expected_solar_kwh", "soc_err_pts"):
         if column not in archived[0]:
             continue
-        assert canon(got.get(column)) == canon(archived[0][column]), \
+        assert canon(got.get(column)) == canon(archived[0][column]), (
             f"read_logged_row {day}: {column} matches the archive"
+        )
 
 
 # --- 2. the state machines --------------------------------------------------------
 
+
 def test_the_virtual_battery_state_matches_the_archive(store):
     want = _json(".virtual_battery_state.json")
-    assert canon(opt.load_virtual_state()) == canon(want), \
-        "load_virtual_state returns the archived state"
+    assert canon(opt.load_virtual_state()) == canon(want), "load_virtual_state returns the archived state"
 
 
 def test_the_sync_state_matches_the_archive(store):
     want = _json(".luxpower_sync_state.json")
-    assert canon(sync.load_state()) == canon(want), \
-        "sync load_state returns the archived state"
+    assert canon(sync.load_state()) == canon(want), "sync load_state returns the archived state"
 
 
 def test_the_mute_list_matches_the_archive(store):
     want = _json(".luxpower_alert_mute.json").get("muted", [])
-    assert canon(watch.load_mutes()) == canon(want), \
-        "watch load_mutes returns the archived list"
+    assert canon(watch.load_mutes()) == canon(want), "watch load_mutes returns the archived list"
 
 
 # --- 3. phase 2: every forecast/shadow artifact -----------------------------------
+
 
 @pytest.mark.parametrize("table", sorted(ldb.PHASE2))
 def test_the_phase2_row_count_matches_the_archive(store, table):
@@ -137,8 +141,9 @@ def test_the_phase2_keys_match_the_archive(store, table):
     src = _rows(os.path.join(LOGS, spec["file"]))
     got = ldb.phase2_rows(table)
     sample = spec["key"][0]
-    assert sorted(str(r[sample]) for r in src) == sorted(str(r[sample]) for r in got), \
+    assert sorted(str(r[sample]) for r in src) == sorted(str(r[sample]) for r in got), (
         f"{table}: same keys as the archive"
+    )
 
 
 def test_upsert_phase2_row_rejects_unknown_column(tmp_path):

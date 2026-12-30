@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Cron entry point: 2-minute LuxPower telemetry sync into Home Assistant."""
+
 import pathlib
 import sys
 

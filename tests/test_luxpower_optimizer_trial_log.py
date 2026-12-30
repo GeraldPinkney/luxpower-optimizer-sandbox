@@ -14,6 +14,7 @@ the module-level `OPT_HISTORY_CSV` / `TRIAL_CSV` swaps became monkeypatch, so a 
 cannot leak its test CSV into the next one; and the report section, which used to
 run against one accumulating temp file, now seeds its own rows per case.
 """
+
 import datetime
 
 import pytest
@@ -25,14 +26,27 @@ pytestmark = pytest.mark.usefixtures("isolated_state")
 UTC = datetime.UTC
 
 STORED_ROW = {
-    "operating_day": "2026-10-16", "expected_solar_kwh": "8.66", "actual_solar_kwh": "12.92",
-    "solar_err_pct": "49.2", "expected_soc_1530": "36.0", "actual_soc_1530": "100.0",
-    "soc_err_pts": "64.0", "forecast_ok": "False", "expected_export_kwh": "5.53",
-    "actual_export_kwh_peak": "3.247", "export_err_pct": "-41.3",
-    "actual_export_total_kwh": "11.9", "export_outside_peak_kwh": "8.653",
-    "expected_savings_gbp": "0.88", "actual_cash_gbp": "0.35", "cash_err_gbp": "-0.53",
-    "peak_import_kwh": "0.149", "min_soc_evening": "32.0", "floor_breach": "False",
-    "notes": "held", "forecast_parser_version": "1",
+    "operating_day": "2026-10-16",
+    "expected_solar_kwh": "8.66",
+    "actual_solar_kwh": "12.92",
+    "solar_err_pct": "49.2",
+    "expected_soc_1530": "36.0",
+    "actual_soc_1530": "100.0",
+    "soc_err_pts": "64.0",
+    "forecast_ok": "False",
+    "expected_export_kwh": "5.53",
+    "actual_export_kwh_peak": "3.247",
+    "export_err_pct": "-41.3",
+    "actual_export_total_kwh": "11.9",
+    "export_outside_peak_kwh": "8.653",
+    "expected_savings_gbp": "0.88",
+    "actual_cash_gbp": "0.35",
+    "cash_err_gbp": "-0.53",
+    "peak_import_kwh": "0.149",
+    "min_soc_evening": "32.0",
+    "floor_breach": "False",
+    "notes": "held",
+    "forecast_parser_version": "1",
 }
 
 
@@ -58,22 +72,50 @@ def history_csv():
     kept so the cases below read the same.
     """
     from luxpower import db as ldb
+
     rows = [
-        {"timestamp": "2026-10-15T01:00:46+00:00", "execution_pass": "PASS_1_MORNING",
-         "physical_soc": 41, "virtual_soc": 36.0, "solar_forecast_today_kwh": 8.66,
-         "target_cutoff_soc": 36.0, "ac_charge_action": "ENABLED",
-         "exportable_surplus_kwh": 0, "export_target_watts": 0, "arbitrage_viable": True,
-         "estimated_savings_gbp": 0.3, "status": "DRY_RUN_SUCCESS"},
-        {"timestamp": "2026-10-15T14:30:46+00:00", "execution_pass": "PASS_2_EVENING",
-         "physical_soc": 99, "virtual_soc": 99.0, "solar_forecast_today_kwh": 8.66,
-         "target_cutoff_soc": 99.0, "ac_charge_action": "DISABLED",
-         "exportable_surplus_kwh": 6.22, "export_target_watts": 2072, "arbitrage_viable": True,
-         "estimated_savings_gbp": 0.65, "status": "CALIBRATED_DRY_RUN_SUCCESS"},
-        {"timestamp": "2026-10-14T14:30:46+00:00", "execution_pass": "PASS_2_EVENING",
-         "physical_soc": 98, "virtual_soc": 98.0, "solar_forecast_today_kwh": 8.66,
-         "target_cutoff_soc": 98.0, "ac_charge_action": "DISABLED",
-         "exportable_surplus_kwh": 9.9, "export_target_watts": 3000, "arbitrage_viable": True,
-         "estimated_savings_gbp": 9.9, "status": "DRY_RUN_SUCCESS"},
+        {
+            "timestamp": "2026-10-15T01:00:46+00:00",
+            "execution_pass": "PASS_1_MORNING",
+            "physical_soc": 41,
+            "virtual_soc": 36.0,
+            "solar_forecast_today_kwh": 8.66,
+            "target_cutoff_soc": 36.0,
+            "ac_charge_action": "ENABLED",
+            "exportable_surplus_kwh": 0,
+            "export_target_watts": 0,
+            "arbitrage_viable": True,
+            "estimated_savings_gbp": 0.3,
+            "status": "DRY_RUN_SUCCESS",
+        },
+        {
+            "timestamp": "2026-10-15T14:30:46+00:00",
+            "execution_pass": "PASS_2_EVENING",
+            "physical_soc": 99,
+            "virtual_soc": 99.0,
+            "solar_forecast_today_kwh": 8.66,
+            "target_cutoff_soc": 99.0,
+            "ac_charge_action": "DISABLED",
+            "exportable_surplus_kwh": 6.22,
+            "export_target_watts": 2072,
+            "arbitrage_viable": True,
+            "estimated_savings_gbp": 0.65,
+            "status": "CALIBRATED_DRY_RUN_SUCCESS",
+        },
+        {
+            "timestamp": "2026-10-14T14:30:46+00:00",
+            "execution_pass": "PASS_2_EVENING",
+            "physical_soc": 98,
+            "virtual_soc": 98.0,
+            "solar_forecast_today_kwh": 8.66,
+            "target_cutoff_soc": 98.0,
+            "ac_charge_action": "DISABLED",
+            "exportable_surplus_kwh": 9.9,
+            "export_target_watts": 3000,
+            "arbitrage_viable": True,
+            "estimated_savings_gbp": 9.9,
+            "status": "DRY_RUN_SUCCESS",
+        },
     ]
     for row in rows:
         ldb.write("history", row)
@@ -86,6 +128,7 @@ def lines_of(path):
 
 
 # --- 1. zero-order-hold energy integration --------------------------------------
+
 
 def test_constant_load_integrates_to_energy():
     # 1000 W held for a full hour -> 1.0 kWh, with one state change plus tail.
@@ -160,17 +203,13 @@ def test_integrate_kwh_head_gap_held_seconds_policy():
     end = utc(2026, 10, 15, 16, 30)
 
     # 30-min uncovered head gap followed by dense 5-min samples -> 1800s held, 0.5 kWh.
-    dense_late = [
-        (utc(2026, 10, 15, 16, m), 1000.0) for m in range(0, 30, 5)
-    ]
+    dense_late = [(utc(2026, 10, 15, 16, m), 1000.0) for m in range(0, 30, 5)]
     kwh, held = t.integrate_kwh(dense_late, start, end)
     assert kwh == pytest.approx(0.5, abs=0.001)
     assert held == 1800.0
 
     # 5-min uncovered head offset followed by dense 5-min samples -> 0s held.
-    dense_near = [
-        (start + datetime.timedelta(minutes=m), 1000.0) for m in range(5, 60, 5)
-    ]
+    dense_near = [(start + datetime.timedelta(minutes=m), 1000.0) for m in range(5, 60, 5)]
     kwh2, held2 = t.integrate_kwh(dense_near, start, end)
     assert kwh2 == pytest.approx(55.0 / 60.0, abs=0.001)
     assert held2 == 0.0
@@ -178,19 +217,24 @@ def test_integrate_kwh_head_gap_held_seconds_policy():
 
 # --- 2. SoC history lookups ------------------------------------------------------
 
+
 def test_soc_history_lookups():
-    soc = [(utc(2026, 10, 15, 12, 0), 80.0), (utc(2026, 10, 15, 15, 0), 95.0),
-           (utc(2026, 10, 15, 16, 30), 90.0), (utc(2026, 10, 15, 18, 0), 60.0)]
+    soc = [
+        (utc(2026, 10, 15, 12, 0), 80.0),
+        (utc(2026, 10, 15, 15, 0), 95.0),
+        (utc(2026, 10, 15, 16, 30), 90.0),
+        (utc(2026, 10, 15, 18, 0), 60.0),
+    ]
     at_1530 = t.value_at(soc, utc(2026, 10, 15, 15, 30))
     assert at_1530 == 95.0, "value at 15:30 = last sample at/before (95.0)"
-    assert t.min_value_between(soc, utc(2026, 10, 15, 16, 0),
-                               utc(2026, 10, 16, 2, 0)) == 60.0, \
+    assert t.min_value_between(soc, utc(2026, 10, 15, 16, 0), utc(2026, 10, 16, 2, 0)) == 60.0, (
         "min SoC 16:00-02:00 = 60.0"
-    assert t.value_at(soc, utc(2026, 10, 15, 11, 0)) is None, \
-        "nothing before first sample -> None"
+    )
+    assert t.value_at(soc, utc(2026, 10, 15, 11, 0)) is None, "nothing before first sample -> None"
 
 
 # --- 3. tariff tier across the 19 Oct Flux change --------------------------------
+
 
 def test_tariff_tier_across_the_flux_change():
     pre = t.tariff_for(datetime.date(2026, 10, 18))
@@ -201,6 +245,7 @@ def test_tariff_tier_across_the_flux_change():
 
 # --- 4. trial floor and breach detection -----------------------------------------
 
+
 def test_trial_floor_and_breach_detection():
     assert t.TRIAL_FLOOR_PERCENT == 20.0, "trial floor constant is 20.0"
     assert t.TRIAL_FLOOR_PERCENT > 19.9, "19.9% counts as a breach"
@@ -209,12 +254,13 @@ def test_trial_floor_and_breach_detection():
 
 # --- 5. expectation parsing from the optimizer history CSV -----------------------
 
+
 def test_expectation_parsing_from_the_history_csv(history_csv):
     p1, p2 = t.read_expectations(datetime.date(2026, 10, 15))
-    assert p1 is not None and p1["ac_charge_action"] == "ENABLED", \
-        "Pass 1 row found for 15 Oct"
-    assert p2 is not None and t.fnum(p2, "exportable_surplus_kwh") == 6.22, \
+    assert p1 is not None and p1["ac_charge_action"] == "ENABLED", "Pass 1 row found for 15 Oct"
+    assert p2 is not None and t.fnum(p2, "exportable_surplus_kwh") == 6.22, (
         "Pass 2 row is 15 Oct, not the newer 14 Oct row"
+    )
     assert t.fnum(p1, "does_not_exist") is None, "fnum returns None on missing key"
     p1_other, p2_other = t.read_expectations(datetime.date(2026, 10, 13))
     assert p1_other is None and p2_other is None, "day with no rows -> (None, None)"
@@ -222,29 +268,47 @@ def test_expectation_parsing_from_the_history_csv(history_csv):
 
 # --- 6. default operating day window ---------------------------------------------
 
+
 def test_the_operating_day_constants():
     assert t.DAY_START_HOUR == 2, "operating day starts at 02:00"
     assert t.PEAK_WINDOW == (16, 19), "peak window is 16:00-19:00"
 
 
-@pytest.mark.parametrize("when, expected, label", [
-    (datetime.datetime(2026, 10, 17, 8, 0, tzinfo=UTC), datetime.date(2026, 10, 16),
-     "at 08:00 on 17 Oct the last completed day is 16 Oct"),
-    (datetime.datetime(2026, 10, 16, 15, 0, tzinfo=UTC), datetime.date(2026, 10, 15),
-     "at 15:00 on 16 Oct the last completed day is 15 Oct"),
-    # P-70: 01:00Z on 17 Oct is 02:00 BST, i.e. exactly on the boundary, so the 16 Oct
-    # operating day has just closed. The previous expectation (15 Oct) encoded the
-    # naive-UTC implementation that ignored the London conversion.
-    (datetime.datetime(2026, 10, 17, 1, 0, tzinfo=UTC), datetime.date(2026, 10, 16),
-     "at 01:00Z on 17 Oct (02:00 BST, window just closed) last completed day is 16 Oct"),
-    (datetime.datetime(2026, 10, 17, 3, 0, tzinfo=UTC), datetime.date(2026, 10, 16),
-     "at 03:00 on 17 Oct the day that just closed is 16 Oct"),
-], ids=lambda v: v.isoformat() if isinstance(v, datetime.datetime) else "")
+@pytest.mark.parametrize(
+    "when, expected, label",
+    [
+        (
+            datetime.datetime(2026, 10, 17, 8, 0, tzinfo=UTC),
+            datetime.date(2026, 10, 16),
+            "at 08:00 on 17 Oct the last completed day is 16 Oct",
+        ),
+        (
+            datetime.datetime(2026, 10, 16, 15, 0, tzinfo=UTC),
+            datetime.date(2026, 10, 15),
+            "at 15:00 on 16 Oct the last completed day is 15 Oct",
+        ),
+        # P-70: 01:00Z on 17 Oct is 02:00 BST, i.e. exactly on the boundary, so the 16 Oct
+        # operating day has just closed. The previous expectation (15 Oct) encoded the
+        # naive-UTC implementation that ignored the London conversion.
+        (
+            datetime.datetime(2026, 10, 17, 1, 0, tzinfo=UTC),
+            datetime.date(2026, 10, 16),
+            "at 01:00Z on 17 Oct (02:00 BST, window just closed) last completed day is 16 Oct",
+        ),
+        (
+            datetime.datetime(2026, 10, 17, 3, 0, tzinfo=UTC),
+            datetime.date(2026, 10, 16),
+            "at 03:00 on 17 Oct the day that just closed is 16 Oct",
+        ),
+    ],
+    ids=lambda v: v.isoformat() if isinstance(v, datetime.datetime) else "",
+)
 def test_default_operating_day_boundaries(when, expected, label):
     assert t.default_operating_day(when) == expected, label
 
 
 # --- 12a. the trial CSV schema guard ---------------------------------------------
+
 
 def test_two_appends_land_as_two_store_rows(trial_csv):
     """TASK-55: there is no CSV header to write once, so the property that survives is
@@ -252,25 +316,25 @@ def test_two_appends_land_as_two_store_rows(trial_csv):
     t.append_row({"operating_day": "2026-10-16", "actual_solar_kwh": "12.92"})
     t.append_row({"operating_day": "2026-10-17", "actual_solar_kwh": "11.0"})
     rows = {r["operating_day"]: r for r in t._rows_from_store()}
-    assert sorted(rows) == ["2026-10-16", "2026-10-17"], \
-        "two appends are two rows, one per operating day"
-    assert rows["2026-10-16"]["actual_solar_kwh"] == 12.92, \
-        "the first row keeps the value it was given"
-    assert rows["2026-10-17"]["actual_solar_kwh"] == 11.0, \
-        "the second row keeps the value it was given"
+    assert sorted(rows) == ["2026-10-16", "2026-10-17"], "two appends are two rows, one per operating day"
+    assert rows["2026-10-16"]["actual_solar_kwh"] == 12.92, "the first row keeps the value it was given"
+    assert rows["2026-10-17"]["actual_solar_kwh"] == 11.0, "the second row keeps the value it was given"
 
 
 # --- 12c/12d. daily reporting from a stored row ----------------------------------
+
 
 def test_report_logged_day_reports_the_stored_numbers(trial_csv, capsys):
     t.append_row(STORED_ROW)
     found = t.report_logged_day(datetime.date(2026, 10, 16))
     out = capsys.readouterr().out
     assert found is True, "report_logged_day finds a stored day"
-    assert "operating day 2026-10-16" in out and "nothing to do" not in out, \
+    assert "operating day 2026-10-16" in out and "nothing to do" not in out, (
         "it prints the day's report, not 'nothing to do'"
-    assert "8.66 kWh vs actual 12.92 kWh" in out and "min 32.0% vs floor 20.0%" in out, \
+    )
+    assert "8.66 kWh vs actual 12.92 kWh" in out and "min 32.0% vs floor 20.0%" in out, (
         "the stored numbers are what gets printed"
+    )
     # Regression: the stored row carries floor_breach as the string "False", which is
     # truthy - this once printed a false floor BREACH.
     assert "-> ok" in out and "BREACH" not in out, "stored 'False' renders as ok, not BREACH"
@@ -281,8 +345,9 @@ def test_re_reporting_says_the_consumption_is_not_stored(trial_csv, capsys):
     t.append_row(STORED_ROW)
     t.report_logged_day(datetime.date(2026, 10, 16))
     out = capsys.readouterr().out
-    assert "consumption not stored in this row" in out, \
+    assert "consumption not stored in this row" in out, (
         "re-reporting says so rather than showing a blank consumption figure"
+    )
 
 
 def test_an_unlogged_day_reports_false(trial_csv, capsys):
@@ -297,14 +362,17 @@ def test_a_genuine_breach_is_still_flagged(trial_csv, capsys):
     breach["operating_day"] = "2026-10-12"
     t.append_row(breach)
     t.report_logged_day(datetime.date(2026, 10, 12))
-    assert "-> BREACH" in capsys.readouterr().out, \
-        "a stored 'True' floor_breach still reports BREACH"
+    assert "-> BREACH" in capsys.readouterr().out, "a stored 'True' floor_breach still reports BREACH"
 
 
 def test_as_bool_handles_bools_and_strings():
-    assert (t.as_bool(True) is True and t.as_bool("True") is True
-            and t.as_bool("False") is False and t.as_bool(False) is False
-            and t.as_bool("") is False), "as_bool handles real bools and strings alike"
+    assert (
+        t.as_bool(True) is True
+        and t.as_bool("True") is True
+        and t.as_bool("False") is False
+        and t.as_bool(False) is False
+        and t.as_bool("") is False
+    ), "as_bool handles real bools and strings alike"
 
 
 def test_a_re_measured_day_replaces_the_stored_row(trial_csv, capsys):
@@ -318,20 +386,18 @@ def test_a_re_measured_day_replaces_the_stored_row(trial_csv, capsys):
     t.append_row(newer)
     got = t.read_logged_row(datetime.date(2026, 10, 16))
     captured = capsys.readouterr()
-    assert got is not None and got["actual_solar_kwh"] == 9.99, \
-        "a re-measured day resolves to the newest measurement"
-    assert "2 rows for operating day 2026-10-16" not in captured.err, \
+    assert got is not None and got["actual_solar_kwh"] == 9.99, "a re-measured day resolves to the newest measurement"
+    assert "2 rows for operating day 2026-10-16" not in captured.err, (
         "the store cannot hold two rows for one day, so no duplicate is announced"
+    )
 
 
 # --- TASK-63 item 1: expected_soc_1530 column ------------------------------------
 
+
 def _seed_soc_series(day, values_by_hm):
     local = t.lpc.LONDON_TZ
-    return [
-        (datetime.datetime.combine(day, datetime.time(hh, mm), tzinfo=local), val)
-        for hh, mm, val in values_by_hm
-    ]
+    return [(datetime.datetime.combine(day, datetime.time(hh, mm), tzinfo=local), val) for hh, mm, val in values_by_hm]
 
 
 def test_evaluate_reads_expected_soc_1530_instead_of_virtual_soc(trial_csv, monkeypatch):
@@ -339,25 +405,29 @@ def test_evaluate_reads_expected_soc_1530_instead_of_virtual_soc(trial_csv, monk
 
     day = datetime.date(2026, 10, 20)
     local = t.lpc.LONDON_TZ
-    ldb.write("history", {
-        "timestamp": datetime.datetime.combine(day, datetime.time(2, 0), tzinfo=local).isoformat(),
-        "execution_pass": "PASS_1_MORNING",
-        "physical_soc": 41.0,
-        "virtual_soc": 41.0,
-        "expected_soc_1530": 58.4,
-        "solar_forecast_today_kwh": 10.0,
-        "target_cutoff_soc": 41.0,
-        "ac_charge_action": "DISABLED",
-        "exportable_surplus_kwh": 0.0,
-        "export_target_watts": 0,
-        "arbitrage_viable": True,
-        "estimated_savings_gbp": 0.5,
-        "status": "EXECUTED_SUCCESS",
-        "forecast_parser_version": str(t.lpc.FORECAST_PARSER_VERSION),
-    })
+    ldb.write(
+        "history",
+        {
+            "timestamp": datetime.datetime.combine(day, datetime.time(2, 0), tzinfo=local).isoformat(),
+            "execution_pass": "PASS_1_MORNING",
+            "physical_soc": 41.0,
+            "virtual_soc": 41.0,
+            "expected_soc_1530": 58.4,
+            "solar_forecast_today_kwh": 10.0,
+            "target_cutoff_soc": 41.0,
+            "ac_charge_action": "DISABLED",
+            "exportable_surplus_kwh": 0.0,
+            "export_target_watts": 0,
+            "arbitrage_viable": True,
+            "estimated_savings_gbp": 0.5,
+            "status": "EXECUTED_SUCCESS",
+            "forecast_parser_version": str(t.lpc.FORECAST_PARSER_VERSION),
+        },
+    )
 
     monkeypatch.setattr(
-        t, "fetch_history",
+        t,
+        "fetch_history",
         _healthy_ha_series(day, [(2, 0, 41.0), (15, 30, 60.0), (18, 0, 45.0)]),
     )
 
@@ -371,27 +441,31 @@ def test_evaluate_with_null_expected_soc_1530_yields_no_error_or_gate(trial_csv,
 
     day = datetime.date(2026, 10, 21)
     local = t.lpc.LONDON_TZ
-    ldb.write("history", {
-        "timestamp": datetime.datetime.combine(day, datetime.time(2, 0), tzinfo=local).isoformat(),
-        "execution_pass": "PASS_1_MORNING",
-        "physical_soc": 41.0,
-        "virtual_soc": 41.0,
-        "solar_forecast_today_kwh": 10.0,
-        "target_cutoff_soc": 41.0,
-        "ac_charge_action": "DISABLED",
-        "exportable_surplus_kwh": 0.0,
-        "export_target_watts": 0,
-        "arbitrage_viable": True,
-        "estimated_savings_gbp": 0.5,
-        "status": "EXECUTED_SUCCESS",
-        "forecast_parser_version": str(t.lpc.FORECAST_PARSER_VERSION),
-    })
+    ldb.write(
+        "history",
+        {
+            "timestamp": datetime.datetime.combine(day, datetime.time(2, 0), tzinfo=local).isoformat(),
+            "execution_pass": "PASS_1_MORNING",
+            "physical_soc": 41.0,
+            "virtual_soc": 41.0,
+            "solar_forecast_today_kwh": 10.0,
+            "target_cutoff_soc": 41.0,
+            "ac_charge_action": "DISABLED",
+            "exportable_surplus_kwh": 0.0,
+            "export_target_watts": 0,
+            "arbitrage_viable": True,
+            "estimated_savings_gbp": 0.5,
+            "status": "EXECUTED_SUCCESS",
+            "forecast_parser_version": str(t.lpc.FORECAST_PARSER_VERSION),
+        },
+    )
 
     # Actual 42.0 is within 5 pts of virtual_soc (41.0), so reading virtual_soc
     # would falsely pass the Stage 1 gate; NULL expected_soc_1530 must not.
     soc_samples = _seed_soc_series(day, [(2, 0, 41.0), (15, 30, 42.0), (18, 0, 35.0)])
     monkeypatch.setattr(
-        t, "fetch_history",
+        t,
+        "fetch_history",
         lambda env, entity, start, end: soc_samples if entity == t.ENTITY_SOC else [],
     )
 
@@ -409,13 +483,15 @@ def test_planner_record_carries_expected_soc_1530(tmp_path, monkeypatch):
     today = datetime.datetime.now(t.lpc.LONDON_TZ).date()
     monkeypatch.setattr(lpo, "PLAN_FILE", str(tmp_path / "plan.json"))
     monkeypatch.setattr(lpo, "FORECAST_GROUPS_JSON", str(tmp_path / "no-groups.json"))
-    monkeypatch.setattr(lpo, "load_forecast_group", lambda *a, **k: ("EW", {
-        "entries": ["e1"], "forecast_scale": 1.0, "cap_w": None}))
+    monkeypatch.setattr(
+        lpo, "load_forecast_group", lambda *a, **k: ("EW", {"entries": ["e1"], "forecast_scale": 1.0, "cap_w": None})
+    )
     monkeypatch.setattr(lpo, "load_ha_env", lambda *a, **k: {"HA_URL": "http://ha.invalid", "HA_TOKEN": "t"})
     monkeypatch.setattr(lpo, "fetch_physical_soc", lambda env: 42.0)
     monkeypatch.setattr(lpo, "get_historical_load_profile", lambda env, days=7: {h: 0.4 for h in range(24)})
     monkeypatch.setattr(
-        lpo, "fetch_forecast_entries",
+        lpo,
+        "fetch_forecast_entries",
         lambda env: [("e1", {"wh_period": {f"{today.isoformat()}T{h:02d}:00:00+00:00": 900.0 for h in range(8, 17)}})],
     )
     monkeypatch.setattr(lpo, "update_ha_sensor", lambda *a, **k: True)
@@ -431,6 +507,7 @@ def test_planner_record_carries_expected_soc_1530(tmp_path, monkeypatch):
 
 
 # --- P-70: operating-day row selection and scheduled-pass preference ----------
+
 
 def _history_row(timestamp, execution_pass="PASS_1_MORNING", expected_soc_1530=60.0, **extra):
     row = {
@@ -469,7 +546,8 @@ def test_read_expectations_prefers_scheduled_pass1_over_replay(trial_csv, monkey
     assert captured.err == ""
 
     monkeypatch.setattr(
-        t, "fetch_history",
+        t,
+        "fetch_history",
         _healthy_ha_series(day, [(2, 0, 41.0), (15, 30, 62.0), (18, 0, 45.0)]),
     )
     graded = t.evaluate({}, day, events=[])
@@ -513,16 +591,22 @@ def test_read_expectations_pass2_tie_breaks_on_earliest(trial_csv, capsys):
     from luxpower import db as ldb
 
     day = datetime.date(2026, 11, 16)
-    ldb.write("history", _history_row(
-        "2026-11-16T16:30:00+00:00",
-        execution_pass="PASS_2_EVENING",
-        exportable_surplus_kwh=4.4,
-    ))
-    ldb.write("history", _history_row(
-        "2026-11-16T14:30:00+00:00",
-        execution_pass="PASS_2_EVENING",
-        exportable_surplus_kwh=2.2,
-    ))
+    ldb.write(
+        "history",
+        _history_row(
+            "2026-11-16T16:30:00+00:00",
+            execution_pass="PASS_2_EVENING",
+            exportable_surplus_kwh=4.4,
+        ),
+    )
+    ldb.write(
+        "history",
+        _history_row(
+            "2026-11-16T14:30:00+00:00",
+            execution_pass="PASS_2_EVENING",
+            exportable_surplus_kwh=2.2,
+        ),
+    )
 
     _, p2 = t.read_expectations(day)
     assert capsys.readouterr().err == ""
@@ -541,42 +625,49 @@ def test_load_ha_env_accepts_explicit_env_file(tmp_path, monkeypatch):
 
 # --- P-71: portal fault-window grading and FAULTED persistence split ----------
 
+
 def _seed_day_expectations(day):
     from luxpower import db as ldb
 
     local = t.lpc.LONDON_TZ
-    ldb.write("history", {
-        "timestamp": datetime.datetime.combine(day, datetime.time(2, 0), tzinfo=local).isoformat(),
-        "execution_pass": "PASS_1_MORNING",
-        "physical_soc": 21.0,
-        "virtual_soc": 21.0,
-        "expected_soc_1530": 44.4,
-        "solar_forecast_today_kwh": 10.0,
-        "target_cutoff_soc": 21.0,
-        "ac_charge_action": "DISABLED",
-        "exportable_surplus_kwh": 0.0,
-        "export_target_watts": 0,
-        "arbitrage_viable": True,
-        "estimated_savings_gbp": 0.50,
-        "expected_bill_delta_gbp": 1.25,
-        "status": "EXECUTED_SUCCESS",
-        "forecast_parser_version": str(t.lpc.FORECAST_PARSER_VERSION),
-    })
-    ldb.write("history", {
-        "timestamp": datetime.datetime.combine(day, datetime.time(15, 30), tzinfo=local).isoformat(),
-        "execution_pass": "PASS_2_EVENING",
-        "physical_soc": 20.0,
-        "virtual_soc": 44.4,
-        "solar_forecast_today_kwh": 10.0,
-        "target_cutoff_soc": 20.0,
-        "ac_charge_action": "DISABLED",
-        "exportable_surplus_kwh": 5.0,
-        "export_target_watts": 1500,
-        "arbitrage_viable": True,
-        "estimated_savings_gbp": 0.70,
-        "status": "EXECUTED_SUCCESS",
-        "forecast_parser_version": str(t.lpc.FORECAST_PARSER_VERSION),
-    })
+    ldb.write(
+        "history",
+        {
+            "timestamp": datetime.datetime.combine(day, datetime.time(2, 0), tzinfo=local).isoformat(),
+            "execution_pass": "PASS_1_MORNING",
+            "physical_soc": 21.0,
+            "virtual_soc": 21.0,
+            "expected_soc_1530": 44.4,
+            "solar_forecast_today_kwh": 10.0,
+            "target_cutoff_soc": 21.0,
+            "ac_charge_action": "DISABLED",
+            "exportable_surplus_kwh": 0.0,
+            "export_target_watts": 0,
+            "arbitrage_viable": True,
+            "estimated_savings_gbp": 0.50,
+            "expected_bill_delta_gbp": 1.25,
+            "status": "EXECUTED_SUCCESS",
+            "forecast_parser_version": str(t.lpc.FORECAST_PARSER_VERSION),
+        },
+    )
+    ldb.write(
+        "history",
+        {
+            "timestamp": datetime.datetime.combine(day, datetime.time(15, 30), tzinfo=local).isoformat(),
+            "execution_pass": "PASS_2_EVENING",
+            "physical_soc": 20.0,
+            "virtual_soc": 44.4,
+            "solar_forecast_today_kwh": 10.0,
+            "target_cutoff_soc": 20.0,
+            "ac_charge_action": "DISABLED",
+            "exportable_surplus_kwh": 5.0,
+            "export_target_watts": 1500,
+            "arbitrage_viable": True,
+            "estimated_savings_gbp": 0.70,
+            "status": "EXECUTED_SUCCESS",
+            "forecast_parser_version": str(t.lpc.FORECAST_PARSER_VERSION),
+        },
+    )
 
 
 def _mock_ha_series(day, soc_hm_vals):
@@ -613,7 +704,8 @@ def test_evaluate_faulted_day_stores_faulted_and_nulls_derived_fields(trial_csv,
     # 18 Nov SoC moved briefly during the 30 min gap between W000 faults, so
     # soc_liveness alone is MEASURED while the portal W000 overlap is ~23.5h.
     monkeypatch.setattr(
-        t, "fetch_history",
+        t,
+        "fetch_history",
         _mock_ha_series(day, [(0, 0, 21.0), (10, 51, 18.0), (11, 3, 19.0), (11, 12, 20.0), (18, 0, 20.0)]),
     )
     events = [
@@ -640,8 +732,7 @@ def test_evaluate_faulted_day_stores_faulted_and_nulls_derived_fields(trial_csv,
         assert rec["data_quality"] == "FAULTED"
         assert "W000 23.5h in day (#70471779, #71007422)" in rec["notes"]
         assert "SOC_UNSCORED" in rec["notes"]
-        for nulled in ("solar_err_pct", "soc_err_pts", "export_err_pct",
-                       "cash_err_gbp", "forecast_ok", "stage1_gate"):
+        for nulled in ("solar_err_pct", "soc_err_pts", "export_err_pct", "cash_err_gbp", "forecast_ok", "stage1_gate"):
             assert rec[nulled] is None, f"{nulled} must be null on a FAULTED day"
         assert rec["expected_solar_kwh"] == 10.0
         assert rec["actual_solar_kwh"] == 4.0
@@ -662,7 +753,8 @@ def test_evaluate_portal_error_fails_closed_as_faulted(trial_csv, monkeypatch):
     day = datetime.date(2026, 11, 18)
     _seed_day_expectations(day)
     monkeypatch.setattr(
-        t, "fetch_history",
+        t,
+        "fetch_history",
         _mock_ha_series(day, [(2, 0, 41.0), (15, 30, 45.0), (18, 0, 35.0)]),
     )
 
@@ -677,8 +769,7 @@ def test_evaluate_portal_error_fails_closed_as_faulted(trial_csv, monkeypatch):
     for rec in (row, stored):
         assert rec["data_quality"] == "FAULTED"
         assert "PORTAL_UNREADABLE: portal unreachable" in rec["notes"]
-        for nulled in ("solar_err_pct", "soc_err_pts", "export_err_pct",
-                       "cash_err_gbp", "forecast_ok", "stage1_gate"):
+        for nulled in ("solar_err_pct", "soc_err_pts", "export_err_pct", "cash_err_gbp", "forecast_ok", "stage1_gate"):
             assert rec[nulled] is None
         assert rec["actual_soc_1530"] == 45.0
         assert rec["actual_solar_kwh"] == 4.0
@@ -688,7 +779,8 @@ def test_evaluate_empty_events_changes_nothing(trial_csv, monkeypatch):
     day = datetime.date(2026, 10, 20)
     _seed_day_expectations(day)
     monkeypatch.setattr(
-        t, "fetch_history",
+        t,
+        "fetch_history",
         _mock_ha_series(day, [(2, 0, 41.0), (15, 30, 46.0), (18, 0, 35.0)]),
     )
 
@@ -707,6 +799,7 @@ def test_evaluate_empty_events_changes_nothing(trial_csv, monkeypatch):
 
 
 # --- #59: Europe/London windows and PEP 495 DST duration safety ----------------
+
 
 @pytest.mark.parametrize(
     ("day", "expected_hours"),
@@ -772,45 +865,80 @@ def test_evaluate_builds_london_bst_windows_even_under_utc_host(trial_csv, monke
 
 # --- #57: API_TIMEOUT_FALLBACK excluded and fallback-only days graded FAULTED --
 
-def _seed_history_row(day, hh, mm, execution_pass, status, *,
-                      physical_soc=41.0, expected_soc_1530=58.0,
-                      solar_forecast=10.0, savings=0.5, exportable=0.0):
+
+def _seed_history_row(
+    day,
+    hh,
+    mm,
+    execution_pass,
+    status,
+    *,
+    physical_soc=41.0,
+    expected_soc_1530=58.0,
+    solar_forecast=10.0,
+    savings=0.5,
+    exportable=0.0,
+):
     from luxpower import db as ldb
 
-    ldb.write("history", {
-        "timestamp": datetime.datetime.combine(
-            day, datetime.time(hh, mm), tzinfo=t.lpc.LONDON_TZ
-        ).isoformat(),
-        "execution_pass": execution_pass,
-        "physical_soc": physical_soc,
-        "virtual_soc": physical_soc,
-        "expected_soc_1530": expected_soc_1530,
-        "solar_forecast_today_kwh": solar_forecast,
-        "target_cutoff_soc": physical_soc,
-        "ac_charge_action": None if status == "API_TIMEOUT_FALLBACK" else "DISABLED",
-        "exportable_surplus_kwh": exportable,
-        "export_target_watts": None if status == "API_TIMEOUT_FALLBACK" else 0,
-        "arbitrage_viable": None if status == "API_TIMEOUT_FALLBACK" else True,
-        "estimated_savings_gbp": savings,
-        "status": status,
-        "forecast_parser_version": str(t.lpc.FORECAST_PARSER_VERSION),
-    })
+    ldb.write(
+        "history",
+        {
+            "timestamp": datetime.datetime.combine(day, datetime.time(hh, mm), tzinfo=t.lpc.LONDON_TZ).isoformat(),
+            "execution_pass": execution_pass,
+            "physical_soc": physical_soc,
+            "virtual_soc": physical_soc,
+            "expected_soc_1530": expected_soc_1530,
+            "solar_forecast_today_kwh": solar_forecast,
+            "target_cutoff_soc": physical_soc,
+            "ac_charge_action": None if status == "API_TIMEOUT_FALLBACK" else "DISABLED",
+            "exportable_surplus_kwh": exportable,
+            "export_target_watts": None if status == "API_TIMEOUT_FALLBACK" else 0,
+            "arbitrage_viable": None if status == "API_TIMEOUT_FALLBACK" else True,
+            "estimated_savings_gbp": savings,
+            "status": status,
+            "forecast_parser_version": str(t.lpc.FORECAST_PARSER_VERSION),
+        },
+    )
 
 
 def test_read_expectations_excludes_api_timeout_fallback_but_keeps_infeasible_forecast(trial_csv):
     day = datetime.date(2026, 11, 20)
     # Scheduled 02:00 PASS_1 timed out; retry at 02:15 succeeded with INFEASIBLE_FORECAST_DRY_RUN.
     _seed_history_row(
-        day, 2, 0, "PASS_1_MORNING", "API_TIMEOUT_FALLBACK",
-        physical_soc=None, expected_soc_1530=None, solar_forecast=None, savings=None, exportable=None,
+        day,
+        2,
+        0,
+        "PASS_1_MORNING",
+        "API_TIMEOUT_FALLBACK",
+        physical_soc=None,
+        expected_soc_1530=None,
+        solar_forecast=None,
+        savings=None,
+        exportable=None,
     )
     _seed_history_row(
-        day, 2, 15, "PASS_1_MORNING", "INFEASIBLE_FORECAST_DRY_RUN",
-        physical_soc=42.0, expected_soc_1530=55.0, solar_forecast=4.2, savings=0.1,
+        day,
+        2,
+        15,
+        "PASS_1_MORNING",
+        "INFEASIBLE_FORECAST_DRY_RUN",
+        physical_soc=42.0,
+        expected_soc_1530=55.0,
+        solar_forecast=4.2,
+        savings=0.1,
     )
     _seed_history_row(
-        day, 15, 30, "PASS_2_EVENING", "INFEASIBLE_FORECAST",
-        physical_soc=54.0, expected_soc_1530=54.0, solar_forecast=4.2, savings=0.0, exportable=0.0,
+        day,
+        15,
+        30,
+        "PASS_2_EVENING",
+        "INFEASIBLE_FORECAST",
+        physical_soc=54.0,
+        expected_soc_1530=54.0,
+        solar_forecast=4.2,
+        savings=0.0,
+        exportable=0.0,
     )
 
     p1, p2 = t.read_expectations(day)
@@ -823,19 +951,36 @@ def test_evaluate_grades_fallback_only_pass_as_faulted(trial_csv, monkeypatch, f
     day = datetime.date(2026, 11, 21)
     if fallback_pass == "PASS_1_MORNING":
         _seed_history_row(
-            day, 2, 0, "PASS_1_MORNING", "API_TIMEOUT_FALLBACK",
-            physical_soc=None, expected_soc_1530=None, solar_forecast=None, savings=None, exportable=None,
+            day,
+            2,
+            0,
+            "PASS_1_MORNING",
+            "API_TIMEOUT_FALLBACK",
+            physical_soc=None,
+            expected_soc_1530=None,
+            solar_forecast=None,
+            savings=None,
+            exportable=None,
         )
         _seed_history_row(day, 15, 30, "PASS_2_EVENING", "DRY_RUN_SUCCESS", exportable=3.0, savings=0.6)
     else:
         _seed_history_row(day, 2, 0, "PASS_1_MORNING", "DRY_RUN_SUCCESS", expected_soc_1530=58.0, savings=0.5)
         _seed_history_row(
-            day, 15, 30, "PASS_2_EVENING", "API_TIMEOUT_FALLBACK",
-            physical_soc=None, expected_soc_1530=None, solar_forecast=None, savings=None, exportable=None,
+            day,
+            15,
+            30,
+            "PASS_2_EVENING",
+            "API_TIMEOUT_FALLBACK",
+            physical_soc=None,
+            expected_soc_1530=None,
+            solar_forecast=None,
+            savings=None,
+            exportable=None,
         )
 
     monkeypatch.setattr(
-        t, "fetch_history",
+        t,
+        "fetch_history",
         _mock_ha_series(day, [(2, 0, 41.0), (15, 30, 58.0), (18, 0, 35.0)]),
     )
     row = t.evaluate({}, day, events=[])
@@ -857,7 +1002,8 @@ def test_evaluate_keeps_infeasible_forecast_day_measured(trial_csv, monkeypatch)
     _seed_history_row(day, 15, 30, "PASS_2_EVENING", "DRY_RUN_SUCCESS", exportable=2.0)
 
     monkeypatch.setattr(
-        t, "fetch_history",
+        t,
+        "fetch_history",
         _mock_ha_series(day, [(2, 0, 41.0), (15, 30, 57.0), (18, 0, 35.0)]),
     )
     row = t.evaluate({}, day, events=[])
@@ -868,6 +1014,7 @@ def test_evaluate_keeps_infeasible_forecast_day_measured(trial_csv, monkeypatch)
 
 
 # --- #58: empty required energy series and held home_consumption fault grading --
+
 
 def _dense_consumption_series(day, watts=500.0):
     """Dense 10-minute home_consumption samples across the full London day (0s held)."""
@@ -916,9 +1063,7 @@ def _healthy_ha_series(day, soc_hm_vals=None, *, overrides=None):
         t.ENTITY_IMPORT,
     ],
 )
-def test_evaluate_empty_required_energy_series_grades_faulted(
-    trial_csv, monkeypatch, empty_entity
-):
+def test_evaluate_empty_required_energy_series_grades_faulted(trial_csv, monkeypatch, empty_entity):
     day = datetime.date(2026, 11, 23)
     _seed_day_expectations(day)
     monkeypatch.setattr(t, "fetch_history", _healthy_ha_series(day, overrides={empty_entity: []}))
@@ -942,7 +1087,8 @@ def test_evaluate_held_home_consumption_grades_faulted(trial_csv, monkeypatch):
     # Single stuck 0 W sample for the entire 24h day -> 100% held >= threshold -> FAULTED.
     stuck_cons = [(datetime.datetime.combine(day, datetime.time(0, 0), tzinfo=local), 0.0)]
     monkeypatch.setattr(
-        t, "fetch_history",
+        t,
+        "fetch_history",
         _healthy_ha_series(day, overrides={t.ENTITY_CONSUMPTION: stuck_cons}),
     )
 
@@ -963,7 +1109,8 @@ def test_evaluate_healthy_long_held_solar_export_import_stay_measured(trial_csv,
         return datetime.datetime.combine(day, datetime.time(hh, mm), tzinfo=local)
 
     monkeypatch.setattr(
-        t, "fetch_history",
+        t,
+        "fetch_history",
         _healthy_ha_series(
             day,
             overrides={
@@ -985,6 +1132,7 @@ def test_evaluate_healthy_long_held_solar_export_import_stay_measured(trial_csv,
 
 
 # --- #85: 15:30 SoC checkpoint freshness via SQLite soc_history & value_at max_age -
+
 
 def test_value_at_optional_max_age_and_dst_safety():
     when = utc(2026, 10, 15, 15, 30)
@@ -1010,15 +1158,17 @@ def _seed_soc_history_polls(day, polls, db_path=None):
     rows = []
     for hh, mm, soc, quality, is_held in polls:
         ts = datetime.datetime.combine(day, datetime.time(hh, mm), tzinfo=local).astimezone(UTC)
-        rows.append({
-            "timestamp": ts.isoformat(timespec="seconds"),
-            "sample_source": "ha_sync",
-            "operating_day": day.isoformat(),
-            "inverter_sn": "2232005016",
-            "physical_soc": soc,
-            "is_held": is_held,
-            "data_quality": quality,
-        })
+        rows.append(
+            {
+                "timestamp": ts.isoformat(timespec="seconds"),
+                "sample_source": "ha_sync",
+                "operating_day": day.isoformat(),
+                "inverter_sn": "2232005016",
+                "physical_soc": soc,
+                "is_held": is_held,
+                "data_quality": quality,
+            }
+        )
     ldb.write("soc_history", rows, path=db_path)
 
 
@@ -1027,15 +1177,19 @@ def test_evaluate_1530_checkpoint_healthy_100pct_plateau_stays_measured(trial_cs
     day = datetime.date(2026, 11, 26)
     _seed_day_expectations(day)
     # Seed 2-min OK polls around 15:30 confirming BMS is live on the 100% plateau.
-    _seed_soc_history_polls(day, [
-        (13, 0, 100.0, "OK", 0),
-        (15, 26, 100.0, "OK", 0),
-        (15, 28, 100.0, "OK", 0),
-        (15, 30, 100.0, "OK", 0),
-    ])
+    _seed_soc_history_polls(
+        day,
+        [
+            (13, 0, 100.0, "OK", 0),
+            (15, 26, 100.0, "OK", 0),
+            (15, 28, 100.0, "OK", 0),
+            (15, 30, 100.0, "OK", 0),
+        ],
+    )
     # HA change-only recorder has last change at 13:00 (150 min before 15:30).
     monkeypatch.setattr(
-        t, "fetch_history",
+        t,
+        "fetch_history",
         _healthy_ha_series(day, [(2, 0, 41.0), (13, 0, 100.0), (17, 0, 60.0)]),
     )
     row = t.evaluate({}, day, events=[])
@@ -1048,13 +1202,17 @@ def test_evaluate_1530_checkpoint_stale_or_bms_down_in_soc_history_grades_faulte
     # Case 1: telemetry dies at 14:00 (90 min before 15:30) after normal morning.
     day1 = datetime.date(2026, 11, 27)
     _seed_day_expectations(day1)
-    _seed_soc_history_polls(day1, [
-        (2, 0, 41.0, "OK", 0),
-        (13, 0, 80.0, "OK", 0),
-        (14, 0, 88.0, "OK", 0),
-    ])
+    _seed_soc_history_polls(
+        day1,
+        [
+            (2, 0, 41.0, "OK", 0),
+            (13, 0, 80.0, "OK", 0),
+            (14, 0, 88.0, "OK", 0),
+        ],
+    )
     monkeypatch.setattr(
-        t, "fetch_history",
+        t,
+        "fetch_history",
         _healthy_ha_series(day1, [(2, 0, 41.0), (13, 0, 80.0), (14, 0, 88.0)]),
     )
     row1 = t.evaluate({}, day1, events=[])
@@ -1066,13 +1224,17 @@ def test_evaluate_1530_checkpoint_stale_or_bms_down_in_soc_history_grades_faulte
     # Case 2: soc_history polls at 15:28 are BMS_DOWN / is_held=1.
     day2 = datetime.date(2026, 11, 28)
     _seed_day_expectations(day2)
-    _seed_soc_history_polls(day2, [
-        (2, 0, 41.0, "OK", 0),
-        (14, 0, 88.0, "OK", 0),
-        (15, 28, 88.0, "BMS_DOWN", 1),
-    ])
+    _seed_soc_history_polls(
+        day2,
+        [
+            (2, 0, 41.0, "OK", 0),
+            (14, 0, 88.0, "OK", 0),
+            (15, 28, 88.0, "BMS_DOWN", 1),
+        ],
+    )
     monkeypatch.setattr(
-        t, "fetch_history",
+        t,
+        "fetch_history",
         _healthy_ha_series(day2, [(2, 0, 41.0), (14, 0, 88.0), (18, 0, 40.0)]),
     )
     row2 = t.evaluate({}, day2, events=[])
@@ -1090,25 +1252,29 @@ def test_evaluate_stamps_grading_version_and_expected_solar_raw_kwh(trial_csv, m
 
     day = datetime.date(2026, 11, 29)
     local = t.lpc.LONDON_TZ
-    ldb.write("history", {
-        "timestamp": datetime.datetime.combine(day, datetime.time(2, 0), tzinfo=local).isoformat(),
-        "execution_pass": "PASS_1_MORNING",
-        "physical_soc": 40.0,
-        "virtual_soc": 40.0,
-        "expected_soc_1530": 55.0,
-        "solar_forecast_today_kwh": 12.0,  # raw=10.0 * factor=1.2
-        "solar_calibration_factor": 1.2,
-        "target_cutoff_soc": 40.0,
-        "ac_charge_action": "DISABLED",
-        "exportable_surplus_kwh": 0.0,
-        "export_target_watts": 0,
-        "arbitrage_viable": True,
-        "estimated_savings_gbp": 0.5,
-        "status": "DRY_RUN_SUCCESS",
-        "forecast_parser_version": str(t.lpc.FORECAST_PARSER_VERSION),
-    })
+    ldb.write(
+        "history",
+        {
+            "timestamp": datetime.datetime.combine(day, datetime.time(2, 0), tzinfo=local).isoformat(),
+            "execution_pass": "PASS_1_MORNING",
+            "physical_soc": 40.0,
+            "virtual_soc": 40.0,
+            "expected_soc_1530": 55.0,
+            "solar_forecast_today_kwh": 12.0,  # raw=10.0 * factor=1.2
+            "solar_calibration_factor": 1.2,
+            "target_cutoff_soc": 40.0,
+            "ac_charge_action": "DISABLED",
+            "exportable_surplus_kwh": 0.0,
+            "export_target_watts": 0,
+            "arbitrage_viable": True,
+            "estimated_savings_gbp": 0.5,
+            "status": "DRY_RUN_SUCCESS",
+            "forecast_parser_version": str(t.lpc.FORECAST_PARSER_VERSION),
+        },
+    )
     monkeypatch.setattr(
-        t, "fetch_history",
+        t,
+        "fetch_history",
         _healthy_ha_series(day, [(2, 0, 40.0), (15, 30, 56.0), (18, 0, 35.0)]),
     )
     row = t.evaluate({}, day, events=[])
@@ -1131,26 +1297,30 @@ def test_evaluate_surfaces_non_measured_load_profile_source_in_notes(trial_csv, 
 
     day = datetime.date(2026, 11, 30)
     local = t.lpc.LONDON_TZ
-    ldb.write("history", {
-        "timestamp": datetime.datetime.combine(day, datetime.time(2, 0), tzinfo=local).isoformat(),
-        "execution_pass": "PASS_1_MORNING",
-        "physical_soc": 40.0,
-        "virtual_soc": 40.0,
-        "expected_soc_1530": 55.0,
-        "solar_forecast_today_kwh": 10.0,
-        "solar_calibration_factor": 1.0,
-        "target_cutoff_soc": 40.0,
-        "ac_charge_action": "DISABLED",
-        "exportable_surplus_kwh": 0.0,
-        "export_target_watts": 0,
-        "arbitrage_viable": True,
-        "estimated_savings_gbp": 0.5,
-        "status": "DRY_RUN_SUCCESS",
-        "forecast_parser_version": str(t.lpc.FORECAST_PARSER_VERSION),
-        "load_profile_source": "static_default",
-    })
+    ldb.write(
+        "history",
+        {
+            "timestamp": datetime.datetime.combine(day, datetime.time(2, 0), tzinfo=local).isoformat(),
+            "execution_pass": "PASS_1_MORNING",
+            "physical_soc": 40.0,
+            "virtual_soc": 40.0,
+            "expected_soc_1530": 55.0,
+            "solar_forecast_today_kwh": 10.0,
+            "solar_calibration_factor": 1.0,
+            "target_cutoff_soc": 40.0,
+            "ac_charge_action": "DISABLED",
+            "exportable_surplus_kwh": 0.0,
+            "export_target_watts": 0,
+            "arbitrage_viable": True,
+            "estimated_savings_gbp": 0.5,
+            "status": "DRY_RUN_SUCCESS",
+            "forecast_parser_version": str(t.lpc.FORECAST_PARSER_VERSION),
+            "load_profile_source": "static_default",
+        },
+    )
     monkeypatch.setattr(
-        t, "fetch_history",
+        t,
+        "fetch_history",
         _healthy_ha_series(day, [(2, 0, 40.0), (15, 30, 56.0), (18, 0, 35.0)]),
     )
     row = t.evaluate({}, day, events=[])
@@ -1158,26 +1328,30 @@ def test_evaluate_surfaces_non_measured_load_profile_source_in_notes(trial_csv, 
 
     # Measured ha_history must not clutter notes with a fallback marker.
     day_ok = datetime.date(2026, 12, 1)
-    ldb.write("history", {
-        "timestamp": datetime.datetime.combine(day_ok, datetime.time(2, 0), tzinfo=local).isoformat(),
-        "execution_pass": "PASS_1_MORNING",
-        "physical_soc": 40.0,
-        "virtual_soc": 40.0,
-        "expected_soc_1530": 55.0,
-        "solar_forecast_today_kwh": 10.0,
-        "solar_calibration_factor": 1.0,
-        "target_cutoff_soc": 40.0,
-        "ac_charge_action": "DISABLED",
-        "exportable_surplus_kwh": 0.0,
-        "export_target_watts": 0,
-        "arbitrage_viable": True,
-        "estimated_savings_gbp": 0.5,
-        "status": "DRY_RUN_SUCCESS",
-        "forecast_parser_version": str(t.lpc.FORECAST_PARSER_VERSION),
-        "load_profile_source": "ha_history",
-    })
+    ldb.write(
+        "history",
+        {
+            "timestamp": datetime.datetime.combine(day_ok, datetime.time(2, 0), tzinfo=local).isoformat(),
+            "execution_pass": "PASS_1_MORNING",
+            "physical_soc": 40.0,
+            "virtual_soc": 40.0,
+            "expected_soc_1530": 55.0,
+            "solar_forecast_today_kwh": 10.0,
+            "solar_calibration_factor": 1.0,
+            "target_cutoff_soc": 40.0,
+            "ac_charge_action": "DISABLED",
+            "exportable_surplus_kwh": 0.0,
+            "export_target_watts": 0,
+            "arbitrage_viable": True,
+            "estimated_savings_gbp": 0.5,
+            "status": "DRY_RUN_SUCCESS",
+            "forecast_parser_version": str(t.lpc.FORECAST_PARSER_VERSION),
+            "load_profile_source": "ha_history",
+        },
+    )
     monkeypatch.setattr(
-        t, "fetch_history",
+        t,
+        "fetch_history",
         _healthy_ha_series(day_ok, [(2, 0, 40.0), (15, 30, 56.0), (18, 0, 35.0)]),
     )
     row_ok = t.evaluate({}, day_ok, events=[])
@@ -1185,42 +1359,49 @@ def test_evaluate_surfaces_non_measured_load_profile_source_in_notes(trial_csv, 
 
     # PASS_1 measured + PASS_2 partial fallback -> surfaces PASS_2 fallback tag in notes.
     day_p2 = datetime.date(2026, 12, 2)
-    ldb.write("history", {
-        "timestamp": datetime.datetime.combine(day_p2, datetime.time(2, 0), tzinfo=local).isoformat(),
-        "execution_pass": "PASS_1_MORNING",
-        "physical_soc": 40.0,
-        "virtual_soc": 40.0,
-        "expected_soc_1530": 55.0,
-        "solar_forecast_today_kwh": 10.0,
-        "solar_calibration_factor": 1.0,
-        "target_cutoff_soc": 40.0,
-        "ac_charge_action": "DISABLED",
-        "exportable_surplus_kwh": 0.0,
-        "export_target_watts": 0,
-        "arbitrage_viable": True,
-        "estimated_savings_gbp": 0.5,
-        "status": "DRY_RUN_SUCCESS",
-        "forecast_parser_version": str(t.lpc.FORECAST_PARSER_VERSION),
-        "load_profile_source": "ha_history",
-    })
-    ldb.write("history", {
-        "timestamp": datetime.datetime.combine(day_p2, datetime.time(15, 30), tzinfo=local).isoformat(),
-        "execution_pass": "PASS_2_EVENING",
-        "physical_soc": 56.0,
-        "virtual_soc": 55.0,
-        "solar_forecast_today_kwh": 10.0,
-        "target_cutoff_soc": None,
-        "ac_charge_action": "DISABLED",
-        "exportable_surplus_kwh": 1.0,
-        "export_target_watts": 333,
-        "arbitrage_viable": True,
-        "estimated_savings_gbp": 0.1,
-        "status": "DRY_RUN_SUCCESS",
-        "forecast_parser_version": str(t.lpc.FORECAST_PARSER_VERSION),
-        "load_profile_source": "ha_partial_default",
-    })
+    ldb.write(
+        "history",
+        {
+            "timestamp": datetime.datetime.combine(day_p2, datetime.time(2, 0), tzinfo=local).isoformat(),
+            "execution_pass": "PASS_1_MORNING",
+            "physical_soc": 40.0,
+            "virtual_soc": 40.0,
+            "expected_soc_1530": 55.0,
+            "solar_forecast_today_kwh": 10.0,
+            "solar_calibration_factor": 1.0,
+            "target_cutoff_soc": 40.0,
+            "ac_charge_action": "DISABLED",
+            "exportable_surplus_kwh": 0.0,
+            "export_target_watts": 0,
+            "arbitrage_viable": True,
+            "estimated_savings_gbp": 0.5,
+            "status": "DRY_RUN_SUCCESS",
+            "forecast_parser_version": str(t.lpc.FORECAST_PARSER_VERSION),
+            "load_profile_source": "ha_history",
+        },
+    )
+    ldb.write(
+        "history",
+        {
+            "timestamp": datetime.datetime.combine(day_p2, datetime.time(15, 30), tzinfo=local).isoformat(),
+            "execution_pass": "PASS_2_EVENING",
+            "physical_soc": 56.0,
+            "virtual_soc": 55.0,
+            "solar_forecast_today_kwh": 10.0,
+            "target_cutoff_soc": None,
+            "ac_charge_action": "DISABLED",
+            "exportable_surplus_kwh": 1.0,
+            "export_target_watts": 333,
+            "arbitrage_viable": True,
+            "estimated_savings_gbp": 0.1,
+            "status": "DRY_RUN_SUCCESS",
+            "forecast_parser_version": str(t.lpc.FORECAST_PARSER_VERSION),
+            "load_profile_source": "ha_partial_default",
+        },
+    )
     monkeypatch.setattr(
-        t, "fetch_history",
+        t,
+        "fetch_history",
         _healthy_ha_series(day_p2, [(2, 0, 40.0), (15, 30, 56.0), (18, 0, 35.0)]),
     )
     row_p2 = t.evaluate({}, day_p2, events=[])
@@ -1228,6 +1409,7 @@ def test_evaluate_surfaces_non_measured_load_profile_source_in_notes(trial_csv, 
 
 
 # --- Wave 2C: #67 (cash metric alignment), #82 (ok/considered), #83 (log keys) ---
+
 
 def test_expected_arbitrage_cash_eliminates_p1_p2_double_count_and_double_eta(trial_csv, monkeypatch):
     """#67: trial_log and post_analysis agree on raw & effective cash without P1+P2 double-count or double ETA_DISCHARGE."""
@@ -1237,39 +1419,45 @@ def test_expected_arbitrage_cash_eliminates_p1_p2_double_count_and_double_eta(tr
     day = datetime.date(2026, 10, 15)  # pre-Oct 19 tariff: export=29.005p, import_offpeak=14.608p
     local = t.lpc.LONDON_TZ
     # Seed P1=0.50, P2=0.70 with exportable_surplus_kwh=5.63, eval_soc=99.0 -> floor=70% -> eff_export=2.668 kWh AC.
-    ldb.write("history", {
-        "timestamp": datetime.datetime.combine(day, datetime.time(2, 0), tzinfo=local).isoformat(),
-        "execution_pass": "PASS_1_MORNING",
-        "physical_soc": 40.0,
-        "virtual_soc": 40.0,
-        "expected_soc_1530": 99.0,
-        "solar_forecast_today_kwh": 12.0,
-        "solar_calibration_factor": 1.0,
-        "target_cutoff_soc": 40.0,
-        "ac_charge_action": "ENABLED",
-        "exportable_surplus_kwh": 0.0,
-        "export_target_watts": 0,
-        "arbitrage_viable": True,
-        "estimated_savings_gbp": 0.50,
-        "expected_bill_delta_gbp": 1.50,
-        "status": "DRY_RUN_SUCCESS",
-        "forecast_parser_version": str(t.lpc.FORECAST_PARSER_VERSION),
-    })
-    ldb.write("history", {
-        "timestamp": datetime.datetime.combine(day, datetime.time(15, 30), tzinfo=local).isoformat(),
-        "execution_pass": "PASS_2_EVENING",
-        "physical_soc": 99.0,
-        "virtual_soc": 99.0,
-        "solar_forecast_today_kwh": 12.0,
-        "target_cutoff_soc": None,
-        "ac_charge_action": "DISABLED",
-        "exportable_surplus_kwh": 5.63,
-        "export_target_watts": 1876,
-        "arbitrage_viable": True,
-        "estimated_savings_gbp": 0.70,
-        "status": "DRY_RUN_SUCCESS",
-        "forecast_parser_version": str(t.lpc.FORECAST_PARSER_VERSION),
-    })
+    ldb.write(
+        "history",
+        {
+            "timestamp": datetime.datetime.combine(day, datetime.time(2, 0), tzinfo=local).isoformat(),
+            "execution_pass": "PASS_1_MORNING",
+            "physical_soc": 40.0,
+            "virtual_soc": 40.0,
+            "expected_soc_1530": 99.0,
+            "solar_forecast_today_kwh": 12.0,
+            "solar_calibration_factor": 1.0,
+            "target_cutoff_soc": 40.0,
+            "ac_charge_action": "ENABLED",
+            "exportable_surplus_kwh": 0.0,
+            "export_target_watts": 0,
+            "arbitrage_viable": True,
+            "estimated_savings_gbp": 0.50,
+            "expected_bill_delta_gbp": 1.50,
+            "status": "DRY_RUN_SUCCESS",
+            "forecast_parser_version": str(t.lpc.FORECAST_PARSER_VERSION),
+        },
+    )
+    ldb.write(
+        "history",
+        {
+            "timestamp": datetime.datetime.combine(day, datetime.time(15, 30), tzinfo=local).isoformat(),
+            "execution_pass": "PASS_2_EVENING",
+            "physical_soc": 99.0,
+            "virtual_soc": 99.0,
+            "solar_forecast_today_kwh": 12.0,
+            "target_cutoff_soc": None,
+            "ac_charge_action": "DISABLED",
+            "exportable_surplus_kwh": 5.63,
+            "export_target_watts": 1876,
+            "arbitrage_viable": True,
+            "estimated_savings_gbp": 0.70,
+            "status": "DRY_RUN_SUCCESS",
+            "forecast_parser_version": str(t.lpc.FORECAST_PARSER_VERSION),
+        },
+    )
 
     fetch = _healthy_ha_series(day, [(2, 0, 40.0), (15, 30, 99.0), (18, 0, 70.0)])
     monkeypatch.setattr(t, "fetch_history", fetch)
@@ -1301,23 +1489,26 @@ def test_report_stage1_gate_prints_ok_over_considered_and_main_logs_real_keys(tr
     local = t.lpc.LONDON_TZ
     days = [datetime.date(2026, 12, 5), datetime.date(2026, 12, 6)]
     for d in days:
-        ldb.write("history", {
-            "timestamp": datetime.datetime.combine(d, datetime.time(2, 0), tzinfo=local).isoformat(),
-            "execution_pass": "PASS_1_MORNING",
-            "physical_soc": 40.0,
-            "virtual_soc": 40.0,
-            "expected_soc_1530": 55.0,
-            "solar_forecast_today_kwh": 10.0,
-            "solar_calibration_factor": 1.0,
-            "target_cutoff_soc": 40.0,
-            "ac_charge_action": "DISABLED",
-            "exportable_surplus_kwh": 0.0,
-            "export_target_watts": 0,
-            "arbitrage_viable": True,
-            "estimated_savings_gbp": 0.50,
-            "status": "DRY_RUN_SUCCESS",
-            "forecast_parser_version": str(t.lpc.FORECAST_PARSER_VERSION),
-        })
+        ldb.write(
+            "history",
+            {
+                "timestamp": datetime.datetime.combine(d, datetime.time(2, 0), tzinfo=local).isoformat(),
+                "execution_pass": "PASS_1_MORNING",
+                "physical_soc": 40.0,
+                "virtual_soc": 40.0,
+                "expected_soc_1530": 55.0,
+                "solar_forecast_today_kwh": 10.0,
+                "solar_calibration_factor": 1.0,
+                "target_cutoff_soc": 40.0,
+                "ac_charge_action": "DISABLED",
+                "exportable_surplus_kwh": 0.0,
+                "export_target_watts": 0,
+                "arbitrage_viable": True,
+                "estimated_savings_gbp": 0.50,
+                "status": "DRY_RUN_SUCCESS",
+                "forecast_parser_version": str(t.lpc.FORECAST_PARSER_VERSION),
+            },
+        )
 
     # Seed Day 1 via evaluate()
     monkeypatch.setattr(t, "fetch_history", _healthy_ha_series(days[0], [(2, 0, 40.0), (15, 30, 56.0), (18, 0, 35.0)]))
@@ -1358,6 +1549,7 @@ def test_report_stage1_gate_prints_ok_over_considered_and_main_logs_real_keys(tr
 def test_report_preserves_zero_export_and_zero_min_soc(capsys):
     """#176: 0.0 kWh planned export and 0.0% min_soc_evening must not be treated as blank/missing."""
     from luxpower import trial_log as tl
+
     row = {
         "expected_solar_kwh": 1.0,
         "actual_solar_kwh": 1.0,
@@ -1394,16 +1586,18 @@ def _seed_soc_history(day, points, *, data_quality="OK", is_held=0):
     rows = []
     for hh, mm, soc in points:
         ts_utc = datetime.datetime.combine(day, datetime.time(hh, mm), tzinfo=local).astimezone(datetime.UTC)
-        rows.append({
-            "timestamp": ts_utc.isoformat(timespec="seconds"),
-            "sample_source": "ha_sync",
-            "operating_day": t.lpc.operating_day_for(ts_utc).isoformat(),
-            "inverter_sn": "2232005016",
-            "physical_soc": float(soc),
-            "is_held": is_held,
-            "fresh_seconds": 120,
-            "data_quality": data_quality,
-        })
+        rows.append(
+            {
+                "timestamp": ts_utc.isoformat(timespec="seconds"),
+                "sample_source": "ha_sync",
+                "operating_day": t.lpc.operating_day_for(ts_utc).isoformat(),
+                "inverter_sn": "2232005016",
+                "physical_soc": float(soc),
+                "is_held": is_held,
+                "fresh_seconds": 120,
+                "data_quality": data_quality,
+            }
+        )
     t.ldb.write("soc_history", rows)
 
 

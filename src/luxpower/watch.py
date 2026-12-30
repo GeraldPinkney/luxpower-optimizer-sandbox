@@ -40,12 +40,14 @@ def portal_credentials(env_file=None):
 
 
 TIMEOUT = int(_portal.DEFAULT_EVENT_TIMEOUT_S)
-UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-      "(KHTML, like Gecko) HeadlessChrome/151.0 Safari/537.36")
+UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/151.0 Safari/537.36"
 
 MUTE_FILE = os.environ.get(
     "LUXPOWER_ALERT_MUTE",
-    os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), ".luxpower_alert_mute.json"))
+    os.path.join(
+        os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), ".luxpower_alert_mute.json"
+    ),
+)
 
 
 def event_key(e):
@@ -56,6 +58,7 @@ def event_key(e):
 def load_mutes():
     """The mute list, from the store (TASK-55: there is no mute file)."""
     from luxpower import db as _ldb
+
     return _ldb.mutes()
 
 
@@ -67,6 +70,7 @@ def save_mutes(mutes):
     dependency; `write` raises if the store does not take the row.
     """
     from luxpower import db as _ldb
+
     _ldb.write("mute", mutes)
 
 
@@ -99,16 +103,18 @@ def active_events(events):
         recovered = (e.get("renormalTime") or "").strip()
         status = (e.get("status") or "").strip().upper()
         if status == "OPEN" or (not recovered and status != "CLOSE"):
-            out.append({
-                "code": str(e.get("event") or "").strip(),
-                "key": event_key(e),
-                "message": f"{e.get('event', '')}: {e.get('eventText', '')}".strip(": "),
-                "level": e.get("eventTypeText", ""),
-                "start": e.get("startTime", ""),
-                "plant": e.get("plantName", ""),
-                "serialNum": e.get("serialNum", ""),
-                "status": status or "UNKNOWN",
-            })
+            out.append(
+                {
+                    "code": str(e.get("event") or "").strip(),
+                    "key": event_key(e),
+                    "message": f"{e.get('event', '')}: {e.get('eventText', '')}".strip(": "),
+                    "level": e.get("eventTypeText", ""),
+                    "start": e.get("startTime", ""),
+                    "plant": e.get("plantName", ""),
+                    "serialNum": e.get("serialNum", ""),
+                    "status": status or "UNKNOWN",
+                }
+            )
     return out
 
 
@@ -156,22 +162,30 @@ def main(portal_env_file=None):
         save_mutes(still_muted)
         for m in recovered:
             code, _, text = m["key"].partition("|")
-            lines.append(f"✅ LuxPower event recovered: {code} {text} "
-                         f"(muted {m.get('muted_at', 'unknown')}) — alerting live again.")
+            lines.append(
+                f"✅ LuxPower event recovered: {code} {text} "
+                f"(muted {m.get('muted_at', 'unknown')}) — alerting live again."
+            )
 
     muted_keys = {m["key"] for m in still_muted}
     reportable = [e for e in active if e["key"] not in muted_keys]
     if reportable:
         lines.append(f"⚠️ ACTIVE LuxPower event(s) — {len(reportable)} unrecovered:")
         for e in reportable:
-            lines.append(f"• [{e['level']}] {e['message']} | started {e['start']} | device {e['serialNum']} ({e['plant']})")
+            lines.append(
+                f"• [{e['level']}] {e['message']} | started {e['start']} | device {e['serialNum']} ({e['plant']})"
+            )
     if lines:
         print("\n".join(lines))
     # TASK-32: the run record, including the quiet runs - a paused job and a healthy
     # silent one look identical from the outside, and this is what tells them apart.
-    lpc.log_event("INFO" if not lines else "WARNING", "watch_run",
-                  active=len(active), reportable=len(reportable),
-                  muted=len(still_muted), recovered=len(recovered),
-                  alert='\n'.join(lines) or None)
+    lpc.log_event(
+        "INFO" if not lines else "WARNING",
+        "watch_run",
+        active=len(active),
+        reportable=len(reportable),
+        muted=len(still_muted),
+        recovered=len(recovered),
+        alert="\n".join(lines) or None,
+    )
     return 0
-

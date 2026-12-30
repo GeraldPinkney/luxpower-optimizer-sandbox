@@ -8,6 +8,7 @@ wrong: integrating instantaneous watts instead of energy (a 3 kW kettle for two 
 The clock and the timezone are injected, so these pass at any hour and on any host — the
 container runs GMT, where a Europe/London DST test would otherwise be meaningless.
 """
+
 import datetime
 from zoneinfo import ZoneInfo
 
@@ -86,7 +87,7 @@ def test_an_order_of_magnitude_outlier_does_not_move_the_median(monkeypatch):
 
 
 def test_a_sparse_hour_falls_back_but_the_others_keep_their_measurement(monkeypatch):
-    data = [(_at(1, 9, 0), 2000.0)]                       # one sample: not enough to integrate
+    data = [(_at(1, 9, 0), 2000.0)]  # one sample: not enough to integrate
     data += [(_at(1, 6, 0), 500.0), (_at(1, 6, 30), 500.0)]
     profile = _profile(monkeypatch, data)
     assert profile[9] == opt.DEFAULT_HOURLY_LOAD_KWH[9]
@@ -102,8 +103,7 @@ def test_a_sensor_spike_above_the_plausible_limit_is_dropped(monkeypatch, capsys
 
 @pytest.mark.parametrize("transition", [datetime.date(2026, 3, 29), datetime.date(2026, 10, 25)])
 def test_a_dst_changeover_day_still_yields_24_hours(monkeypatch, transition):
-    now = datetime.datetime.combine(transition + datetime.timedelta(days=1),
-                                    datetime.time(12), tzinfo=LONDON)
+    now = datetime.datetime.combine(transition + datetime.timedelta(days=1), datetime.time(12), tzinfo=LONDON)
     # UTC samples cover every real instant, including both folds of the repeated hour.
     start, end = lpc.window_bounds(transition, 0, 24, tz=LONDON)
     utc = datetime.UTC
@@ -175,8 +175,10 @@ def test_load_profile_return_detail_reports_provenance_and_logs_warnings(monkeyp
     assert src_part == "ha_partial_default"
     assert prof_part[10] == pytest.approx(1.0, abs=0.01)
     assert prof_part[11] == opt.DEFAULT_HOURLY_LOAD_KWH[11]
-    assert any(lvl == "WARNING" and ev == "load_profile_fallback" and f.get("source") == "ha_partial_default"
-               for lvl, ev, f in events)
+    assert any(
+        lvl == "WARNING" and ev == "load_profile_fallback" and f.get("source") == "ha_partial_default"
+        for lvl, ev, f in events
+    )
 
     # 3. Empty samples -> static_default + WARNING event.
     events.clear()
@@ -184,8 +186,10 @@ def test_load_profile_return_detail_reports_provenance_and_logs_warnings(monkeyp
     prof_empty, src_empty = opt.get_historical_load_profile({}, days=1, now=NOW, tz=LONDON, return_detail=True)
     assert src_empty == "static_default"
     assert prof_empty == dict(opt.DEFAULT_HOURLY_LOAD_KWH)
-    assert any(lvl == "WARNING" and ev == "load_profile_fallback" and f.get("source") == "static_default"
-               for lvl, ev, f in events)
+    assert any(
+        lvl == "WARNING" and ev == "load_profile_fallback" and f.get("source") == "static_default"
+        for lvl, ev, f in events
+    )
 
     # 4. HA exception -> static_default + WARNING event.
     events.clear()
@@ -193,8 +197,10 @@ def test_load_profile_return_detail_reports_provenance_and_logs_warnings(monkeyp
     prof_err, src_err = opt.get_historical_load_profile({}, days=1, now=NOW, tz=LONDON, return_detail=True)
     assert src_err == "static_default"
     assert prof_err == dict(opt.DEFAULT_HOURLY_LOAD_KWH)
-    assert any(lvl == "WARNING" and ev == "load_profile_fallback" and f.get("source") == "static_default"
-               for lvl, ev, f in events)
+    assert any(
+        lvl == "WARNING" and ev == "load_profile_fallback" and f.get("source") == "static_default"
+        for lvl, ev, f in events
+    )
 
     # 5. Insufficient samples (< 2 per hour across all 24h) -> static_default (not ha_partial_default) + WARNING event.
     events.clear()
@@ -202,13 +208,16 @@ def test_load_profile_return_detail_reports_provenance_and_logs_warnings(monkeyp
     prof_sparse, src_sparse = opt.get_historical_load_profile({}, days=1, now=NOW, tz=LONDON, return_detail=True)
     assert src_sparse == "static_default"
     assert prof_sparse == dict(opt.DEFAULT_HOURLY_LOAD_KWH)
-    assert any(lvl == "WARNING" and ev == "load_profile_fallback" and f.get("source") == "static_default"
-               for lvl, ev, f in events)
+    assert any(
+        lvl == "WARNING" and ev == "load_profile_fallback" and f.get("source") == "static_default"
+        for lvl, ev, f in events
+    )
 
 
 def test_load_profile_preserves_pre_window_zoh_sample(monkeypatch):
     """#174: a measured hour with a prior sample before w_start must carry forward ZOH into the head gap."""
     from luxpower import optimizer as lpo
+
     now = datetime.datetime(2026, 11, 17, 2, 0, tzinfo=datetime.UTC)
     day_prev = datetime.datetime(2026, 11, 16, 0, 0, tzinfo=datetime.UTC)
     # 09:50 UTC = 1000 W (pre-window), 10:30 UTC = 0 W, 10:45 UTC = 0 W.

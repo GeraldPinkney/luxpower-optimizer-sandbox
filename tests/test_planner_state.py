@@ -16,18 +16,19 @@ def tmp_db(tmp_path, monkeypatch):
     try:
         luxpower_db.ensure_schema(con)
     finally:
-        con.close()          # `with con:` only wraps a transaction, it does not close
+        con.close()  # `with con:` only wraps a transaction, it does not close
     return db_path
+
 
 def test_get_live_tariffs(monkeypatch):
     # Date before 2026-10-19
     res_before = luxpower_optimizer.get_live_tariffs(today=datetime.date(2026, 10, 18))
     assert res_before["schedule_tier"] == "PRE_OCT_19_2026"
-    
+
     # Date on/after 2026-10-19
     res_after = luxpower_optimizer.get_live_tariffs(today=datetime.date(2026, 10, 19))
     assert res_after["schedule_tier"] == "POST_OCT_19_2026"
-    
+
     # Environment variable overrides
     monkeypatch.setenv("IMPORT_TARIFF_OFFPEAK_P", "15.0")
     monkeypatch.setenv("IMPORT_TARIFF_PEAK_P", "20.0")
@@ -36,28 +37,30 @@ def test_get_live_tariffs(monkeypatch):
     assert res_override["import_offpeak_p"] == 15.0
     assert res_override["import_peak_p"] == 20.0
     assert res_override["export_peak_p"] == 25.0
-    
+
     # Non-numeric raises ValueError
     monkeypatch.setenv("IMPORT_TARIFF_OFFPEAK_P", "not-a-number")
     with pytest.raises(ValueError):
         luxpower_optimizer.get_live_tariffs()
+
 
 def test_per_run_py_backup_is_retired():
     """#118: create_timestamped_backup and optimizer.BACKUP_DIR are retired."""
     assert not hasattr(luxpower_optimizer, "create_timestamped_backup")
     assert not hasattr(luxpower_optimizer, "BACKUP_DIR")
 
+
 def test_virtual_state_roundtrip(tmp_db, capsys):
     res_empty = luxpower_optimizer.load_virtual_state()
     assert not res_empty
-    
+
     state = {
         "last_update": "2026-11-13T10:00:00",
         "pass": "TEST",
         "virtual_soc_end_of_day": 50.0,
         "last_calibration_drift_percent": 1.2,
         "last_calibration_event": True,
-        "target_cutoff_soc": 20.0
+        "target_cutoff_soc": 20.0,
     }
     luxpower_optimizer.save_virtual_state(state)
     loaded = luxpower_optimizer.load_virtual_state()
@@ -67,7 +70,7 @@ def test_virtual_state_roundtrip(tmp_db, capsys):
     assert loaded["last_calibration_drift_percent"] == 1.2
     assert loaded["last_calibration_event"] is True
     assert loaded["target_cutoff_soc"] == 20.0
-    
+
     # Unreadable store
     os.remove(tmp_db)
     with pytest.raises(RuntimeError):
@@ -75,24 +78,25 @@ def test_virtual_state_roundtrip(tmp_db, capsys):
     captured = capsys.readouterr()
     assert "Warning: Failed to save virtual state:" in captured.err
 
+
 def test_write_plan_artifact(tmp_path, capsys):
     plan = {"key": "value"}
     plan_file = tmp_path / "plan.json"
-    
+
     res = luxpower_optimizer.write_plan_artifact(plan, path=str(plan_file))
     assert res == str(plan_file)
     assert json.loads(plan_file.read_text()) == plan
-    
+
     # Leaves no temp file behind
     temp_files = [f for f in os.listdir(tmp_path) if f != "plan.json"]
     assert len(temp_files) == 0
-    
+
     # Second call replaces
     plan2 = {"key": "new_value"}
     res2 = luxpower_optimizer.write_plan_artifact(plan2, path=str(plan_file))
     assert res2 == str(plan_file)
     assert json.loads(plan_file.read_text()) == plan2
-    
+
     # A missing directory is created, not refused (atomic_write_json does the makedirs)
     nested = tmp_path / "missing_dir" / "plan.json"
     assert luxpower_optimizer.write_plan_artifact(plan, path=str(nested)) == str(nested)
@@ -105,6 +109,7 @@ def test_write_plan_artifact(tmp_path, capsys):
         luxpower_optimizer.write_plan_artifact(plan, path=str(blocker / "plan.json"))
     captured = capsys.readouterr()
     assert "Warning: failed to write plan artifact:" in captured.err
+
 
 def test_log_execution_csv(tmp_db):
     record = {
@@ -127,21 +132,21 @@ def test_log_execution_csv(tmp_db):
         "anchor_source": "PHYSICAL",
         "solar_calibration_factor": 1.0,
         "calibration_days": 7,
-        "feasible": True
+        "feasible": True,
     }
     luxpower_optimizer.log_execution_csv(record)
-    
+
     rows = luxpower_db.history_rows()
     assert len(rows) == 1
     assert rows[0]["execution_pass"] == "PASS_1"
-    
+
     # Update same run_id
     record["physical_soc"] = 60.0
     luxpower_optimizer.log_execution_csv(record)
     rows2 = luxpower_db.history_rows()
     assert len(rows2) == 1
     assert rows2[0]["physical_soc"] == 60.0
-    
+
     # Unknown keys are ignored: the record carries plan-only fields (solar_calibration_source)
     # that are not columns, so an upsert that raised here would break the planner.
     extra = dict(record, solar_calibration_source="trial_log")
@@ -151,41 +156,45 @@ def test_log_execution_csv(tmp_db):
     # But a row without a NOT NULL column must raise rather than land half-written.
     broken = dict(record)
     del broken["execution_pass"]
-    luxpower_optimizer.log_execution_csv(broken)   # nullable by design: no raise
+    luxpower_optimizer.log_execution_csv(broken)  # nullable by design: no raise
 
 
 def test_log_execution_csv_raises_when_the_store_cannot_be_written(tmp_path, monkeypatch):
     """The write contract is 'lands or raises'; silence would lose a pass silently."""
-    monkeypatch.setenv("LUXPOWER_DB", str(tmp_path))     # a directory, not a database
+    monkeypatch.setenv("LUXPOWER_DB", str(tmp_path))  # a directory, not a database
     with pytest.raises(RuntimeError):
-        luxpower_optimizer.log_execution_csv({"execution_pass": "PASS_1",
-                                              "physical_soc": 50.0})
+        luxpower_optimizer.log_execution_csv({"execution_pass": "PASS_1", "physical_soc": 50.0})
+
 
 def test_fetch_physical_soc(monkeypatch):
     env = {"HA_URL": "http://ha.local", "HA_TOKEN": "token"}
-    
+
     def mock_urlopen(req, *args, **kwargs):
         class MockResponse:
             def __init__(self, data):
                 self.data = data
+
             def read(self):
                 return json.dumps(self.data).encode()
+
             def __enter__(self):
                 return self
+
             def __exit__(self, *args):
                 pass
+
         return MockResponse(mock_urlopen.response_data)
-        
+
     monkeypatch.setattr("urllib.request.urlopen", mock_urlopen)
-    
+
     mock_urlopen.response_data = {"state": "68.4"}
     soc = luxpower_optimizer.fetch_physical_soc(env)
     assert soc == 68.4
-    
+
     mock_urlopen.response_data = {"other": "value"}
     with pytest.raises(ValueError, match="no state"):
         luxpower_optimizer.fetch_physical_soc(env)
-    
+
     mock_urlopen.response_data = {"state": "unknown"}
     with pytest.raises(ValueError):
         luxpower_optimizer.fetch_physical_soc(env)
@@ -249,10 +258,18 @@ def _stub_optimizer_io(monkeypatch, *, virtual_state, soc_result):
         "export_peak_p": 29.005,
     }
     monkeypatch.setattr(luxpower_optimizer, "load_ha_env", lambda: {"HA_URL": "http://ha.invalid", "HA_TOKEN": "tok"})
-    monkeypatch.setattr(luxpower_optimizer, "fetch_physical_soc", lambda env, **k: soc_result if k.get("return_detail") else soc_result[0])
+    monkeypatch.setattr(
+        luxpower_optimizer,
+        "fetch_physical_soc",
+        lambda env, **k: soc_result if k.get("return_detail") else soc_result[0],
+    )
     monkeypatch.setattr(luxpower_optimizer, "load_virtual_state", lambda: dict(virtual_state))
     monkeypatch.setattr(luxpower_optimizer, "get_live_tariffs", lambda *a, **k: dict(tariffs))
-    monkeypatch.setattr(luxpower_optimizer, "get_historical_load_profile", lambda *a, **k: (dict(load), "ha_history") if k.get("return_detail") else dict(load))
+    monkeypatch.setattr(
+        luxpower_optimizer,
+        "get_historical_load_profile",
+        lambda *a, **k: (dict(load), "ha_history") if k.get("return_detail") else dict(load),
+    )
     monkeypatch.setattr(luxpower_optimizer, "get_hourly_solar_forecast", lambda *a, **k: (dict(solar), {"entries": []}))
     monkeypatch.setattr(luxpower_optimizer, "solar_calibration_factor", lambda: (1.0, 0, "insufficient_days"))
     monkeypatch.setattr(luxpower_optimizer, "save_virtual_state", lambda st: captured.__setitem__("saved_state", st))
