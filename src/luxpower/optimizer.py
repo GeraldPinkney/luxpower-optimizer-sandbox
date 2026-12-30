@@ -511,8 +511,14 @@ def log_execution_csv(record):
     lpc.db_mirror_history(record)
 
 
-def fetch_physical_soc(ha_env):
-    """Observed battery SoC from Home Assistant (single read point, testable)."""
+def fetch_physical_soc(ha_env, *, return_detail=False):
+    """Observed battery SoC from Home Assistant (single read point, testable).
+
+    When `return_detail=True`, returns `(soc, anchor_source)` using HA's
+    `attributes.estimate` flag (published by `ha_sync` from `warningCode` bit 0).
+    Never infers staleness from `last_updated` alone due to HA change-only
+    recorder semantics on flat plateaus (#195).
+    """
     soc_req = urllib.request.Request(  # noqa: S310  # http/https URL from config or fixed endpoint
         f"{ha_env['HA_URL'].rstrip('/')}/api/states/sensor.luxpower_battery_soc",
         headers={"Authorization": "Bearer " + ha_env["HA_TOKEN"]}
@@ -521,7 +527,30 @@ def fetch_physical_soc(ha_env):
         payload = json.loads(res.read().decode())
     if "state" not in payload:
         raise ValueError("HA SoC response has no state")
-    return float(payload["state"])
+    soc = float(payload["state"])
+    if not return_detail:
+        return soc
+    attrs = payload.get("attributes")
+    is_estimated = isinstance(attrs, dict) and bool(attrs.get("estimate"))
+    anchor_source = (
+        _planner.ANCHOR_SOURCE_ESTIMATED_BMS_DOWN
+        if is_estimated
+        else _planner.ANCHOR_SOURCE_PHYSICAL
+    )
+    return soc, anchor_source
+
+
+def _fetch_physical_soc_for_run(ha_env):
+    """Fetch `(soc, anchor_source)` while tolerating bare-float test stubs (#195)."""
+    try:
+        res = fetch_physical_soc(ha_env, return_detail=True)
+    except TypeError as exc:
+        if "return_detail" not in str(exc):
+            raise
+        return float(fetch_physical_soc(ha_env)), _planner.ANCHOR_SOURCE_PHYSICAL
+    if isinstance(res, tuple) and len(res) == 2:
+        return float(res[0]), str(res[1])
+    return float(res), _planner.ANCHOR_SOURCE_PHYSICAL
 
 
 VALID_PASS_MODES: frozenset[str] = frozenset({"PASS_1_MORNING", "PASS_2_EVENING"})
@@ -758,7 +787,7 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True, now=None):
     virtual_state = load_virtual_state()
 
     try:
-        physical_soc = fetch_physical_soc(ha_env)
+        physical_soc, anchor_source = _fetch_physical_soc_for_run(ha_env)
     except Exception as e:  # noqa: BLE001  # boundary fallback/logging
         return _record_soc_fallback(ha_env, mode, timestamp, e)
 
@@ -793,6 +822,7 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True, now=None):
         "timestamp": timestamp,
         "code_version": lpc.code_version(),
         "physical_soc": physical_soc,
+        "anchor_source": anchor_source,
         "virtual_state": virtual_state,
         "previous_virtual_end_of_day": virtual_state.get("virtual_soc_end_of_day"),
         "import_offpeak_p": tariffs["import_offpeak_p"],
