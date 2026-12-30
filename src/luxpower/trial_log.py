@@ -423,7 +423,7 @@ def evaluate(env, day, force=False, events=None, *, return_gate=False):
     p1, p2, fallback_only_passes = _select_day_expectations(_history_rows(), day)
     tariffs = tariff_for(day)
 
-    soc_hist = fetch_history(env, ENTITY_SOC, solar_start, day_end)
+    soc_hist, soc_fallback_notes = _load_soc_series(env, day, solar_start, day_end)
     solar_hist = fetch_history(env, ENTITY_SOLAR, solar_start, day_end)
     cons_hist = fetch_history(env, ENTITY_CONSUMPTION, solar_start, day_end)
     exp_hist = fetch_history(env, ENTITY_EXPORT, solar_start, day_end)
@@ -543,6 +543,7 @@ def evaluate(env, day, force=False, events=None, *, return_gate=False):
         notes.append(TIMEOUT_FALLBACK_STATUS)
     if checkpoint_note:
         notes.append(checkpoint_note)
+    notes.extend(soc_fallback_notes)
     notes.extend(energy_notes)
     # #75: surface non-measured load-profile provenance in trial notes.
     seen_load_tags: list[str] = []
@@ -633,6 +634,56 @@ def as_bool(v):
 SOC_FROZEN_HOURS = 6.0
 SOC_CHECKPOINT_MAX_AGE = datetime.timedelta(minutes=30)
 HOME_CONSUMPTION_HOLD_FAULT_FRACTION = 0.50
+
+
+def _load_soc_series(
+    env: Any,
+    day: datetime.date,
+    solar_start: datetime.datetime,
+    day_end: datetime.datetime,
+    *,
+    db_path: str | None = None,
+) -> tuple[list[tuple[datetime.datetime, float]], list[str]]:
+    """Load SoC samples from HA history, falling back to SQLite `soc_history` when empty (#196).
+
+    Preserves BMS health provenance: only `data_quality == "OK"` and `is_held != 1`
+    store rows can produce a `MEASURED` sample series. Degraded (`BMS_DOWN` / held /
+    `UNKNOWN`) store-only rows stay non-`MEASURED` so they remain `FAULTED`.
+    """
+    soc_hist = fetch_history(env, ENTITY_SOC, solar_start, day_end)
+    if soc_hist:
+        return soc_hist, []
+
+    start_utc = solar_start.astimezone(datetime.UTC) if solar_start.tzinfo else solar_start
+    end_utc = day_end.astimezone(datetime.UTC) if day_end.tzinfo else day_end
+    rows = ldb.soc_history_rows(day - datetime.timedelta(days=1), path=db_path) + ldb.soc_history_rows(
+        day, path=db_path
+    )
+    if not rows:
+        return [], []
+
+    healthy: list[tuple[datetime.datetime, float]] = []
+    saw_unhealthy = False
+    for r in rows:
+        ts_utc = _parse_row_timestamp_utc(r)
+        if ts_utc is None or ts_utc < start_utc or ts_utc > end_utc:
+            continue
+        soc_val = fnum(r, "physical_soc")
+        if soc_val is None:
+            continue
+        quality = str(r.get("data_quality") or "").strip().upper()
+        is_held = r.get("is_held")
+        if quality == "OK" and is_held != 1:
+            healthy.append((ts_utc, soc_val))
+        else:
+            saw_unhealthy = True
+
+    if healthy:
+        healthy.sort(key=lambda item: item[0])
+        return healthy, ["SOC_FROM_STORE_FALLBACK"]
+    if saw_unhealthy:
+        return [], ["SOC_FROM_STORE_FALLBACK", "SOC_STORE_UNHEALTHY"]
+    return [], []
 
 
 def _check_soc_checkpoint_freshness(
