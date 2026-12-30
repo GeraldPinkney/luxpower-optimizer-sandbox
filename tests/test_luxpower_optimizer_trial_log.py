@@ -1387,3 +1387,68 @@ def test_report_preserves_zero_export_and_zero_min_soc(capsys):
     assert "Peak-window export predicted 0.0 kWh" in out
     assert "Evening SoC floor: UNKNOWN" not in out
     assert "min 0.0%" in out
+
+
+def _seed_soc_history(day, points, *, data_quality="OK", is_held=0):
+    local = t.lpc.LONDON_TZ
+    rows = []
+    for hh, mm, soc in points:
+        ts_utc = datetime.datetime.combine(day, datetime.time(hh, mm), tzinfo=local).astimezone(datetime.UTC)
+        rows.append({
+            "timestamp": ts_utc.isoformat(timespec="seconds"),
+            "sample_source": "ha_sync",
+            "operating_day": t.lpc.operating_day_for(ts_utc).isoformat(),
+            "inverter_sn": "2232005016",
+            "physical_soc": float(soc),
+            "is_held": is_held,
+            "fresh_seconds": 120,
+            "data_quality": data_quality,
+        })
+    t.ldb.write("soc_history", rows)
+
+
+def test_evaluate_falls_back_to_healthy_soc_history_when_ha_empty(trial_csv, monkeypatch):
+    """#196: empty HA SoC history falls back to healthy SQLite soc_history and grades MEASURED."""
+    day = datetime.date(2026, 11, 26)
+    _seed_day_expectations(day)
+    _seed_soc_history(day, [(1, 0, 42.0), (2, 0, 40.0), (15, 30, 56.0), (18, 0, 35.0)], data_quality="OK", is_held=0)
+    monkeypatch.setattr(t, "fetch_history", _healthy_ha_series(day, overrides={t.ENTITY_SOC: []}))
+
+    row = t.evaluate({}, day, events=[])
+    assert row["data_quality"] == "MEASURED"
+    assert row["actual_soc_1530"] == 56.0
+    assert row["min_soc_evening"] == 35.0
+    assert row["floor_breach"] is False
+    assert row["soc_err_pts"] is not None
+    assert row["forecast_ok"] is not None
+    assert "SOC_FROM_STORE_FALLBACK" in row["notes"]
+    assert row["soc_liveness"].startswith("MEASURED:")
+
+
+def test_evaluate_both_ha_and_soc_history_empty_stays_missing_faulted(trial_csv, monkeypatch):
+    """#196: when both HA and soc_history are empty, day remains MISSING/FAULTED."""
+    day = datetime.date(2026, 11, 27)
+    _seed_day_expectations(day)
+    monkeypatch.setattr(t, "fetch_history", _healthy_ha_series(day, overrides={t.ENTITY_SOC: []}))
+
+    row = t.evaluate({}, day, events=[])
+    assert row["data_quality"] == "FAULTED"
+    assert row["soc_liveness"].startswith("MISSING:")
+    assert "SOC_MISSING" in row["notes"]
+    assert row["soc_err_pts"] is None
+    assert row["forecast_ok"] is None
+
+
+def test_evaluate_store_only_bms_down_rows_stay_faulted(trial_csv, monkeypatch):
+    """#196: fallback soc_history rows marked BMS_DOWN/is_held=1 must never grade MEASURED."""
+    day = datetime.date(2026, 11, 28)
+    _seed_day_expectations(day)
+    _seed_soc_history(day, [(2, 0, 40.0), (15, 30, 56.0), (18, 0, 35.0)], data_quality="BMS_DOWN", is_held=1)
+    monkeypatch.setattr(t, "fetch_history", _healthy_ha_series(day, overrides={t.ENTITY_SOC: []}))
+
+    row = t.evaluate({}, day, events=[])
+    assert row["data_quality"] == "FAULTED"
+    assert row["soc_err_pts"] is None
+    assert row["forecast_ok"] is None
+    assert "SOC_FROM_STORE_FALLBACK" in row["notes"]
+    assert not row["soc_liveness"].startswith("MEASURED:")
