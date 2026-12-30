@@ -17,3 +17,10 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    ignore:
+      # Keep runtime image aligned with production Python 3.13 and CI matrix (3.12/3.13);
+      # digest and patch updates to 3.13-slim still come through.
+      - dependency-name: "python"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
