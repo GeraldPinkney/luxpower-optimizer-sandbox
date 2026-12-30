@@ -289,10 +289,11 @@ def main(argv=None):
             from luxpower import forecast_live_shadow as live_shadow
             print(live_shadow.run(env=env))
         except Exception as exc:  # noqa: BLE001  # boundary fallback/logging
-            # Keep the existing shadow job healthy, but surface experimental
-            # failures on its normal stdout delivery route.
+            # Surface live-shadow failures on stdout/logs and fail the job so
+            # job_runs/alerts record the lost operating-day capture (#194).
             print(f"LIVE SHADOW FAILED: {type(exc).__name__}: {exc}")
             lpc.log_event("ERROR", "live_shadow_failed",
                           error=f"{type(exc).__name__}: {exc}")
+            return 1
     return 0
 
