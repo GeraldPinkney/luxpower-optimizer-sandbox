@@ -699,6 +699,93 @@ _MIRRORS: dict[str, Callable[[sqlite3.Connection, Any], Any]] = {
 }
 
 
+def _schema_drift_hint(target: str, version: int, expected_ver: int) -> str:
+    return (
+        f"database at {target} is schema v{version}, expected v{expected_ver}; "
+        "run 'python3 -m luxpower.db migrate'"
+    )
+
+
+def _is_schema_operational_error(exc: BaseException) -> bool:
+    if not isinstance(exc, sqlite3.OperationalError):
+        return False
+    msg = str(exc).lower()
+    return (
+        "no column named" in msg
+        or "no such column" in msg
+        or "no such table" in msg
+    )
+
+
+def _mirror_with_reason(
+    kind: str,
+    payload: Any,
+    raw: str | None = None,
+    path: str | None = None,
+    *,
+    schema_version_expected: int | None = None,
+) -> tuple[bool, str]:
+    """Write one payload to the store, returning `(ok, reason)`."""
+    expected_ver = _mig.SCHEMA_VERSION if schema_version_expected is None else schema_version_expected
+    fn = _MIRRORS.get(kind)
+    if fn is None:
+        reason = f"unknown kind {kind!r}"
+        _conn.warn_once(f"db mirror: {reason}")
+        return False, reason
+    target = _conn.db_path(path)
+    if not os.path.exists(target):
+        reason = f"{target} does not exist; run `python3 -m luxpower.db migrate --create`"
+        _conn.warn_once(f"db mirror: {reason}")
+        return False, reason
+    try:
+        con = _conn.connect(target)
+    except sqlite3.Error as exc:
+        reason = f"cannot open {target}: {exc}"
+        _conn.warn_once(f"db mirror: {reason}")
+        return False, reason
+    version: int | None = None
+    try:
+        version = _mig.schema_version(con)
+        if version < 2:
+            reason = _schema_drift_hint(target, version, expected_ver)
+            _conn.warn_once(
+                f"db mirror: {reason}; mirroring skipped until it is migrated"
+            )
+            return False, reason
+        if version < expected_ver and kind in PHASE2:
+            # Additive upgrade window: the v2 database predates the phase-2 tables.
+            has = con.execute(
+                "select 1 from sqlite_master where type='table' and name=?",
+                (kind,),
+            ).fetchone()
+            if not has:
+                hint = _schema_drift_hint(target, version, expected_ver)
+                reason = f"{kind} needs schema v{expected_ver}; {hint}"
+                _conn.warn_once(f"db mirror: {reason}")
+                return False, reason
+        if kind == "audit":
+            inserted = insert_audit(con, payload, raw)
+            if not inserted:
+                con.rollback()
+                reason = "insert_audit inserted 0 rows"
+                _conn.warn_once(f"db mirror (audit): {reason}")
+                return False, reason
+        else:
+            fn(con, payload)
+        con.commit()
+        return True, ""
+    except (sqlite3.Error, ValueError) as exc:
+        con.rollback()
+        if version is not None and version != expected_ver and _is_schema_operational_error(exc):
+            reason = f"{exc} ({_schema_drift_hint(target, version, expected_ver)})"
+        else:
+            reason = str(exc)
+        _conn.warn_once(f"db mirror ({kind}): {reason}")
+        return False, reason
+    finally:
+        con.close()
+
+
 def mirror(
     kind: str,
     payload: Any,
@@ -713,55 +800,10 @@ def mirror(
     file as the authoritative copy. The store is the only writer now, so the gate is
     gone and `write()` below turns a False into a raise.
     """
-    expected_ver = _mig.SCHEMA_VERSION if schema_version_expected is None else schema_version_expected
-    fn = _MIRRORS.get(kind)
-    if fn is None:
-        _conn.warn_once(f"db mirror: unknown kind {kind!r}")
-        return False
-    target = _conn.db_path(path)
-    if not os.path.exists(target):
-        _conn.warn_once(
-            f"db mirror: {target} does not exist; run `python3 -m luxpower.db migrate --create`"
-        )
-        return False
-    try:
-        con = _conn.connect(target)
-    except sqlite3.Error as exc:
-        _conn.warn_once(f"db mirror: cannot open {target}: {exc}")
-        return False
-    try:
-        version = _mig.schema_version(con)
-        if version < 2:
-            _conn.warn_once(
-                f"db mirror: {target} is schema v{version}, expected v{expected_ver}; "
-                "mirroring skipped until it is migrated"
-            )
-            return False
-        if version < expected_ver and kind in PHASE2:
-            # Additive upgrade window: the v2 database predates the phase-2 tables.
-            has = con.execute(
-                "select 1 from sqlite_master where type='table' and name=?",
-                (kind,),
-            ).fetchone()
-            if not has:
-                _conn.warn_once(f"db mirror: {kind} needs schema v{expected_ver}; run the migration")
-                return False
-        if kind == "audit":
-            inserted = insert_audit(con, payload, raw)
-            if not inserted:
-                con.rollback()
-                _conn.warn_once("db mirror (audit): insert_audit inserted 0 rows")
-                return False
-        else:
-            fn(con, payload)
-        con.commit()
-        return True
-    except (sqlite3.Error, ValueError) as exc:
-        con.rollback()
-        _conn.warn_once(f"db mirror ({kind}): {exc}")
-        return False
-    finally:
-        con.close()
+    ok, _reason = _mirror_with_reason(
+        kind, payload, raw=raw, path=path, schema_version_expected=schema_version_expected
+    )
+    return ok
 
 
 def write(
@@ -778,9 +820,12 @@ def write(
     loudly: losing a history row silently is the one outcome this migration cannot
     accept.
     """
-    ok = mirror(kind, payload, raw=raw, path=path, schema_version_expected=schema_version_expected)
+    ok, reason = _mirror_with_reason(
+        kind, payload, raw=raw, path=path, schema_version_expected=schema_version_expected
+    )
     if not ok:
-        raise RuntimeError(f"sqlite write failed for {kind!r}")
+        detail = f": {reason}" if reason else ""
+        raise RuntimeError(f"sqlite write failed for {kind!r}{detail}")
     return ok
 
 

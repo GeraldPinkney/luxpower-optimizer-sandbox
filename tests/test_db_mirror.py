@@ -341,3 +341,41 @@ def test_failed_mute_sqlite_error_leaves_table_unchanged(mirror, monkeypatch):
     assert _heartbeat_table_snapshot(mirror) == before
     assert ldb.mutes() == [{"key": "W004|Mains failure", "muted_at": "2026-11-10T12:00:00+00:00"}]
     assert ldb.heartbeat_state() == {"pass_missing": "2026-11-12T18:05:13+00:00"}
+
+
+def test_write_against_undermigrated_v7_store_surfaces_column_and_remediation(tmp_path, monkeypatch):
+    """#197: write() must surface the SQLite cause and migrate hint on schema drift."""
+    from pathlib import Path
+
+    path = tmp_path / "v7.db"
+    con = ldb.connect(str(path))
+    try:
+        con.executescript(Path(ldb.SCHEMA_PATH).read_text(encoding="utf-8"))
+        con.executescript(Path(ldb.PHASE2_SCHEMA_PATH).read_text(encoding="utf-8"))
+        ldb.migrate_v4(con)
+        ldb.migrate_v5(con)
+        ldb.migrate_v6(con)
+        ldb.migrate_v7(con)
+        con.execute("pragma user_version = 7")
+        con.commit()
+    finally:
+        con.close()
+
+    monkeypatch.setenv("LUXPOWER_DB", str(path))
+    payload = {
+        "operating_day": "2026-12-01",
+        "logged_at": "2026-12-02T08:00:00+00:00",
+        "expected_bill_delta_gbp": 1.23,
+    }
+    with pytest.raises(RuntimeError) as exc_info:
+        ldb.write("trial", payload)
+    msg = str(exc_info.value)
+    assert "expected_bill_delta_gbp" in msg
+    assert f"schema v7, expected v{ldb.SCHEMA_VERSION}" in msg
+    assert "python3 -m luxpower.db migrate" in msg
+
+    check = ldb.connect_readonly(str(path))
+    try:
+        assert check.execute("select count(*) from trial_log").fetchone()[0] == 0
+    finally:
+        check.close()

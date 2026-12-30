@@ -560,3 +560,77 @@ def test_sync_logs_soc_history_ok_false_when_soc_history_write_fails(tmp_path, m
     assert ok is True
     assert any(ev == "soc_history_write_failed" and lvl == "WARNING" for lvl, ev, _ in events)
     assert any(ev == "sync_run" and kw.get("soc_history_ok") is False for _, ev, kw in events)
+
+
+def test_ha_sync_detects_schema_drift_skips_writes_and_dedupes_alert(tmp_path, monkeypatch, ha_writes):
+    """#197: ha_sync checks user_version read-only, skips writes, and emits one deduplicated alert."""
+    from luxpower import alerts as _alerts
+
+    db_file = tmp_path / "drifted.db"
+    con = ldb.connect(str(db_file))
+    try:
+        ldb.ensure_schema(con)
+        con.execute(f"pragma user_version = {ldb.SCHEMA_VERSION - 1}")
+        con.commit()
+    finally:
+        con.close()
+
+    monkeypatch.setenv("LUXPOWER_DB", str(db_file))
+    events: list[tuple[str, str, dict]] = []
+    monkeypatch.setattr(sync.lpc, "log_event", lambda lvl, ev, **kw: events.append((lvl, ev, kw)))
+
+    write_calls: list[str] = []
+    monkeypatch.setattr(sync.ldb, "write", lambda kind, *_a, **_k: write_calls.append(kind) or True)
+    save_calls: list[dict] = []
+    monkeypatch.setattr(sync, "save_state", lambda st: save_calls.append(st))
+
+    ok1, _ev1, _st1 = sync.sync_luxpower(fetch=lambda: LIVE)
+    ok2, _ev2, _st2 = sync.sync_luxpower(fetch=lambda: LIVE)
+
+    assert ok1 is False and ok2 is False
+    assert write_calls == [], "ha_sync must not attempt store writes on a schema-mismatched DB"
+    assert save_calls == [], "ha_sync must not attempt save_state on a schema-mismatched DB"
+    assert ha_writes == [], "ha_sync must not publish HA sensors when schema drift is detected"
+
+    drift_events = [kw for lvl, ev, kw in events if ev == "schema_version_drift" and lvl == "WARNING"]
+    assert drift_events, "expected schema_version_drift WARNING log event"
+    assert drift_events[0].get("actual_version") == ldb.SCHEMA_VERSION - 1
+    assert drift_events[0].get("expected_version") == ldb.SCHEMA_VERSION
+
+    recorded_alerts = _alerts.read_alerts()
+    drift_alerts = [a for a in recorded_alerts if a.get("job_id") == "ha_sync_schema_drift"]
+    push_alerts = [a for a in drift_alerts if not a.get("push_suppressed")]
+    assert len(push_alerts) == 1, f"expected exactly 1 pushed drift alert across 2 runs, got {drift_alerts}"
+
+    # Verify DB was NOT auto-migrated.
+    ro = ldb.connect_readonly(str(db_file))
+    try:
+        assert int(ro.execute("pragma user_version").fetchone()[0]) == ldb.SCHEMA_VERSION - 1
+    finally:
+        ro.close()
+
+    # After migrating back to SCHEMA_VERSION, sync resumes cleanly and clears the drift episode.
+    rw = ldb.connect(str(db_file))
+    try:
+        rw.execute(f"pragma user_version = {ldb.SCHEMA_VERSION}")
+        rw.commit()
+    finally:
+        rw.close()
+
+    events.clear()
+    ok3, _ev3, _st3 = sync.sync_luxpower(fetch=lambda: LIVE)
+    assert ok3 is True
+    assert not any(ev == "schema_version_drift" for _, ev, _ in events)
+
+
+def test_ha_sync_stays_quiet_on_matching_schema(monkeypatch, ha_writes):
+    """#197: matching SCHEMA_VERSION must emit no schema_version_drift event or alert."""
+    from luxpower import alerts as _alerts
+
+    events: list[tuple[str, str, dict]] = []
+    monkeypatch.setattr(sync.lpc, "log_event", lambda lvl, ev, **kw: events.append((lvl, ev, kw)))
+
+    ok, _ev, _st = sync.sync_luxpower(fetch=lambda: LIVE)
+    assert ok is True
+    assert not any(ev == "schema_version_drift" for _, ev, _ in events)
+    assert not any(a.get("job_id") == "ha_sync_schema_drift" for a in _alerts.read_alerts())

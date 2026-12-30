@@ -25,15 +25,19 @@ import datetime
 import json
 import math
 import os
+import sqlite3
 import sys
 import time
 import urllib.error
 
+from luxpower import alerts as _alerts
 from luxpower import common as lpc
 from luxpower import config as _cfg
 from luxpower import db as ldb
 from luxpower import ha as _ha
 from luxpower.clients import portal as _portal
+
+SCHEMA_DRIFT_ALERT_JOB_ID = "ha_sync_schema_drift"
 
 HA_ENV_FILE = _cfg.DEFAULT_HA_ENV_FILE
 
@@ -355,6 +359,58 @@ def _soc_history_row(data, now=None, bms_state=None):
     }
 
 
+def _check_schema_version_drift(now_dt):
+    """Verify `pragma user_version == ldb.SCHEMA_VERSION` strictly read-only.
+
+    On mismatch, never auto-migrates and never writes to the mismatched DB: emits
+    a file-backed deduplicated alert via `luxpower.alerts` and returns False.
+    """
+    target = ldb.db_path()
+    if not os.path.isfile(target):
+        return True
+    try:
+        con = ldb.connect_readonly(target)
+    except sqlite3.Error:
+        return True
+    try:
+        row = con.execute("pragma user_version").fetchone()
+        actual_ver = int(row[0]) if row else 0
+    except sqlite3.Error:
+        return True
+    finally:
+        con.close()
+
+    expected_ver = ldb.SCHEMA_VERSION
+    if actual_ver == expected_ver:
+        _alerts.evaluate_job_alert_state(SCHEMA_DRIFT_ALERT_JOB_ID, "ok", now=now_dt)
+        return True
+
+    msg = (
+        f"database at {target} is schema v{actual_ver}, expected v{expected_ver}; "
+        "run 'python3 -m luxpower.db migrate'"
+    )
+    print(f"ERROR: LuxPower schema drift detected: {msg}", file=sys.stderr)
+    lpc.log_event(
+        "WARNING",
+        "schema_version_drift",
+        actual_version=actual_ver,
+        expected_version=expected_ver,
+        db_path=target,
+        remediation="python3 -m luxpower.db migrate",
+    )
+    decision = _alerts.evaluate_job_alert_state(SCHEMA_DRIFT_ALERT_JOB_ID, "failed", now=now_dt)
+    if decision.get("action") == "emit":
+        _alerts.emit_alert(
+            job_id=SCHEMA_DRIFT_ALERT_JOB_ID,
+            severity="WARNING",
+            message=msg,
+            status="schema_version_drift",
+            now=now_dt,
+            dispatch_push=bool(decision.get("dispatch_push")),
+        )
+    return False
+
+
 def sync_luxpower(
     state_path=None,
     now=None,
@@ -367,8 +423,9 @@ def sync_luxpower(
     """Poll once and mirror telemetry into HA.
 
     Returns (ok, event, state) where ok is False only for a hard failure (no HA token,
-    publish failure, or pass deadline expiry). A rejected read is a successful run with
-    nothing to write. `fetch` is an injection seam for tests (defaults to the real portal call).
+    schema drift, publish failure, or pass deadline expiry). A rejected read is a
+    successful run with nothing to write. `fetch` is an injection seam for tests
+    (defaults to the real portal call).
     """
     pass_start = monotonic()
     pass_budget = _pass_deadline_s() if deadline_s is None else float(deadline_s)
@@ -379,6 +436,10 @@ def sync_luxpower(
         env_path = _cfg.ha_env_file(ha_env_file, module_value=HA_ENV_FILE)
         print(f"ERROR: Missing HA_TOKEN in {env_path}", file=sys.stderr)
         lpc.log_event("ERROR", "ha_token_missing", env_file=env_path)
+        return False, None, {}
+
+    now_dt = now or datetime.datetime.now(datetime.UTC)
+    if not _check_schema_version_drift(now_dt):
         return False, None, {}
 
     fetch_fn = (
@@ -398,7 +459,6 @@ def sync_luxpower(
         # publish nothing, alert only once the streak is real.
         data, attempts, usable, reason = {}, exc.attempts, False, exc.reason
 
-    now_dt = now or datetime.datetime.now(datetime.UTC)
     stamp = now_dt.isoformat(timespec="seconds")
     state = load_state()
     state, event = next_state(state, usable, reason, stamp,
