@@ -9,6 +9,7 @@ The legacy suite was one linear narrative whose later cases depended on globals 
 on the state file earlier cases left behind. Each case here builds its own tree via
 the `heartbeat` fixture and re-establishes only the precondition it actually needs.
 """
+
 import datetime
 import os
 import sqlite3
@@ -49,6 +50,7 @@ def seed_history(rows):
 
 # --- data dir is not the code dir ------------------------------------------------
 
+
 def test_default_paths_are_the_live_tree(tmp_path, monkeypatch):
     from luxpower import config as _cfg
 
@@ -57,18 +59,17 @@ def test_default_paths_are_the_live_tree(tmp_path, monkeypatch):
     monkeypatch.delenv("LUXPOWER_DATA_DIR", raising=False)
     monkeypatch.delenv("LUXPOWER_DB", raising=False)
     paths = hb.resolve_paths()
-    assert paths["data_dir"] == _cfg.DEFAULT_DATA_DIR, \
-        "default data dir is the live tree, not the code dir"
+    assert paths["data_dir"] == _cfg.DEFAULT_DATA_DIR, "default data dir is the live tree, not the code dir"
     assert "history" not in paths, "dead frozen-CSV history key must not be returned"
     assert "state" not in paths, "dead dot-file state key must not be returned"
     assert paths["db"] == _cfg.db_path()
     worktree_dir = os.path.dirname(os.path.abspath(hb.__file__))
     if worktree_dir != _cfg.DEFAULT_DATA_DIR:
-        assert not paths["data_dir"].startswith(worktree_dir), \
-            "data_dir does not follow __file__ (the worktree bug)"
+        assert not paths["data_dir"].startswith(worktree_dir), "data_dir does not follow __file__ (the worktree bug)"
     else:
-        assert paths["data_dir"].startswith(_cfg.DEFAULT_DATA_DIR), \
+        assert paths["data_dir"].startswith(_cfg.DEFAULT_DATA_DIR), (
             "data_dir does not follow __file__ (running from the live tree)"
+        )
 
     # Container layout: LUXPOWER_DATA_DIR=/data with no logs/ subdir resolves db directly under /data
     monkeypatch.setenv("LUXPOWER_DATA_DIR", str(tmp_path))
@@ -78,6 +79,7 @@ def test_default_paths_are_the_live_tree(tmp_path, monkeypatch):
 
 
 # --- 1. healthy system is silent --------------------------------------------------
+
 
 def test_a_healthy_trial_is_silent(heartbeat):
     seed_history(both())
@@ -89,14 +91,15 @@ def test_a_healthy_trial_is_silent(heartbeat):
 
 # --- 2. a history file in the configured data dir is read, not reported missing ----
 
+
 def test_a_history_file_in_the_configured_data_dir_is_found(heartbeat):
     seed_history(morning())
     _, conds, _ = heartbeat.run(EVENING)
-    assert not any("history_unreadable" in k for k, _ in conds), \
-        "a history file in the configured data dir is found"
+    assert not any("history_unreadable" in k for k, _ in conds), "a history file in the configured data dir is found"
 
 
 # --- 3. a paused optimizer job alerts, once ---------------------------------------
+
 
 def test_a_paused_optimizer_job_alerts_once(heartbeat):
     seed_history(both())
@@ -110,6 +113,7 @@ def test_a_paused_optimizer_job_alerts_once(heartbeat):
 
 
 # --- 4. recovery is announced, and a recurrence alerts again ----------------------
+
 
 def test_recovery_is_announced_and_a_recurrence_alerts(heartbeat):
     seed_history(both())
@@ -127,16 +131,19 @@ def test_recovery_is_announced_and_a_recurrence_alerts(heartbeat):
 
 # --- 5. a missing pass row alerts ------------------------------------------------
 
+
 def test_a_missing_pass_row_alerts(heartbeat):
     heartbeat.write_jobs(HEALTHY_JOBS)
     seed_history(morning())
     lines, _, _ = heartbeat.run(EVENING)
     assert any("pass_missing" in line for line in lines), "a missing Pass 2 row alerts"
-    assert any("PASS_2_EVENING" in line and str(DAY) in line for line in lines), \
+    assert any("PASS_2_EVENING" in line and str(DAY) in line for line in lines), (
         "the alert says which pass and which day"
+    )
 
 
 # --- 6. a pass that is not yet due does not alert ---------------------------------
+
 
 def test_a_pass_that_is_not_due_yet_is_not_reported_missing(heartbeat):
     heartbeat.write_jobs(HEALTHY_JOBS)
@@ -147,16 +154,17 @@ def test_a_pass_that_is_not_due_yet_is_not_reported_missing(heartbeat):
 
 # --- 7. stale SoC alerts ----------------------------------------------------------
 
+
 def test_a_stale_soc_alerts(heartbeat):
     heartbeat.write_jobs(HEALTHY_JOBS)
     seed_history(both())
     lines, _, _ = heartbeat.run(NOON, soc=stale_soc)
     assert any("soc_stale" in line for line in lines), "a frozen SoC alerts"
-    assert any("81" not in line and "31.5" in line for line in lines), \
-        "the alert quantifies the staleness"
+    assert any("81" not in line and "31.5" in line for line in lines), "the alert quantifies the staleness"
 
 
 # --- 8p main(): persistence -------------------------------------------------------
+
 
 def test_main_persists_the_alert(heartbeat, capsys):
     heartbeat.write_jobs(HEALTHY_JOBS)
@@ -167,19 +175,19 @@ def test_main_persists_the_alert(heartbeat, capsys):
     assert heartbeat.read_state(), "8p main() persists the alert state"
     rc2 = heartbeat.run_main(heartbeat.argv(at(DAY, 17, 45)))
     out2 = capsys.readouterr().out
-    assert rc2 == 0 and out2.strip() == "", \
-        "8p the persisted alert is not repeated by the next run"
+    assert rc2 == 0 and out2.strip() == "", "8p the persisted alert is not repeated by the next run"
     # a run that records a new day's miss while the alert is already open prints
     # nothing, so state must be saved on change and not only on output
     rc3 = heartbeat.run_main(heartbeat.argv(at(DAY1, 18, 0)))
     out3 = capsys.readouterr().out
     disk = heartbeat.read_state()
-    assert (rc3 == 0 and out3.strip() == ""
-            and str(DAY1) in (disk.get("pass_missing_rows") or {})), \
+    assert rc3 == 0 and out3.strip() == "" and str(DAY1) in (disk.get("pass_missing_rows") or {}), (
         "8p a silent run still persists newly recorded misses"
+    )
 
 
 # --- 8q --no-state: read-only diagnostics ----------------------------------------
+
 
 def test_no_state_leaves_the_live_state_file_byte_identical(heartbeat):
     from luxpower import config as _cfg
@@ -190,11 +198,18 @@ def test_no_state_leaves_the_live_state_file_byte_identical(heartbeat):
     # ever being shown to avoid a write.
     hb.save_state({"pass_missing": f"{DAY}T18:05:13+00:00"})
     before = heartbeat.read_state()
-    heartbeat.run_main(["--no-state", "--now", at(DAY, 17, 30).isoformat(),
-                        "--data-dir", _cfg.DEFAULT_DATA_DIR,
-                        "--jobs-file", str(heartbeat.jobs)])
-    assert heartbeat.read_state() == before, \
-        "8q --no-state leaves the live state file byte-identical"
+    heartbeat.run_main(
+        [
+            "--no-state",
+            "--now",
+            at(DAY, 17, 30).isoformat(),
+            "--data-dir",
+            _cfg.DEFAULT_DATA_DIR,
+            "--jobs-file",
+            str(heartbeat.jobs),
+        ]
+    )
+    assert heartbeat.read_state() == before, "8q --no-state leaves the live state file byte-identical"
 
 
 def test_a_no_state_diagnostic_reports_and_writes_nothing(heartbeat, capsys):
@@ -202,13 +217,12 @@ def test_a_no_state_diagnostic_reports_and_writes_nothing(heartbeat, capsys):
     seed_history(morning())
     rc = heartbeat.run_main(["--no-state"] + heartbeat.argv(at(DAY, 17, 30)))
     out = capsys.readouterr().out
-    assert rc == 0 and "pass_missing" in out, \
-        "8q a --no-state diagnostic still reports a real miss"
-    assert heartbeat.read_state() == {}, \
-        "8q a --no-state diagnostic writes no state"
+    assert rc == 0 and "pass_missing" in out, "8q a --no-state diagnostic still reports a real miss"
+    assert heartbeat.read_state() == {}, "8q a --no-state diagnostic writes no state"
 
 
 # --- 8r check() is a pure read ---------------------------------------------------
+
 
 def test_check_writes_no_state_file_by_itself(heartbeat):
     heartbeat.write_jobs(HEALTHY_JOBS)
@@ -219,11 +233,14 @@ def test_check_writes_no_state_file_by_itself(heartbeat):
 
 # --- independent-review regressions ----------------------------------------------
 
+
 def test_an_aged_out_notice_does_not_claim_the_row_is_still_absent():
-    notice = " ".join(hb.unresolved_notice({"count": 1, "first": str(DAY),
-                                            "last": str(DAY), "names": ["PASS_2_EVENING"]}))
-    assert "still absent" not in notice and "never appeared" not in notice, \
+    notice = " ".join(
+        hb.unresolved_notice({"count": 1, "first": str(DAY), "last": str(DAY), "names": ["PASS_2_EVENING"]})
+    )
+    assert "still absent" not in notice and "never appeared" not in notice, (
         "aged-out notice does not claim the row is still absent"
+    )
 
 
 def test_a_directory_as_history_is_reported_unreadable(tmp_path, monkeypatch):
@@ -256,8 +273,7 @@ def test_a_bom_prefixed_csv_is_parsed_correctly(tmp_path):
     # still reads a CSV. The claim is unchanged: a BOM-prefixed file still yields the
     # pass, now through the store the heartbeat reads.
     bad_csv = tmp_path / "bom-history.csv"
-    bad_csv.write_text(f"timestamp,execution_pass\n{DAY}T03:00:00+00:00,PASS_1_MORNING\n",
-                       encoding="utf-8-sig")
+    bad_csv.write_text(f"timestamp,execution_pass\n{DAY}T03:00:00+00:00,PASS_1_MORNING\n", encoding="utf-8-sig")
     con = ldb.connect()
     problems = []
     ldb.import_history(con, str(bad_csv), "unassigned", problems)
@@ -271,16 +287,16 @@ def test_an_aware_legacy_alert_and_naive_clock_do_not_crash(heartbeat):
     heartbeat.write_state({"pass_missing": f"{DAY}T18:05:13+00:00"})
     seed_history(morning())
     _, _, mixed_state = heartbeat.run(at(DAY1, 2, 5))
-    assert bool(mixed_state.get("pass_missing")), \
-        "aware legacy alert and naive clock do not crash"
+    assert bool(mixed_state.get("pass_missing")), "aware legacy alert and naive clock do not crash"
 
 
 # --- main() wiring -----------------------------------------------------------------
 
+
 def test_main_exits_zero(heartbeat):
-    rc = heartbeat.run_main(["--no-state", "--now", NOON.isoformat(),
-                             "--data-dir", str(heartbeat.data),
-                             "--jobs-file", str(heartbeat.jobs)])
+    rc = heartbeat.run_main(
+        ["--no-state", "--now", NOON.isoformat(), "--data-dir", str(heartbeat.data), "--jobs-file", str(heartbeat.jobs)]
+    )
     assert rc == 0, "main() exits 0"
 
 
@@ -290,13 +306,14 @@ def test_no_state_flag_neither_reads_nor_writes_sqlite_heartbeat_state(heartbeat
 
     monkeypatch.setattr(hb, "load_state", _boom)
     monkeypatch.setattr(hb, "save_state", _boom)
-    rc = heartbeat.run_main(["--no-state", "--now", NOON.isoformat(),
-                             "--data-dir", str(heartbeat.data),
-                             "--jobs-file", str(heartbeat.jobs)])
+    rc = heartbeat.run_main(
+        ["--no-state", "--now", NOON.isoformat(), "--data-dir", str(heartbeat.data), "--jobs-file", str(heartbeat.jobs)]
+    )
     assert rc == 0
 
 
 # --- Issue #114: Europe/London timezone handling (host-TZ independent) ----------
+
 
 def test_london_operating_day_due_at_and_passes_from_rows_during_bst():
     """#114: UTC-aware clocks and UTC-stamped rows evaluate in Europe/London, not host TZ."""
@@ -340,27 +357,36 @@ def test_check_defaults_now_to_london_timezone(heartbeat):
 
 # --- Issue #81: separate sync liveness from BMS frozen-SoC detection ------------
 
+
 def test_constant_100pct_plateau_with_fresh_sync_state_does_not_fire_soc_stale(heartbeat):
     """#81: a battery held at 100% for >2h must not alert when sync_state.last_good_at is fresh."""
     heartbeat.write_jobs(HEALTHY_JOBS)
     seed_history(morning(DAY))
     now = datetime.datetime(2026, 10, 19, 15, 0, tzinfo=lpc.LONDON_TZ)
     fresh_poll = (now - datetime.timedelta(minutes=2)).astimezone(datetime.UTC).isoformat()
-    ldb.write("sync_state", {
-        "last_good_at": fresh_poll,
-        "last_good_soc": 100.0,
-        "consecutive_rejections": 0,
-        "alert_sent": False,
-    })
-    ldb.write("soc_history", [{
-        "timestamp": fresh_poll,
-        "sample_source": "ha_sync",
-        "operating_day": DAY.isoformat(),
-        "inverter_sn": "2232005016",
-        "physical_soc": 100.0,
-        "is_held": 0,
-        "data_quality": "OK",
-    }])
+    ldb.write(
+        "sync_state",
+        {
+            "last_good_at": fresh_poll,
+            "last_good_soc": 100.0,
+            "consecutive_rejections": 0,
+            "alert_sent": False,
+        },
+    )
+    ldb.write(
+        "soc_history",
+        [
+            {
+                "timestamp": fresh_poll,
+                "sample_source": "ha_sync",
+                "operating_day": DAY.isoformat(),
+                "inverter_sn": "2232005016",
+                "physical_soc": 100.0,
+                "is_held": 0,
+                "data_quality": "OK",
+            }
+        ],
+    )
 
     lines, conds, _ = heartbeat.run(now, soc=lambda _env: (100.0, 4.5, None))
     assert not any(k == "soc_stale" for k, _ in conds), f"unexpected soc_stale on 100% plateau: {conds}"
@@ -373,12 +399,15 @@ def test_stale_sync_state_alerts_soc_stale_and_w000_suppresses_it(heartbeat):
     seed_history(morning(DAY))
     now = datetime.datetime(2026, 10, 19, 15, 0, tzinfo=lpc.LONDON_TZ)
     stale_poll = (now - datetime.timedelta(hours=3, minutes=30)).astimezone(datetime.UTC).isoformat()
-    ldb.write("sync_state", {
-        "last_good_at": stale_poll,
-        "last_good_soc": 70.0,
-        "consecutive_rejections": 5,
-        "alert_sent": True,
-    })
+    ldb.write(
+        "sync_state",
+        {
+            "last_good_at": stale_poll,
+            "last_good_soc": 70.0,
+            "consecutive_rejections": 5,
+            "alert_sent": True,
+        },
+    )
 
     lines, conds, _ = heartbeat.run(now, soc=healthy_soc, fault=fault_closed)
     assert any(k == "soc_stale" for k, _ in conds)
@@ -396,21 +425,29 @@ def test_bms_held_signal_in_soc_history_or_comms_sensor_alerts_without_w000_and_
     seed_history(morning(DAY))
     now = datetime.datetime(2026, 10, 19, 15, 0, tzinfo=lpc.LONDON_TZ)
     fresh_poll = (now - datetime.timedelta(minutes=2)).astimezone(datetime.UTC).isoformat()
-    ldb.write("sync_state", {
-        "last_good_at": fresh_poll,
-        "last_good_soc": 55.0,
-        "consecutive_rejections": 0,
-        "alert_sent": False,
-    })
-    ldb.write("soc_history", [{
-        "timestamp": fresh_poll,
-        "sample_source": "ha_sync",
-        "operating_day": DAY.isoformat(),
-        "inverter_sn": "2232005016",
-        "physical_soc": 55.0,
-        "is_held": 1,
-        "data_quality": "BMS_DOWN",
-    }])
+    ldb.write(
+        "sync_state",
+        {
+            "last_good_at": fresh_poll,
+            "last_good_soc": 55.0,
+            "consecutive_rejections": 0,
+            "alert_sent": False,
+        },
+    )
+    ldb.write(
+        "soc_history",
+        [
+            {
+                "timestamp": fresh_poll,
+                "sample_source": "ha_sync",
+                "operating_day": DAY.isoformat(),
+                "inverter_sn": "2232005016",
+                "physical_soc": 55.0,
+                "is_held": 1,
+                "data_quality": "BMS_DOWN",
+            }
+        ],
+    )
 
     lines, conds, _ = heartbeat.run(now, soc=healthy_soc, fault=fault_closed)
     assert any(k == "soc_stale" for k, _ in conds)
@@ -422,15 +459,20 @@ def test_bms_held_signal_in_soc_history_or_comms_sensor_alerts_without_w000_and_
     assert lines_w000 == []
 
     heartbeat.reset_state()
-    ldb.write("soc_history", [{
-        "timestamp": (now - datetime.timedelta(minutes=1)).astimezone(datetime.UTC).isoformat(),
-        "sample_source": "ha_sync",
-        "operating_day": DAY.isoformat(),
-        "inverter_sn": "2232005016",
-        "physical_soc": 55.0,
-        "is_held": 0,
-        "data_quality": "OK",
-    }])
+    ldb.write(
+        "soc_history",
+        [
+            {
+                "timestamp": (now - datetime.timedelta(minutes=1)).astimezone(datetime.UTC).isoformat(),
+                "sample_source": "ha_sync",
+                "operating_day": DAY.isoformat(),
+                "inverter_sn": "2232005016",
+                "physical_soc": 55.0,
+                "is_held": 0,
+                "data_quality": "OK",
+            }
+        ],
+    )
     lines_comms, conds_comms, _ = hb.check(
         now=now,
         env={},
@@ -441,9 +483,6 @@ def test_bms_held_signal_in_soc_history_or_comms_sensor_alerts_without_w000_and_
     )
     assert any(k == "soc_stale" for k, _ in conds_comms)
     assert any("soc_stale" in line for line in lines_comms)
-
-
-
 
 
 def test_cached_fault_uses_utc_across_autumn_dst_fallback():

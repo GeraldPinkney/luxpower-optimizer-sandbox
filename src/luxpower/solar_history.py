@@ -4,6 +4,7 @@
 Row builders are pure functions (dict in -> list[dict] out); store writes delegate to
 luxpower.db.write() so any store failure raises loudly instead of half-filling.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -82,17 +83,19 @@ def rows_from_plane_capture(record: dict) -> list[dict]:
         if not math.isfinite(wh):
             raise ValueError(f"non-finite Wh value at hour {hour_key!r}: {wh_val!r}")
         target_dt = local_hour_to_utc(day, int(hour_key))
-        rows.append({
-            "generated_at": generated_at,
-            "operating_day": lpc.operating_day_for(target_dt).isoformat(),
-            "target_ts": target_dt.astimezone(dt.UTC).isoformat(),
-            "plane_group": record["entry_id"],
-            "model_source": "forecast.solar",
-            "model_version": None,
-            "parser_version": None,
-            "curve_kind": "raw",
-            "forecast_kwh": round(wh / 1000.0, 6),
-        })
+        rows.append(
+            {
+                "generated_at": generated_at,
+                "operating_day": lpc.operating_day_for(target_dt).isoformat(),
+                "target_ts": target_dt.astimezone(dt.UTC).isoformat(),
+                "plane_group": record["entry_id"],
+                "model_source": "forecast.solar",
+                "model_version": None,
+                "parser_version": None,
+                "curve_kind": "raw",
+                "forecast_kwh": round(wh / 1000.0, 6),
+            }
+        )
     return rows
 
 
@@ -131,17 +134,19 @@ def rows_from_live_shadow(record: dict) -> list[dict]:
             if not math.isfinite(kwh):
                 raise ValueError(f"non-finite kWh value in {field} at {ts_key!r}: {kwh_val!r}")
             ts_dt = _require_utc(ts_key, "target_ts")
-            rows.append({
-                "generated_at": generated_at,
-                "operating_day": lpc.operating_day_for(ts_dt).isoformat(),
-                "target_ts": ts_key,
-                "plane_group": plane_group,
-                "model_source": model_source,
-                "model_version": m_ver,
-                "parser_version": p_ver,
-                "curve_kind": curve_kind,
-                "forecast_kwh": round(kwh, 6),
-            })
+            rows.append(
+                {
+                    "generated_at": generated_at,
+                    "operating_day": lpc.operating_day_for(ts_dt).isoformat(),
+                    "target_ts": ts_key,
+                    "plane_group": plane_group,
+                    "model_source": model_source,
+                    "model_version": m_ver,
+                    "parser_version": p_ver,
+                    "curve_kind": curve_kind,
+                    "forecast_kwh": round(kwh, 6),
+                }
+            )
     return rows
 
 
@@ -161,14 +166,18 @@ def group_plane_rows(plane_rows: list[dict], entries, group_name: str) -> list[d
 
     matching_sorted = sorted(
         matching,
-        key=lambda r: (_parse_utc(r["generated_at"]) or dt.datetime.min.replace(tzinfo=dt.UTC),
-                       r["generated_at"]),
+        key=lambda r: (_parse_utc(r["generated_at"]) or dt.datetime.min.replace(tzinfo=dt.UTC), r["generated_at"]),
     )
     clusters: list[list[dict]] = []
     anchor_dt: dt.datetime | None = None
     for row in matching_sorted:
         gen_dt = _parse_utc(row["generated_at"])
-        if not clusters or gen_dt is None or anchor_dt is None or (gen_dt - anchor_dt).total_seconds() > _BATCH_CLUSTER_SECONDS:
+        if (
+            not clusters
+            or gen_dt is None
+            or anchor_dt is None
+            or (gen_dt - anchor_dt).total_seconds() > _BATCH_CLUSTER_SECONDS
+        ):
             clusters.append([row])
             anchor_dt = gen_dt
         else:
@@ -199,17 +208,19 @@ def group_plane_rows(plane_rows: list[dict], entries, group_name: str) -> list[d
         for target_ts in sorted(sums):
             ts_dt = _require_utc(target_ts, "target_ts")
             tmpl = sample_row[target_ts]
-            grouped.append({
-                "generated_at": batch_generated_at,
-                "operating_day": lpc.operating_day_for(ts_dt).isoformat(),
-                "target_ts": target_ts,
-                "plane_group": group_name,
-                "model_source": tmpl.get("model_source", "forecast.solar"),
-                "model_version": tmpl.get("model_version"),
-                "parser_version": tmpl.get("parser_version"),
-                "curve_kind": tmpl.get("curve_kind", "raw"),
-                "forecast_kwh": round(sums[target_ts], 6),
-            })
+            grouped.append(
+                {
+                    "generated_at": batch_generated_at,
+                    "operating_day": lpc.operating_day_for(ts_dt).isoformat(),
+                    "target_ts": target_ts,
+                    "plane_group": group_name,
+                    "model_source": tmpl.get("model_source", "forecast.solar"),
+                    "model_version": tmpl.get("model_version"),
+                    "parser_version": tmpl.get("parser_version"),
+                    "curve_kind": tmpl.get("curve_kind", "raw"),
+                    "forecast_kwh": round(sums[target_ts], 6),
+                }
+            )
     return grouped
 
 
@@ -233,27 +244,27 @@ def yield_rows_from_lts(rows: list[dict]) -> list[dict]:
         mean_watts = float(mean)
         if not math.isfinite(mean_watts):
             raise ValueError(f"non-finite statistics mean at {row.get('start')!r}: {mean!r}")
-        out.append({
-            "timestamp": start_dt.astimezone(dt.UTC).isoformat(),
-            "sample_source": "ha_lts",
-            "operating_day": lpc.operating_day_for(start_dt).isoformat(),
-            "inverter_sn": lpc.INVERTER_SERIAL,
-            "yield_kwh": round(mean_watts / 1000.0, 6),
-            "held_sample_seconds": None,
-            "is_held": None,
-            "data_quality": "MEASURED",
-        })
+        out.append(
+            {
+                "timestamp": start_dt.astimezone(dt.UTC).isoformat(),
+                "sample_source": "ha_lts",
+                "operating_day": lpc.operating_day_for(start_dt).isoformat(),
+                "inverter_sn": lpc.INVERTER_SERIAL,
+                "yield_kwh": round(mean_watts / 1000.0, 6),
+                "held_sample_seconds": None,
+                "is_held": None,
+                "data_quality": "MEASURED",
+            }
+        )
     return out
 
 
-async def _fetch_statistics_hourly_async(env: dict, entity: str, start: dt.datetime,
-                                         end: dt.datetime, timeout: float = 30.0) -> list[dict]:
+async def _fetch_statistics_hourly_async(
+    env: dict, entity: str, start: dt.datetime, end: dt.datetime, timeout: float = 30.0
+) -> list[dict]:
     import websockets
 
-    ws_url = (
-        env["HA_URL"].replace("http://", "ws://").replace("https://", "wss://").rstrip("/")
-        + "/api/websocket"
-    )
+    ws_url = env["HA_URL"].replace("http://", "ws://").replace("https://", "wss://").rstrip("/") + "/api/websocket"
     async with websockets.connect(ws_url) as ws:
         await ws.recv()
         await ws.send(json.dumps({"type": "auth", "access_token": env["HA_TOKEN"]}))
@@ -262,15 +273,19 @@ async def _fetch_statistics_hourly_async(env: dict, entity: str, start: dt.datet
             raise RuntimeError("WebSocket Auth Failed")
 
         msg_id = 1
-        await ws.send(json.dumps({
-            "id": msg_id,
-            "type": "recorder/statistics_during_period",
-            "start_time": start.astimezone(dt.UTC).isoformat(),
-            "end_time": end.astimezone(dt.UTC).isoformat(),
-            "statistic_ids": [entity],
-            "period": "hour",
-            "types": ["mean"],
-        }))
+        await ws.send(
+            json.dumps(
+                {
+                    "id": msg_id,
+                    "type": "recorder/statistics_during_period",
+                    "start_time": start.astimezone(dt.UTC).isoformat(),
+                    "end_time": end.astimezone(dt.UTC).isoformat(),
+                    "statistic_ids": [entity],
+                    "period": "hour",
+                    "types": ["mean"],
+                }
+            )
+        )
         while True:
             res = json.loads(await ws.recv())
             if res.get("id") == msg_id:
@@ -280,8 +295,9 @@ async def _fetch_statistics_hourly_async(env: dict, entity: str, start: dt.datet
                 return list(result.get(entity) or [])
 
 
-def fetch_statistics_hourly(env: dict, entity: str, start: dt.datetime, end: dt.datetime,
-                            timeout: float = 30.0) -> list[dict]:
+def fetch_statistics_hourly(
+    env: dict, entity: str, start: dt.datetime, end: dt.datetime, timeout: float = 30.0
+) -> list[dict]:
     """Fetch hourly LTS mean rows from Home Assistant via WebSocket (injectable in tests)."""
     if not env or not env.get("HA_URL") or not env.get("HA_TOKEN"):
         raise RuntimeError("HA_URL/HA_TOKEN not configured; cannot fetch statistics")
@@ -322,8 +338,7 @@ def _resolve_group_entries(group_name: str) -> list[str]:
     return []
 
 
-def persist_plane_capture(rows: list[dict], group_name: str = "EW",
-                          entries=None, path: str | None = None) -> int:
+def persist_plane_capture(rows: list[dict], group_name: str = "EW", entries=None, path: str | None = None) -> int:
     """Persist per-plane raw curves plus the summed group raw curve."""
     rows = list(rows or ())
     if not rows:
@@ -343,18 +358,15 @@ def persist_live_shadow_capture(record: dict, path: str | None = None) -> int:
     return persist_forecast_rows(rows_from_live_shadow(record), path=path)
 
 
-def _history_slot_stats(samples, slots: list[dt.datetime], start: dt.datetime,
-                        end: dt.datetime, now_utc: dt.datetime) -> tuple[dict, dict, dict]:
+def _history_slot_stats(
+    samples, slots: list[dt.datetime], start: dt.datetime, end: dt.datetime, now_utc: dt.datetime
+) -> tuple[dict, dict, dict]:
     """Compute per-slot coverage, held seconds, and UTC-hour energy for DST disambiguation."""
     covered = {slot: 0.0 for slot in slots}
     held = {slot: 0.0 for slot in slots}
     slot_energy = {slot: 0.0 for slot in slots}
     eff_end = min(end, now_utc)
-    pts = sorted(
-        (_require_utc(ts, "sample_ts"), float(val))
-        for ts, val in samples
-        if val is not None
-    )
+    pts = sorted((_require_utc(ts, "sample_ts"), float(val)) for ts, val in samples if val is not None)
     if not pts or eff_end <= start:
         return covered, held, slot_energy
 
@@ -382,8 +394,9 @@ def _history_slot_stats(samples, slots: list[dt.datetime], start: dt.datetime,
     return covered, held, slot_energy
 
 
-def _rows_from_history_samples(samples, slots: list[dt.datetime],
-                               start: dt.datetime, end: dt.datetime) -> dict[str, dict]:
+def _rows_from_history_samples(
+    samples, slots: list[dt.datetime], start: dt.datetime, end: dt.datetime
+) -> dict[str, dict]:
     """Integrate HA state-change samples per London hour via forecast_plane_probe.hourly_kwh."""
     if not samples:
         return {}
@@ -421,8 +434,9 @@ def _rows_from_history_samples(samples, slots: list[dt.datetime],
     return out
 
 
-def yield_rows_for_day(day: dt.date, source: str = "auto", fetch_fn=None, *,
-                       history_fn=None, env: dict | None = None, samples=None) -> list[dict]:
+def yield_rows_for_day(
+    day: dt.date, source: str = "auto", fetch_fn=None, *, history_fn=None, env: dict | None = None, samples=None
+) -> list[dict]:
     """Build hourly solar_yield_history rows for `day` without writing to the store."""
     if source not in ("auto", "ha_history", "ha_lts"):
         raise ValueError(f"invalid yield source: {source!r}")
@@ -468,9 +482,16 @@ def yield_rows_for_day(day: dt.date, source: str = "auto", fetch_fn=None, *,
     return [by_ts[ts] for ts in slot_stamps if ts in by_ts]
 
 
-def persist_yield_for_day(day: dt.date, source: str = "auto", fetch_fn=None, *,
-                          history_fn=None, env: dict | None = None,
-                          samples=None, path: str | None = None) -> int:
+def persist_yield_for_day(
+    day: dt.date,
+    source: str = "auto",
+    fetch_fn=None,
+    *,
+    history_fn=None,
+    env: dict | None = None,
+    samples=None,
+    path: str | None = None,
+) -> int:
     """Resolve and persist hourly PV yield for `day` (`ha_history` preferred over `ha_lts`)."""
     rows = yield_rows_for_day(
         day,

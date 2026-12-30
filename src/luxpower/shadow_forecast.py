@@ -62,14 +62,29 @@ SCORE_CSV = os.path.join(lpc.data_dir(), "luxpower_shadow_score.csv")
 SOLAR_POWER_ENTITY = "sensor.luxpower_solar_power"
 
 CAPTURE_FIELDS = [
-    "captured_at", "operating_day", "data_quality", "forecast_parser_version",
-    "code_version", "solar_forecast_kwh", "forecast_hours", "notes",
+    "captured_at",
+    "operating_day",
+    "data_quality",
+    "forecast_parser_version",
+    "code_version",
+    "solar_forecast_kwh",
+    "forecast_hours",
+    "notes",
 ]
 
 SCORE_FIELDS = [
-    "computed_at", "operating_day", "data_quality", "forecast_parser_version",
-    "code_version", "solar_forecast_kwh", "solar_actual_kwh", "solar_error_pct",
-    "held_sample_seconds", "soc_at_1530", "expected_export_kwh", "realised_cash_gbp",
+    "computed_at",
+    "operating_day",
+    "data_quality",
+    "forecast_parser_version",
+    "code_version",
+    "solar_forecast_kwh",
+    "solar_actual_kwh",
+    "solar_error_pct",
+    "held_sample_seconds",
+    "soc_at_1530",
+    "expected_export_kwh",
+    "realised_cash_gbp",
     "notes",
 ]
 
@@ -90,6 +105,7 @@ def read_csv(path):
     if table is None:
         raise ValueError(f"no store table for {path!r}; the CSV fallback is gone (TASK-55)")
     from luxpower import db as ldb
+
     return ldb.phase2_rows_safe(table) or []
 
 
@@ -106,6 +122,7 @@ def append_row(path, row, dry_run=False):
     if table is None:
         raise ValueError(f"no store table for {path!r}; the CSV fallback is gone (TASK-54)")
     from luxpower import db as ldb
+
     ldb.write(table, row)
 
 
@@ -115,15 +132,14 @@ def append_row(path, row, dry_run=False):
 def capture(day=None, env=None, forecast_fn=None, dry_run=False, version=None):
     """Snapshot `day`'s hourly forecast once. Returns the row, or None if already captured."""
     day = day or datetime.datetime.now(opt.lpc.LONDON_TZ).date()
-    if any((r.get("operating_day") or "").strip() == day.isoformat()
-           for r in read_csv(CAPTURE_CSV)):
-        return None                                   # already captured today
+    if any((r.get("operating_day") or "").strip() == day.isoformat() for r in read_csv(CAPTURE_CSV)):
+        return None  # already captured today
     forecast_fn = forecast_fn or (lambda e, d: opt.get_hourly_solar_forecast(e, day=d))
     hourly = forecast_fn(env or {}, day) or {}
     total = round(sum(hourly.values()), 3)
     notes = []
     if not hourly:
-        notes.append("NO_FORECAST_ENTRIES")           # e.g. every config entry stale
+        notes.append("NO_FORECAST_ENTRIES")  # e.g. every config entry stale
     elif total <= 0:
         notes.append("ZERO_FORECAST")
     row = {
@@ -143,8 +159,7 @@ def capture(day=None, env=None, forecast_fn=None, dry_run=False, version=None):
 # --------------------------------------------------------------------------
 # score
 # --------------------------------------------------------------------------
-def build_score_row(day, forecast_kwh, parser_version, env, history_fn=None,
-                    version=None):
+def build_score_row(day, forecast_kwh, parser_version, env, history_fn=None, version=None):
     """Compare a captured forecast with the generated energy for that operating day."""
     history_fn = history_fn or lpc.fetch_history
     start, end = lpc.window_bounds(day, lpc.DAY_START_HOUR, lpc.DAY_START_HOUR + 24)
@@ -219,12 +234,18 @@ def score_pending(env, history_fn=None, dry_run=False, now=None, version=None):
             _samples.extend(res)
             return res
 
-        row = build_score_row(day, cap.get("solar_forecast_kwh"),
-                              cap.get("forecast_parser_version"), env,
-                              history_fn=_fetch, version=version)
+        row = build_score_row(
+            day,
+            cap.get("solar_forecast_kwh"),
+            cap.get("forecast_parser_version"),
+            env,
+            history_fn=_fetch,
+            version=version,
+        )
         append_row(SCORE_CSV, row, dry_run=dry_run)
         if not dry_run:
             from luxpower import solar_history as sh
+
             sh.persist_yield_for_day(
                 day,
                 source="auto" if has_ha else "ha_history",
@@ -258,8 +279,7 @@ def main(argv=None):
         if n == 0:
             print("shadow: no scored days yet")
             return 0
-        print(f"shadow: {n} day(s) scored - median solar forecast error {med:+.1f}%, "
-              f"mean absolute error {mae:.1f}%")
+        print(f"shadow: {n} day(s) scored - median solar forecast error {med:+.1f}%, mean absolute error {mae:.1f}%")
         return 0
 
     env = lpc.load_ha_env()
@@ -271,29 +291,36 @@ def main(argv=None):
     if not args.score_only:
         day = datetime.date.fromisoformat(args.day) if args.day else None
         row = capture(day, env, dry_run=args.no_write)
-        lpc.log_event("INFO", "shadow_capture", day=str(day or ""),
-                      operating_day=(row or {}).get("operating_day"),
-                      solar_forecast_kwh=(row or {}).get("solar_forecast_kwh"),
-                      dry_run=args.no_write, captured=bool(row))
+        lpc.log_event(
+            "INFO",
+            "shadow_capture",
+            day=str(day or ""),
+            operating_day=(row or {}).get("operating_day"),
+            solar_forecast_kwh=(row or {}).get("solar_forecast_kwh"),
+            dry_run=args.no_write,
+            captured=bool(row),
+        )
         if row and args.no_write:
             print("capture: " + ", ".join(f"{k}={v}" for k, v in row.items()))
 
     if not args.capture_only:
         for row in score_pending(env, dry_run=args.no_write):
-            print(f"SHADOW {row['operating_day']}: forecast {row['solar_forecast_kwh']} kWh "
-                  f"vs actual {row['solar_actual_kwh']} kWh "
-                  f"({row['solar_error_pct']:+}%)" if row["solar_error_pct"] != ""
-                  else f"SHADOW {row['operating_day']}: not scored ({row['notes']})")
+            print(
+                f"SHADOW {row['operating_day']}: forecast {row['solar_forecast_kwh']} kWh "
+                f"vs actual {row['solar_actual_kwh']} kWh "
+                f"({row['solar_error_pct']:+}%)"
+                if row["solar_error_pct"] != ""
+                else f"SHADOW {row['operating_day']}: not scored ({row['notes']})"
+            )
     if not (args.summary or args.capture_only or args.score_only or args.day or args.no_write):
         try:
             from luxpower import forecast_live_shadow as live_shadow
+
             print(live_shadow.run(env=env))
         except Exception as exc:  # noqa: BLE001  # boundary fallback/logging
             # Surface live-shadow failures on stdout/logs and fail the job so
             # job_runs/alerts record the lost operating-day capture (#194).
             print(f"LIVE SHADOW FAILED: {type(exc).__name__}: {exc}")
-            lpc.log_event("ERROR", "live_shadow_failed",
-                          error=f"{type(exc).__name__}: {exc}")
+            lpc.log_event("ERROR", "live_shadow_failed", error=f"{type(exc).__name__}: {exc}")
             return 1
     return 0
-

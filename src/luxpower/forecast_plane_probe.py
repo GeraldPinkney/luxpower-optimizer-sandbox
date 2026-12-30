@@ -29,21 +29,42 @@ from luxpower import common as lpc  # noqa: E402
 from luxpower import config as _cfg  # noqa: E402
 from luxpower.ha import load_env  # noqa: E402
 
-LOGS = lpc.data_dir()   # env-overridable via LUXPOWER_DATA_DIR; was a private root derivation
+LOGS = lpc.data_dir()  # env-overridable via LUXPOWER_DATA_DIR; was a private root derivation
 CAPTURE_CSV = os.path.join(LOGS, "forecast_planes_capture.csv")
 SCORE_CSV = os.path.join(LOGS, "forecast_planes_scores.csv")
 GROUPS_JSON = _cfg.DEFAULT_FORECAST_GROUPS_FILE
 SOLAR_POWER_ENTITY = "sensor.luxpower_solar_power"
 
 CAPTURE_FIELDS = [
-    "captured_at", "operating_day", "entry_id", "label", "azimuth", "declination",
-    "modules_power", "damping_morning", "damping_evening", "inverter_size",
-    "forecast_kwh", "hours", "hourly_wh_json",
+    "captured_at",
+    "operating_day",
+    "entry_id",
+    "label",
+    "azimuth",
+    "declination",
+    "modules_power",
+    "damping_morning",
+    "damping_evening",
+    "inverter_size",
+    "forecast_kwh",
+    "hours",
+    "hourly_wh_json",
 ]
 SCORE_FIELDS = [
-    "scored_at", "operating_day", "entry_id", "label", "forecast_kwh", "actual_kwh",
-    "error_pct", "bias_ratio", "morning_forecast_kwh", "morning_actual_kwh",
-    "evening_forecast_kwh", "evening_actual_kwh", "mae_w", "hours_scored",
+    "scored_at",
+    "operating_day",
+    "entry_id",
+    "label",
+    "forecast_kwh",
+    "actual_kwh",
+    "error_pct",
+    "bias_ratio",
+    "morning_forecast_kwh",
+    "morning_actual_kwh",
+    "evening_forecast_kwh",
+    "evening_actual_kwh",
+    "mae_w",
+    "hours_scored",
 ]
 # Morning is where damping acts; evening is where the forced-discharge reserve
 # takes over. Splitting the error by these windows is the whole point of P-43.
@@ -73,7 +94,7 @@ def entry_planes(env):
                 "damping_evening": opts.get("damping_evening", 0.0),
                 "inverter_size": opts.get("inverter_size"),
             }
-        except Exception as e:                        # diagnostics unavailable  # noqa: BLE001  # boundary fallback/logging
+        except Exception as e:  # diagnostics unavailable  # noqa: BLE001  # boundary fallback/logging
             out[entry_id] = {"error": str(e)[:80]}
     return out
 
@@ -82,6 +103,7 @@ def _entries(env, fetch_fn=None):
     """(entry_id, forecast_response) pairs, one per config entry."""
     if fetch_fn is None:
         from luxpower import optimizer as opt  # local: keeps the module import graph one-way
+
         fetch_fn = opt.fetch_forecast_entries
     return list(fetch_fn(env))
 
@@ -90,9 +112,11 @@ def label_for(entry_id, plane):
     """Human-readable plane label; entry id kept as the tie-breaker."""
     if "error" in plane or "azimuth" not in plane:
         return f"{entry_id[:12]}(unknown plane)"
-    return (f"az{plane['azimuth']}/dec{plane['declination']}/{plane['modules_power']}W"
-            f"/dm{plane.get('damping_morning')}/de{plane.get('damping_evening')}"
-            f"/inv{plane.get('inverter_size') or '-'}#{entry_id[:8]}")
+    return (
+        f"az{plane['azimuth']}/dec{plane['declination']}/{plane['modules_power']}W"
+        f"/dm{plane.get('damping_morning')}/de{plane.get('damping_evening')}"
+        f"/inv{plane.get('inverter_size') or '-'}#{entry_id[:8]}"
+    )
 
 
 def curve_for_day(resp, day):
@@ -107,11 +131,7 @@ def curve_for_day(resp, day):
     for ts in sorted(set(list(wh) + list(watts))):
         if lpc.local_date(ts) != day:
             continue
-        value = (
-            float(wh[ts])
-            if ts in wh
-            else float(watts.get(ts, 0.0)) * watts_dt.get(ts, 1.0)
-        )
+        value = float(wh[ts]) if ts in wh else float(watts.get(ts, 0.0)) * watts_dt.get(ts, 1.0)
         h = lpc.local_hour(ts)
         out[h] = out.get(h, 0.0) + value
     return out
@@ -134,6 +154,7 @@ def _read(path):
     if table is None:
         raise ValueError(f"no store table for {path!r}; the CSV fallback is gone (TASK-55)")
     from luxpower import db as ldb
+
     return ldb.phase2_rows_safe(table) or []
 
 
@@ -143,6 +164,7 @@ def _append(path, row):
     if table is None:
         raise ValueError(f"no store table for {path!r}; the CSV fallback is gone (TASK-54)")
     from luxpower import db as ldb
+
     ldb.write(table, row)
 
 
@@ -165,7 +187,8 @@ def capture(day=None, env=None, fetch_fn=None, planes_fn=None, dry_run=False):
             "operating_day": day.isoformat(),
             "entry_id": entry_id,
             "label": label_for(entry_id, plane),
-            "azimuth": plane.get("azimuth"), "declination": plane.get("declination"),
+            "azimuth": plane.get("azimuth"),
+            "declination": plane.get("declination"),
             "modules_power": plane.get("modules_power"),
             "damping_morning": plane.get("damping_morning"),
             "damping_evening": plane.get("damping_evening"),
@@ -179,6 +202,7 @@ def capture(day=None, env=None, fetch_fn=None, planes_fn=None, dry_run=False):
         rows.append(row)
     if rows and not dry_run:
         from luxpower import solar_history as sh
+
         ew_entries = (load_groups().get("EW") or {}).get("entries", [])
         sh.persist_plane_capture(rows, group_name="EW", entries=ew_entries)
     return rows
@@ -210,9 +234,11 @@ def load_groups(path=None):
         if isinstance(spec, list):
             out[name] = {"entries": list(spec), "scales": [1.0], "cap_w": None}
         elif isinstance(spec, dict):
-            out[name] = {"entries": list(spec.get("entries", [])),
-                         "scales": list(spec.get("scales") or [1.0]),
-                         "cap_w": spec.get("cap_w")}
+            out[name] = {
+                "entries": list(spec.get("entries", [])),
+                "scales": list(spec.get("scales") or [1.0]),
+                "cap_w": spec.get("cap_w"),
+            }
     return out
 
 
@@ -230,12 +256,17 @@ def _score_curve(curve_kwh, actual_by_hour, day, entry_id, label, done, dry_run=
     total_a = round(sum(actual_by_hour.values()), 3)
     row = {
         "scored_at": datetime.datetime.now(lpc.LONDON_TZ).isoformat(timespec="seconds"),
-        "operating_day": day.isoformat(), "entry_id": entry_id, "label": label,
-        "forecast_kwh": total_f, "actual_kwh": total_a,
+        "operating_day": day.isoformat(),
+        "entry_id": entry_id,
+        "label": label,
+        "forecast_kwh": total_f,
+        "actual_kwh": total_a,
         "error_pct": round((total_f - total_a) / total_a * 100.0, 1) if total_a > 0.05 else "",
         "bias_ratio": round(total_f / total_a, 3) if total_a > 0.05 else "",
-        "morning_forecast_kwh": round(morning_f, 3), "morning_actual_kwh": round(morning_a, 3),
-        "evening_forecast_kwh": round(evening_f, 3), "evening_actual_kwh": round(evening_a, 3),
+        "morning_forecast_kwh": round(morning_f, 3),
+        "morning_actual_kwh": round(morning_a, 3),
+        "evening_forecast_kwh": round(evening_f, 3),
+        "evening_actual_kwh": round(evening_a, 3),
         "mae_w": round(mae_w, 1) if mae_w is not None else "",
         "hours_scored": len(pairs),
     }
@@ -259,8 +290,7 @@ def score_day(day, env=None, history_fn=None, groups=None, tz=None, dry_run=Fals
     for r in captured:
         curve = {int(k): float(v) / 1000.0 for k, v in json.loads(r["hourly_wh_json"]).items()}
         per_entry[r["entry_id"]] = curve
-        row = _score_curve(curve, actual_by_hour, day, r["entry_id"], r.get("label", ""),
-                           done, dry_run=dry_run)
+        row = _score_curve(curve, actual_by_hour, day, r["entry_id"], r.get("label", ""), done, dry_run=dry_run)
         if row:
             rows.append(row)
     for name, spec in groups.items():
@@ -277,13 +307,20 @@ def score_day(day, env=None, history_fn=None, groups=None, tz=None, dry_run=Fals
                 merged = {h: min(kwh, spec["cap_w"] / 1000.0) for h, kwh in merged.items()}
             tag = f"x{scale:g}" if scale != 1.0 else ""
             cap = f"/cap{int(spec['cap_w'])}" if spec["cap_w"] else ""
-            row = _score_curve(merged, actual_by_hour, day, f"group:{name}{tag}{cap}",
-                               f"group:{name}({len(spec['entries'])} planes){tag}{cap}",
-                               done, dry_run=dry_run)
+            row = _score_curve(
+                merged,
+                actual_by_hour,
+                day,
+                f"group:{name}{tag}{cap}",
+                f"group:{name}({len(spec['entries'])} planes){tag}{cap}",
+                done,
+                dry_run=dry_run,
+            )
             if row:
                 rows.append(row)
     if not dry_run:
         from luxpower import solar_history as sh
+
         has_ha = bool(env.get("HA_URL") and env.get("HA_TOKEN"))
         sh.persist_yield_for_day(
             day,
@@ -323,7 +360,8 @@ def hourly_kwh(samples, start, end, tz=None):
                 seg_end_utc = min(hi_utc, cur.astimezone(datetime.UTC) + datetime.timedelta(hours=1))
             if seg_end_utc > cur.astimezone(datetime.UTC):
                 total[cur.hour] = total.get(cur.hour, 0.0) + watts / 1000.0 * (
-                    (seg_end_utc - cur.astimezone(datetime.UTC)).total_seconds() / 3600.0)
+                    (seg_end_utc - cur.astimezone(datetime.UTC)).total_seconds() / 3600.0
+                )
             cur = seg_end_utc.astimezone(tz)
             if cur.astimezone(datetime.UTC) >= hi_utc and hi_local is not None:
                 break
@@ -352,8 +390,10 @@ def report():
         mae = [float(r["mae_w"]) for r in rs if r["mae_w"] not in ("", None)]
         if not ratios:
             continue
-        lines.append(f"{label}: days={len(ratios)} mean_bias_ratio={sum(ratios)/len(ratios):.2f} "
-                     f"mean_mae_w={(sum(mae)/len(mae) if mae else 0):.0f}")
+        lines.append(
+            f"{label}: days={len(ratios)} mean_bias_ratio={sum(ratios) / len(ratios):.2f} "
+            f"mean_mae_w={(sum(mae) / len(mae) if mae else 0):.0f}"
+        )
     return "\n".join(lines)
 
 
@@ -369,8 +409,10 @@ def main(argv):
             print(f"captured {r['operating_day']} {r['label']} {r['forecast_kwh']} kWh")
     elif a.action == "score":
         for r in score_day(day):
-            print(f"scored {r['operating_day']} {r['label']} "
-                  f"forecast={r['forecast_kwh']} actual={r['actual_kwh']} err={r['error_pct']}%")
+            print(
+                f"scored {r['operating_day']} {r['label']} "
+                f"forecast={r['forecast_kwh']} actual={r['actual_kwh']} err={r['error_pct']}%"
+            )
     elif a.action == "run":
         for r in score_day(today - datetime.timedelta(days=1)):
             print(f"scored {r['operating_day']} {r['label']} err={r['error_pct']}%")
@@ -379,4 +421,3 @@ def main(argv):
     else:
         print(report())
     return 0
-

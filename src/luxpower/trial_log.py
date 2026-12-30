@@ -45,18 +45,36 @@ ENTITY_EXPORT = "sensor.luxpower_grid_export"
 ENTITY_IMPORT = "sensor.luxpower_grid_import"
 
 FIELDS = [
-    "operating_day", "logged_at", "expected_solar_kwh", "actual_solar_kwh", "solar_err_pct",
-    "expected_soc_1530", "actual_soc_1530", "soc_err_pts",
-    "expected_export_kwh", "expected_export_effective_kwh", "actual_export_kwh_peak",
-    "export_err_pct", "export_err_effective_pct",
-    "actual_export_total_kwh", "export_outside_peak_kwh",
-    "expected_savings_gbp", "actual_cash_gbp", "cash_err_gbp",
-    "peak_import_kwh", "min_soc_evening", "floor_breach",
-    "ac_charge_action_expected", "forecast_ok", "forecast_parser_version",
-    "stage1_gate", "notes",
+    "operating_day",
+    "logged_at",
+    "expected_solar_kwh",
+    "actual_solar_kwh",
+    "solar_err_pct",
+    "expected_soc_1530",
+    "actual_soc_1530",
+    "soc_err_pts",
+    "expected_export_kwh",
+    "expected_export_effective_kwh",
+    "actual_export_kwh_peak",
+    "export_err_pct",
+    "export_err_effective_pct",
+    "actual_export_total_kwh",
+    "export_outside_peak_kwh",
+    "expected_savings_gbp",
+    "actual_cash_gbp",
+    "cash_err_gbp",
+    "peak_import_kwh",
+    "min_soc_evening",
+    "floor_breach",
+    "ac_charge_action_expected",
+    "forecast_ok",
+    "forecast_parser_version",
+    "stage1_gate",
+    "notes",
     # P-39: quarantine evidence. A day can only count towards the gate if these
     # say the SoC series was actually alive; a frozen reading is not a measurement.
-    "data_quality", "soc_liveness",
+    "data_quality",
+    "soc_liveness",
 ]
 
 UNSCORED_FIELDS = (
@@ -108,11 +126,7 @@ def expected_arbitrage_cash_gbp(
     else:
         eff_val = float(eff_export_kwh)
         expected_eff = round(
-            (
-                eff_val * tariffs["export_peak_p"]
-                - (eff_val / lpo.ETA_RTL) * tariffs["import_offpeak_p"]
-            )
-            / 100.0,
+            (eff_val * tariffs["export_peak_p"] - (eff_val / lpo.ETA_RTL) * tariffs["import_offpeak_p"]) / 100.0,
             2,
         )
     return expected_raw, expected_eff
@@ -123,6 +137,7 @@ def null_unscored_fields(row):
     for col in UNSCORED_FIELDS:
         row[col] = None
     return row
+
 
 MAX_SAMPLE_GAP_S = lpc.MAX_SAMPLE_GAP_S
 
@@ -193,13 +208,10 @@ def _select_pass_row(candidates, day, pass_name):
     if not candidates:
         return None
     target_time = SCHEDULED_PASS_TARGETS[pass_name]
-    target_utc = datetime.datetime.combine(
-        day, target_time, tzinfo=lpc.LONDON_TZ
-    ).astimezone(datetime.UTC)
+    target_utc = datetime.datetime.combine(day, target_time, tzinfo=lpc.LONDON_TZ).astimezone(datetime.UTC)
 
     scored = [
-        (abs((ts_utc - target_utc).total_seconds()), ts_utc, idx, row)
-        for idx, (ts_utc, row) in enumerate(candidates)
+        (abs((ts_utc - target_utc).total_seconds()), ts_utc, idx, row) for idx, (ts_utc, row) in enumerate(candidates)
     ]
     scheduled = [item for item in scored if item[0] <= SCHEDULED_TOLERANCE_S]
     if scheduled:
@@ -265,7 +277,8 @@ def read_expectations(day):
 def qualifying_gate_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Rows eligible for the Stage 1 exit gate (shared by trial_log and preflight)."""
     return [
-        r for r in rows
+        r
+        for r in rows
         if r.get("soc_err_pts") not in (None, "")
         and lpc.is_current_forecast_parser(r.get("forecast_parser_version"))
         and lpc.is_current_grading_version(r.get("grading_version"))
@@ -283,10 +296,10 @@ def stage1_gate(rows=None, days=GATE_DAYS, max_err=GATE_MAX_SOC_ERR_PTS):
     """
     if rows is None:
         rows = _rows_from_store() or []
-    quarantined = [r for r in rows
-                   if (r.get("data_quality") or "MEASURED").strip().upper() == "FAULTED"]
+    quarantined = [r for r in rows if (r.get("data_quality") or "MEASURED").strip().upper() == "FAULTED"]
     legacy_grading = [
-        r for r in rows
+        r
+        for r in rows
         if r.get("soc_err_pts") not in (None, "")
         and lpc.is_current_forecast_parser(r.get("forecast_parser_version"))
         and (r.get("data_quality") or "MEASURED").strip().upper() != "FAULTED"
@@ -300,10 +313,10 @@ def stage1_gate(rows=None, days=GATE_DAYS, max_err=GATE_MAX_SOC_ERR_PTS):
             f"no qualifying days: {len(rows)} stored day(s) but none carry a SoC error "
             f"from forecast parser v{lpc.FORECAST_PARSER_VERSION} and "
             f"grading v{lpc.GRADING_VERSION} "
-            f"(the gate needs rows stamped under the current ruleset)")
+            f"(the gate needs rows stamped under the current ruleset)"
+        )
         if quarantined:
-            detail.append(f"{len(quarantined)} day(s) quarantined as FAULTED "
-                          f"(frozen or missing SoC) and cannot count")
+            detail.append(f"{len(quarantined)} day(s) quarantined as FAULTED (frozen or missing SoC) and cannot count")
     for r in usable:
         try:
             err = abs(float(r["soc_err_pts"]))
@@ -324,9 +337,7 @@ def stage1_gate(rows=None, days=GATE_DAYS, max_err=GATE_MAX_SOC_ERR_PTS):
             span_days = (last_day - first_day).days + 1
             detail.append(f"span: {first_day.isoformat()}..{last_day.isoformat()} ({span_days}d)")
     if legacy_grading:
-        detail.append(
-            f"{len(legacy_grading)} row(s) excluded (grading_version != v{lpc.GRADING_VERSION})"
-        )
+        detail.append(f"{len(legacy_grading)} row(s) excluded (grading_version != v{lpc.GRADING_VERSION})")
     return ok, len(usable), detail
 
 
@@ -371,8 +382,11 @@ def read_logged_row(day):
         return None
     matches = [r for r in rows if r.get("operating_day") == day.isoformat()]
     if len(matches) > 1:
-        print(f"WARNING: {len(matches)} rows for operating day {day}; using the newest "
-              f"(logged_at {matches[-1].get('logged_at')!r})", file=sys.stderr)
+        print(
+            f"WARNING: {len(matches)} rows for operating day {day}; using the newest "
+            f"(logged_at {matches[-1].get('logged_at')!r})",
+            file=sys.stderr,
+        )
     return matches[-1] if matches else None
 
 
@@ -394,6 +408,7 @@ def report_logged_day(day, *, gate=None):
 def _fetch_portal_events():
     """Fetch raw portal events lazily so trial_log has no module-level edge to watch."""
     from luxpower.watch import fetch_events_via_portal
+
     return fetch_events_via_portal()
 
 
@@ -403,8 +418,7 @@ def fetch_portal_events():
 
 
 def evaluate(env, day, force=False, events=None, *, return_gate=False):
-    """Score one operating day: the planner's published expectation against what HA recorded.
-    """
+    """Score one operating day: the planner's published expectation against what HA recorded."""
     if already_logged(day) and not force:
         gate = stage1_gate() if return_gate else None
         existing = read_logged_row(day)
@@ -499,9 +513,7 @@ def evaluate(env, day, force=False, events=None, *, return_gate=False):
         eval_soc = fnum(p2, "expected_soc_1530")
     floor = export_floor_percent(ldb.reserve_by_day().get(day.isoformat()))
     expected_export_effective = lpo.effective_export_kwh(expected_export, eval_soc, floor)
-    expected_savings, _ = expected_arbitrage_cash_gbp(
-        p1, p2, expected_export_effective, tariffs
-    )
+    expected_savings, _ = expected_arbitrage_cash_gbp(p1, p2, expected_export_effective, tariffs)
     expected_bill_delta = fnum(p1, "expected_bill_delta_gbp")
 
     # Option A full operating-day bill-delta cash metric (#123): realized savings
@@ -576,16 +588,16 @@ def evaluate(env, day, force=False, events=None, *, return_gate=False):
         "actual_export_kwh_peak": actual_export,
         "actual_export_total_kwh": actual_export_day,
         "export_outside_peak_kwh": round(actual_export_day - actual_export, 3),
-        "export_err_pct": (round((actual_export - expected_export) / expected_export * 100.0, 1)
-                           if expected_export else None),
+        "export_err_pct": (
+            round((actual_export - expected_export) / expected_export * 100.0, 1) if expected_export else None
+        ),
         "export_err_effective_pct": (
             round((actual_export - expected_export_effective) / expected_export_effective * 100.0, 1)
-            if expected_export_effective else None
+            if expected_export_effective
+            else None
         ),
         "expected_savings_gbp": round(expected_savings, 2) if expected_savings is not None else None,
-        "expected_bill_delta_gbp": (
-            round(expected_bill_delta, 2) if expected_bill_delta is not None else None
-        ),
+        "expected_bill_delta_gbp": (round(expected_bill_delta, 2) if expected_bill_delta is not None else None),
         "actual_bill_gbp": actual_bill_gbp,
         "baseline_bill_gbp": baseline_bill_gbp,
         "bill_delta_gbp": bill_delta_gbp,
@@ -600,8 +612,7 @@ def evaluate(env, day, force=False, events=None, *, return_gate=False):
         # Empty means UNKNOWN (no evening SoC samples), which is not the same
         # as "no breach": a frozen or absent SoC series used to print
         # "-> ok" and silently pass the safety check.
-        "floor_breach": ("" if min_soc_evening is None
-                         else bool(min_soc_evening < TRIAL_FLOOR_PERCENT)),
+        "floor_breach": ("" if min_soc_evening is None else bool(min_soc_evening < TRIAL_FLOOR_PERCENT)),
         "ac_charge_action_expected": charge_action,
         "forecast_ok": forecast_ok,
         "forecast_parser_version": (p1 or {}).get("forecast_parser_version") or "",
@@ -789,10 +800,8 @@ def soc_liveness(samples, start, end):
         span_h = (last_ts - first_ts).total_seconds() / 3600.0
         held_h = (max(last_ts, end) - first_ts).total_seconds() / 3600.0
     if distinct <= 1 and held_h >= SOC_FROZEN_HOURS:
-        return "FROZEN", (f"single value {values[0]}% held for {held_h:.1f}h "
-                          f"({len(samples)} sample(s))")
-    return "MEASURED", (f"{distinct} distinct value(s) over {span_h:.1f}h "
-                        f"({len(samples)} sample(s))")
+        return "FROZEN", (f"single value {values[0]}% held for {held_h:.1f}h ({len(samples)} sample(s))")
+    return "MEASURED", (f"{distinct} distinct value(s) over {span_h:.1f}h ({len(samples)} sample(s))")
 
 
 def data_quality_for(liveness_status):
@@ -808,28 +817,39 @@ def report(row, day, actual_cons=None, *, gate=None):
     """
     cons = f"{actual_cons} kWh" if actual_cons is not None else "not stored in this row"
     print(f"=== LuxPower Optimizer Trial - operating day {day} (READ-ONLY) ===")
-    print(f"Solar forecast {row['expected_solar_kwh']} kWh vs actual {row['actual_solar_kwh']} kWh "
-          f"({row['solar_err_pct']}% err); consumption {cons}")
+    print(
+        f"Solar forecast {row['expected_solar_kwh']} kWh vs actual {row['actual_solar_kwh']} kWh "
+        f"({row['solar_err_pct']}% err); consumption {cons}"
+    )
     quality_label = (row.get("data_quality") or "MEASURED").strip().upper()
     if row.get("soc_err_pts") in (None, "") and quality_label != "MEASURED":
-        print(f"SoC @15:30 predicted {row['expected_soc_1530']}% vs actual {row['actual_soc_1530']}% "
-              f"(NOT SCORED - SoC {quality_label})")
+        print(
+            f"SoC @15:30 predicted {row['expected_soc_1530']}% vs actual {row['actual_soc_1530']}% "
+            f"(NOT SCORED - SoC {quality_label})"
+        )
     else:
-        print(f"SoC @15:30 predicted {row['expected_soc_1530']}% vs actual {row['actual_soc_1530']}% "
-              f"(err {row['soc_err_pts']} pts, within 5pts: {'yes' if as_bool(row['forecast_ok']) else 'no'})")
+        print(
+            f"SoC @15:30 predicted {row['expected_soc_1530']}% vs actual {row['actual_soc_1530']}% "
+            f"(err {row['soc_err_pts']} pts, within 5pts: {'yes' if as_bool(row['forecast_ok']) else 'no'})"
+        )
+
     def _is_blank(val: Any) -> bool:
         return val is None or (isinstance(val, str) and val.strip() == "")
 
     if _is_blank(row.get("expected_export_kwh")):
-        print(f"Peak-window export: NO PLANNED TARGET (no Pass 2 row for this day) - actual "
-              f"{row['actual_export_kwh_peak']} kWh in-window, "
-              f"{row['actual_export_total_kwh']} kWh day total, "
-              f"{row['export_outside_peak_kwh']} kWh leaked outside the peak window")
+        print(
+            f"Peak-window export: NO PLANNED TARGET (no Pass 2 row for this day) - actual "
+            f"{row['actual_export_kwh_peak']} kWh in-window, "
+            f"{row['actual_export_total_kwh']} kWh day total, "
+            f"{row['export_outside_peak_kwh']} kWh leaked outside the peak window"
+        )
     else:
-        print(f"Peak-window export predicted {row['expected_export_kwh']} kWh vs actual "
-              f"{row['actual_export_kwh_peak']} kWh ({row['export_err_pct']}% err); "
-              f"day total {row['actual_export_total_kwh']} kWh, "
-              f"{row['export_outside_peak_kwh']} kWh leaked outside the peak window")
+        print(
+            f"Peak-window export predicted {row['expected_export_kwh']} kWh vs actual "
+            f"{row['actual_export_kwh_peak']} kWh ({row['export_err_pct']}% err); "
+            f"day total {row['actual_export_total_kwh']} kWh, "
+            f"{row['export_outside_peak_kwh']} kWh leaked outside the peak window"
+        )
     expected_cash_lbl = (
         row["expected_bill_delta_gbp"]
         if row.get("expected_bill_delta_gbp") is not None
@@ -838,14 +858,20 @@ def report(row, day, actual_cons=None, *, gate=None):
     bill_summary = ""
     if row.get("actual_bill_gbp") is not None and row.get("baseline_bill_gbp") is not None:
         bill_summary = f" [bill GBP{row['actual_bill_gbp']} vs no-bat GBP{row['baseline_bill_gbp']}]"
-    print(f"Expected saving GBP{expected_cash_lbl} vs realised bill delta GBP{row['actual_cash_gbp']}"
-          f"{bill_summary} (delta GBP{row['cash_err_gbp']}); peak-window import {row['peak_import_kwh']} kWh")
+    print(
+        f"Expected saving GBP{expected_cash_lbl} vs realised bill delta GBP{row['actual_cash_gbp']}"
+        f"{bill_summary} (delta GBP{row['cash_err_gbp']}); peak-window import {row['peak_import_kwh']} kWh"
+    )
     if _is_blank(row.get("min_soc_evening")):
-        print(f"Evening SoC floor: UNKNOWN - no SoC samples in the evening window "
-              f"(floor {TRIAL_FLOOR_PERCENT}%); this is a data gap, not a pass")
+        print(
+            f"Evening SoC floor: UNKNOWN - no SoC samples in the evening window "
+            f"(floor {TRIAL_FLOOR_PERCENT}%); this is a data gap, not a pass"
+        )
     else:
-        print(f"Evening SoC floor: min {row['min_soc_evening']}% vs floor {TRIAL_FLOOR_PERCENT}% "
-              f"-> {'BREACH' if as_bool(row['floor_breach']) else 'ok'}")
+        print(
+            f"Evening SoC floor: min {row['min_soc_evening']}% vs floor {TRIAL_FLOOR_PERCENT}% "
+            f"-> {'BREACH' if as_bool(row['floor_breach']) else 'ok'}"
+        )
     quality = (row.get("data_quality") or "MEASURED").strip().upper()
     if quality == "FAULTED":
         print(f"Day quality: FAULTED - {row.get('soc_liveness') or 'no SoC liveness evidence'}")
@@ -853,16 +879,20 @@ def report(row, day, actual_cons=None, *, gate=None):
     else:
         print(f"Day quality: MEASURED ({row.get('soc_liveness') or 'liveness not recorded'})")
     if not row.get("forecast_parser_version"):
-        print("NOTE: this day's forecast came from the pre-fix parser (v1); its "
-              "forecast numbers are not comparable with later days.")
+        print(
+            "NOTE: this day's forecast came from the pre-fix parser (v1); its "
+            "forecast numbers are not comparable with later days."
+        )
     ok, considered, detail = gate if gate is not None else stage1_gate()
     verdict = (
         f"UNREADABLE - 0/0 days within {GATE_MAX_SOC_ERR_PTS:.0f} pts (gate needs {GATE_DAYS})"
         if considered == 0
         else f"{ok}/{considered} days within {GATE_MAX_SOC_ERR_PTS:.0f} pts (gate needs {GATE_DAYS})"
     )
-    print(f"stage1_gate: {verdict} (considering {considered}: "
-          f"{'; '.join(detail) if detail else 'no qualifying days yet'})")
+    print(
+        f"stage1_gate: {verdict} (considering {considered}: "
+        f"{'; '.join(detail) if detail else 'no qualifying days yet'})"
+    )
     if row["notes"]:
         print(f"Notes: {row['notes']}")
 
@@ -899,4 +929,3 @@ def main(day=None, force=False, ha_env_file=None):
         print(f"FAIL: trial harness error for {day}: {e}", file=sys.stderr)
         lpc.log_event("ERROR", "trial_log_failed", day=str(day), error=str(e))
         return 1
-

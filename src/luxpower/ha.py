@@ -59,9 +59,7 @@ def load_ha_env(path: str | None = None, *, module_value: str | None = None) -> 
     Explicit empty string ``path=""`` disables file reads without falling back.
     """
     resolved = (
-        _cfg.ha_env_file(module_value=HA_ENV_FILE if module_value is None else module_value)
-        if path is None
-        else path
+        _cfg.ha_env_file(module_value=HA_ENV_FILE if module_value is None else module_value) if path is None else path
     )
     env: dict[str, str] = {"HA_URL": "", "HA_TOKEN": ""}
     if not resolved:
@@ -96,11 +94,13 @@ def fetch_history(
     end: datetime.datetime,
 ) -> list[tuple[datetime.datetime, float]]:
     """[(datetime_utc, float)] for entity in [start, end)."""
-    q = urllib.parse.urlencode({
-        "filter_entity_id": entity,
-        "end_time": end.astimezone(datetime.UTC).isoformat(),
-        "minimal_response": "",
-    })
+    q = urllib.parse.urlencode(
+        {
+            "filter_entity_id": entity,
+            "end_time": end.astimezone(datetime.UTC).isoformat(),
+            "minimal_response": "",
+        }
+    )
     start_iso = start.astimezone(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%S+00:00")
     data = ha_get(env, f"/api/history/period/{start_iso}?{q}")
     out: list[tuple[datetime.datetime, float]] = []
@@ -158,22 +158,24 @@ def publish_mqtt_sensor(
 
     disc_payload = {
         "topic": disc_topic,
-        "payload": json.dumps({
-            "name": config_attrs.get("friendly_name", object_id),
-            "unique_id": unique_id,
-            "state_topic": state_topic,
-            "unit_of_measurement": config_attrs.get("unit_of_measurement"),
-            "device_class": config_attrs.get("device_class"),
-            "state_class": config_attrs.get("state_class"),
-            "icon": config_attrs.get("icon"),
-            "device": {
-                "identifiers": [DEVICE_IDENTIFIER],
-                "name": DEVICE_NAME,
-                "manufacturer": DEVICE_MANUFACTURER,
-                "model": DEVICE_MODEL,
-                "serial_number": INVERTER_SERIAL,
-            },
-        }),
+        "payload": json.dumps(
+            {
+                "name": config_attrs.get("friendly_name", object_id),
+                "unique_id": unique_id,
+                "state_topic": state_topic,
+                "unit_of_measurement": config_attrs.get("unit_of_measurement"),
+                "device_class": config_attrs.get("device_class"),
+                "state_class": config_attrs.get("state_class"),
+                "icon": config_attrs.get("icon"),
+                "device": {
+                    "identifiers": [DEVICE_IDENTIFIER],
+                    "name": DEVICE_NAME,
+                    "manufacturer": DEVICE_MANUFACTURER,
+                    "model": DEVICE_MODEL,
+                    "serial_number": INVERTER_SERIAL,
+                },
+            }
+        ),
         "retain": True,
     }
     err = _post_mqtt(base_url, headers, disc_payload)

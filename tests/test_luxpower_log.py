@@ -13,6 +13,7 @@ happened to deliver a message. These cases pin the contract:
   * nothing is written to stdout or stderr, and a write failure is swallowed so a
     diagnostic can never take down the job it describes.
 """
+
 import errno
 import json
 import os
@@ -46,6 +47,7 @@ def lines(path):
 
 # --- record shape -----------------------------------------------------------------
 
+
 def test_a_record_is_one_json_line_with_ts_level_script_event_and_detail(log_dir):
     assert lpc.log_event("INFO", "sync_run", ok=True, soc=21.0) is True
     records = lines(log_dir / "luxpower.log")
@@ -65,12 +67,14 @@ def test_a_none_detail_is_omitted_rather_than_written_as_null(log_dir):
 
 def test_a_non_serialisable_detail_is_stringified_not_dropped(log_dir):
     import datetime
+
     lpc.log_event("INFO", "plan_written", when=datetime.datetime(2026, 11, 15, 9, 20))
     record = lines(log_dir / "luxpower.log")[0]
     assert "2026-11-15" in str(record["when"]), record
 
 
 # --- levels -----------------------------------------------------------------------
+
 
 def test_the_default_level_is_info_and_debug_is_filtered(log_dir):
     assert lpc.log_level() == "INFO"
@@ -101,6 +105,7 @@ def test_an_unknown_level_argument_is_refused(log_dir):
 
 # --- location ---------------------------------------------------------------------
 
+
 def test_the_path_follows_the_data_dir_when_no_file_is_named(tmp_path, monkeypatch):
     monkeypatch.delenv("LUXPOWER_LOG", raising=False)
     monkeypatch.setenv("LUXPOWER_DATA_DIR", str(tmp_path / "data"))
@@ -123,6 +128,7 @@ def test_an_unwritable_path_is_swallowed_not_raised(tmp_path, monkeypatch):
 
 
 # --- rotation ---------------------------------------------------------------------
+
 
 def test_the_log_rotates_by_size_and_keeps_three_generations(log_dir, monkeypatch):
     monkeypatch.setattr(lp_log, "LOG_MAX_BYTES", 400)
@@ -150,6 +156,7 @@ def test_rotation_never_loses_the_newest_record(log_dir, monkeypatch):
 
 # --- concurrency ------------------------------------------------------------------
 
+
 def test_concurrent_processes_lose_no_record(tmp_path):
     """Separate processes, as 2-minute cron runs are: flock, not logging.handlers."""
     src_dir = os.path.join(ROOT, "src")
@@ -163,9 +170,12 @@ def test_concurrent_processes_lose_no_record(tmp_path):
     """)
     path = tmp_path / "luxpower.log"
     env = dict(os.environ, LUXPOWER_LOG=str(path), PYTHONPATH=src_dir)
-    procs = [subprocess.Popen([sys.executable, "-c", script, str(n)], env=env,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-             for n in range(6)]
+    procs = [
+        subprocess.Popen(
+            [sys.executable, "-c", script, str(n)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        )
+        for n in range(6)
+    ]
     for proc in procs:
         out, err = proc.communicate(timeout=120)
         assert proc.returncode == 0, err.decode()
@@ -176,6 +186,7 @@ def test_concurrent_processes_lose_no_record(tmp_path):
 
 # --- silence ----------------------------------------------------------------------
 
+
 def test_the_script_field_names_the_running_entry_point(tmp_path):
     """Under cron the process is the script, so the field identifies the job."""
     script = tmp_path / "luxpower_probe_job.py"
@@ -184,10 +195,13 @@ def test_the_script_field_names_the_running_entry_point(tmp_path):
         "import sys\n"
         f"sys.path.insert(0, {src_dir!r})\n"
         "from luxpower import common as lpc\n"
-        "lpc.log_event('INFO', 'probe')\n", encoding="utf-8")
+        "lpc.log_event('INFO', 'probe')\n",
+        encoding="utf-8",
+    )
     path = tmp_path / "entry.log"
-    proc = subprocess.run([sys.executable, str(script)], capture_output=True, text=True,
-                          env=dict(os.environ, LUXPOWER_LOG=str(path)))
+    proc = subprocess.run(
+        [sys.executable, str(script)], capture_output=True, text=True, env=dict(os.environ, LUXPOWER_LOG=str(path))
+    )
     assert proc.returncode == 0, proc.stderr
     assert lines(path)[0]["script"] == "luxpower_probe_job", lines(path)
 
@@ -200,31 +214,55 @@ def test_writing_a_record_prints_nothing(capsys, log_dir):
 
 # --- the mirror contract: diagnostics are logged, streams unchanged ----------------
 
-LIVE_PAYLOAD = {"success": True, "soc": 68, "vBat": 522, "tBat": 0, "ppv": 379,
-                "pToGrid": 0, "pToUser": 0, "consumptionPower": 0, "batPower": 0,
-                "pCharge": 0, "pDisCharge": 0, "bmsCharge": False, "bmsDischarge": False,
-                "maxChgCurr": 800, "statusText": "warning", "warningCode": 1,
-                "faultCode": 0, "serialNum": "2232005016"}
-PLACEHOLDER = {"success": True, "soc": 0, "vBat": 0, "ppv": 0, "pToGrid": 0,
-               "pToUser": 0, "consumptionPower": 0, "statusText": "unknown"}
+LIVE_PAYLOAD = {
+    "success": True,
+    "soc": 68,
+    "vBat": 522,
+    "tBat": 0,
+    "ppv": 379,
+    "pToGrid": 0,
+    "pToUser": 0,
+    "consumptionPower": 0,
+    "batPower": 0,
+    "pCharge": 0,
+    "pDisCharge": 0,
+    "bmsCharge": False,
+    "bmsDischarge": False,
+    "maxChgCurr": 800,
+    "statusText": "warning",
+    "warningCode": 1,
+    "faultCode": 0,
+    "serialNum": "2232005016",
+}
+PLACEHOLDER = {
+    "success": True,
+    "soc": 0,
+    "vBat": 0,
+    "ppv": 0,
+    "pToGrid": 0,
+    "pToUser": 0,
+    "consumptionPower": 0,
+    "statusText": "unknown",
+}
 
 
 @pytest.fixture
 def sync_module(monkeypatch, isolated_state):
     """The 2-minute sync with its HA side stubbed, writing the tmp log."""
     from luxpower import ha_sync as sync
+
     monkeypatch.setattr(sync, "get_ha_config", lambda: {"url": "http://ha.test", "token": "t"})
     monkeypatch.setattr(sync, "update_ha_sensor", lambda *a, **k: True)
     return sync
 
 
-def test_a_rejected_read_keeps_its_stderr_line_and_adds_a_log_record(
-        sync_module, capsys, log_dir):
+def test_a_rejected_read_keeps_its_stderr_line_and_adds_a_log_record(sync_module, capsys, log_dir):
     ok, event, state = sync_module.sync_luxpower(fetch=lambda: PLACEHOLDER)
     captured = capsys.readouterr()
     assert ok is True, "a rejected read is a successful run with nothing to write"
-    assert "LuxPower read rejected (all_zero)" in captured.err, \
+    assert "LuxPower read rejected (all_zero)" in captured.err, (
         f"the existing stderr diagnostic is unchanged {captured.err!r}"
+    )
     assert captured.out == "", "nothing is published to stdout on a rejected read"
     records = lines(log_dir / "luxpower.log")
     rejected = [r for r in records if r["event"] == "read_rejected"]
@@ -237,8 +275,7 @@ def test_a_healthy_run_logs_one_info_record_and_stays_silent(sync_module, capsys
     ok, event, state = sync_module.sync_luxpower(fetch=lambda: LIVE_PAYLOAD)
     captured = capsys.readouterr()
     assert ok is True and event is None, (ok, event)
-    assert captured.out == "" and captured.err == "", \
-        f"a healthy run prints nothing - silent on success {captured}"
+    assert captured.out == "" and captured.err == "", f"a healthy run prints nothing - silent on success {captured}"
     runs = [r for r in lines(log_dir / "luxpower.log") if r["event"] == "sync_run"]
     assert len(runs) == 1, runs
     record = runs[0]
@@ -248,6 +285,7 @@ def test_a_healthy_run_logs_one_info_record_and_stays_silent(sync_module, capsys
 
 
 # --- Windows msvcrt lock fallback -------------------------------------------------
+
 
 def _fake_msvcrt(locking_fn):
     return types.SimpleNamespace(LK_NBLCK=2, LK_UNLCK=0, locking=locking_fn)
@@ -320,6 +358,7 @@ def test_db_warn_once_mirrors_directly_via_luxpower_logging(log_dir, monkeypatch
 
 
 # --- Issue #88: POSIX fcntl._file_lock LOCK_NB polling and timeout ----------------
+
 
 def _fake_fcntl(flock_fn):
     return types.SimpleNamespace(LOCK_EX=2, LOCK_NB=4, LOCK_UN=8, flock=flock_fn)

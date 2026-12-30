@@ -153,6 +153,7 @@ def test_roundtrip_via_store_package_and_db_facade(tmp_path):
 
 # --- Issue #17: store/migrations.py guard & pre-v2 fallback coverage ------------
 
+
 def test_migrations_reject_future_schema_and_missing_sql_files(tmp_path):
     db_file = str(tmp_path / "future.db")
     con = connection.connect(db_file)
@@ -218,6 +219,7 @@ def test_migrations_tolerate_pre_v2_db_without_schema_migration_table(tmp_path):
 
 # --- Wave 3A: Store Hygiene (#78, #79, #80, #115, #116, #117) -------------------
 
+
 def test_query_on_missing_db_raises_without_creating_file(tmp_path):
     """#78: read queries must open read-only and never leave a 0-byte file on disk."""
     missing = tmp_path / "never_created.db"
@@ -242,9 +244,7 @@ def test_post_analysis_rows_is_readonly_and_handles_missing_table(tmp_path):
     assert ldb.post_analysis_rows(str(v2_path)) == []
     ro = connection.connect_readonly(str(v2_path))
     try:
-        has_tbl = ro.execute(
-            "select 1 from sqlite_master where type='table' and name='post_analysis'"
-        ).fetchone()
+        has_tbl = ro.execute("select 1 from sqlite_master where type='table' and name='post_analysis'").fetchone()
         assert has_tbl is None, "post_analysis_rows must not create post_analysis on read"
     finally:
         ro.close()
@@ -378,11 +378,14 @@ def test_mirror_audit_zero_inserted_returns_false_without_breaking_empty_mutes(t
 
     # If insert_audit reports 0 rows inserted, mirror('audit', ...) must report False.
     monkeypatch.setattr(writers, "insert_audit", lambda *_a, **_kw: 0)
-    assert writers.mirror(
-        "audit",
-        {"action": "noop", "at": "2026-11-20T12:00:00+00:00"},
-        path=db_file,
-    ) is False
+    assert (
+        writers.mirror(
+            "audit",
+            {"action": "noop", "at": "2026-11-20T12:00:00+00:00"},
+            path=db_file,
+        )
+        is False
+    )
 
 
 def test_reserve_by_day_uses_latest_pass2_and_omits_latest_null(tmp_path):
@@ -474,18 +477,14 @@ def test_ensure_schema_refuses_future_store_without_recreating_dropped_objects(t
         con.execute(f"pragma user_version = {future}")
         con.commit()
 
-        before_master = con.execute(
-            "select type, name, sql from sqlite_master order by type, name"
-        ).fetchall()
+        before_master = con.execute("select type, name, sql from sqlite_master order by type, name").fetchall()
         before_epochs = con.execute("select count(*) from bank_epoch").fetchone()[0]
         assert before_epochs == 0
 
         with pytest.raises(RuntimeError, match=f"database is schema v{future}"):
             migrations.ensure_schema(con)
 
-        after_master = con.execute(
-            "select type, name, sql from sqlite_master order by type, name"
-        ).fetchall()
+        after_master = con.execute("select type, name, sql from sqlite_master order by type, name").fetchall()
         after_epochs = con.execute("select count(*) from bank_epoch").fetchone()[0]
         assert migrations.schema_version(con) == future
         assert after_master == before_master, "refused ensure_schema mutated sqlite_master"

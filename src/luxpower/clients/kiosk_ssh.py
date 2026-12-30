@@ -111,25 +111,29 @@ def build_ssh_command(
         if any(ch in known_hosts for ch in ('"', "\n", "\r")):
             raise ValueError(f"invalid known_hosts path: {known_hosts!r}")
         known_hosts_opt = f'"{known_hosts}"' if any(ch.isspace() for ch in known_hosts) else known_hosts
-        argv.extend([
-            "-o",
-            "StrictHostKeyChecking=yes",
-            "-o",
-            f"UserKnownHostsFile={known_hosts_opt}",
-            "-o",
-            "GlobalKnownHostsFile=none",
-            "-o",
-            "UpdateHostKeys=no",
-        ])
+        argv.extend(
+            [
+                "-o",
+                "StrictHostKeyChecking=yes",
+                "-o",
+                f"UserKnownHostsFile={known_hosts_opt}",
+                "-o",
+                "GlobalKnownHostsFile=none",
+                "-o",
+                "UpdateHostKeys=no",
+            ]
+        )
     else:
         argv.extend(["-o", "StrictHostKeyChecking=accept-new"])
-    argv.extend([
-        "-o",
-        f"ConnectTimeout={connect_timeout}",
-        "--",
-        safe_host,
-        remote_cmd,
-    ])
+    argv.extend(
+        [
+            "-o",
+            f"ConnectTimeout={connect_timeout}",
+            "--",
+            safe_host,
+            remote_cmd,
+        ]
+    )
     return argv
 
 
@@ -212,11 +216,7 @@ def publish_html(
         return False
 
     if res.returncode != 0:
-        err = (
-            res.stderr.decode("utf-8", errors="replace")
-            if isinstance(res.stderr, bytes)
-            else (res.stderr or "")
-        )
+        err = res.stderr.decode("utf-8", errors="replace") if isinstance(res.stderr, bytes) else (res.stderr or "")
         detail = err.strip() or f"exit {res.returncode}"
         if warn_stderr_prefix:
             print(f"{warn_stderr_prefix} ({detail})", file=sys.stderr)

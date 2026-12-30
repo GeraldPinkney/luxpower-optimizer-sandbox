@@ -107,9 +107,14 @@ FORECAST_FALLBACK_GROUP: tuple[str, dict[str, Any]] = _planner.FORECAST_FALLBACK
 # before the trial, capping peak export at ~3.0 kWh while the plan predicted
 # 5.53 - the export shortfall is the cap, not the model. The optimiser may
 # lower that limit, but NEVER below FORCED_DISCHARGE_MIN_SOC_PERCENT.
-WRITE_ALLOWLIST = ["ac_charge_enable", "ac_charge_window", "ac_charge_soc_limit",
-                   "forced_discharge_enable", "forced_discharge_soc_limit",
-                   "forced_discharge_window"]
+WRITE_ALLOWLIST = [
+    "ac_charge_enable",
+    "ac_charge_window",
+    "ac_charge_soc_limit",
+    "forced_discharge_enable",
+    "forced_discharge_soc_limit",
+    "forced_discharge_window",
+]
 
 VIRTUAL_STATE_FILE = _cfg.DEFAULT_VIRTUAL_STATE_FILE
 
@@ -188,14 +193,10 @@ def get_live_tariffs(today=None):
 
     return _planner.resolve_tariffs(
         today,
-        import_offpeak_override=(
-            float(env_import_offpeak) if env_import_offpeak is not None else None
-        ),
+        import_offpeak_override=(float(env_import_offpeak) if env_import_offpeak is not None else None),
         import_day_override=float(env_import_day) if env_import_day is not None else None,
         import_peak_override=float(env_import_peak) if env_import_peak is not None else None,
-        export_offpeak_override=(
-            float(env_export_offpeak) if env_export_offpeak is not None else None
-        ),
+        export_offpeak_override=(float(env_export_offpeak) if env_export_offpeak is not None else None),
         export_day_override=float(env_export_day) if env_export_day is not None else None,
         export_peak_override=float(env_export_peak) if env_export_peak is not None else None,
     )
@@ -331,8 +332,7 @@ def get_historical_load_profile(
 
 async def _forecast_entries(ha_env):
     """Raw per-entry forecast responses from Home Assistant (read-only)."""
-    ws_url = (ha_env["HA_URL"].replace("http://", "ws://").replace("https://", "wss://")
-              .rstrip("/") + "/api/websocket")
+    ws_url = ha_env["HA_URL"].replace("http://", "ws://").replace("https://", "wss://").rstrip("/") + "/api/websocket"
     async with websockets.connect(ws_url) as ws:
         await ws.recv()
         await ws.send(json.dumps({"type": "auth", "access_token": ha_env["HA_TOKEN"]}))
@@ -353,16 +353,21 @@ async def _forecast_entries(ha_env):
                 if res.get("id") == msg_id:
                     return res
 
-        entries = [e for e in (await call({"type": "config_entries/get"})).get("result", [])
-                   if e.get("domain") == "forecast_solar"]
+        entries = [
+            e
+            for e in (await call({"type": "config_entries/get"})).get("result", [])
+            if e.get("domain") == "forecast_solar"
+        ]
         for entry in entries:
-            res = await call({
-                "type": "call_service",
-                "domain": "forecast_solar",
-                "service": "get_forecast",
-                "service_data": {"config_entry": entry["entry_id"], "resolution": "hourly"},
-                "return_response": True,
-            })
+            res = await call(
+                {
+                    "type": "call_service",
+                    "domain": "forecast_solar",
+                    "service": "get_forecast",
+                    "service_data": {"config_entry": entry["entry_id"], "resolution": "hourly"},
+                    "return_response": True,
+                }
+            )
             results.append((entry["entry_id"], res.get("result", {}).get("response", {})))
         return results
 
@@ -403,14 +408,19 @@ def load_forecast_group(path=None, name=None):
             raise ValueError(f"no '{name}' group with entries in {path}")
         scale = float(spec.get("forecast_scale") or 1.0)
         cap_w = spec.get("cap_w")
-        return name, {"entries": list(spec["entries"]), "forecast_scale": scale,
-                      "cap_w": float(cap_w) if cap_w else None}
+        return name, {
+            "entries": list(spec["entries"]),
+            "forecast_scale": scale,
+            "cap_w": float(cap_w) if cap_w else None,
+        }
     except (OSError, ValueError, TypeError, AttributeError) as e:
         group = _forecast_fallback_group(str(e))
-        print(f"Warning: forecast group config unusable ({e}); using the "
-              f"'{group[0]}' entries held in code at scale "
-              f"{group[1]['forecast_scale']}, not the config's fitted scale.",
-              file=sys.stderr)
+        print(
+            f"Warning: forecast group config unusable ({e}); using the "
+            f"'{group[0]}' entries held in code at scale "
+            f"{group[1]['forecast_scale']}, not the config's fitted scale.",
+            file=sys.stderr,
+        )
         return group
 
 
@@ -442,8 +452,7 @@ def get_hourly_solar_forecast(ha_env, day=None, return_detail=False, raise_on_er
     return (hourly, detail) if return_detail else hourly
 
 
-def solar_calibration_factor(min_days=SOLAR_FACTOR_MIN_DAYS, max_days=SOLAR_FACTOR_MAX_DAYS,
-                             clamp=SOLAR_FACTOR_CLAMP):
+def solar_calibration_factor(min_days=SOLAR_FACTOR_MIN_DAYS, max_days=SOLAR_FACTOR_MAX_DAYS, clamp=SOLAR_FACTOR_CLAMP):
     """Scale factor from observed yield vs raw forecast, learned from the trial log.
 
     Returns (factor, n_days_used, source). Only rows written by the current
@@ -521,7 +530,7 @@ def fetch_physical_soc(ha_env, *, return_detail=False):
     """
     soc_req = urllib.request.Request(  # noqa: S310  # http/https URL from config or fixed endpoint
         f"{ha_env['HA_URL'].rstrip('/')}/api/states/sensor.luxpower_battery_soc",
-        headers={"Authorization": "Bearer " + ha_env["HA_TOKEN"]}
+        headers={"Authorization": "Bearer " + ha_env["HA_TOKEN"]},
     )
     with urllib.request.urlopen(soc_req, timeout=10) as res:  # noqa: S310  # http/https URL from config or fixed endpoint
         payload = json.loads(res.read().decode())
@@ -532,11 +541,7 @@ def fetch_physical_soc(ha_env, *, return_detail=False):
         return soc
     attrs = payload.get("attributes")
     is_estimated = isinstance(attrs, dict) and bool(attrs.get("estimate"))
-    anchor_source = (
-        _planner.ANCHOR_SOURCE_ESTIMATED_BMS_DOWN
-        if is_estimated
-        else _planner.ANCHOR_SOURCE_PHYSICAL
-    )
+    anchor_source = _planner.ANCHOR_SOURCE_ESTIMATED_BMS_DOWN if is_estimated else _planner.ANCHOR_SOURCE_PHYSICAL
     return soc, anchor_source
 
 
@@ -580,28 +585,46 @@ def _record_soc_fallback(ha_env, mode, timestamp, exc):
     """Persist and publish the emergency fallback record when physical SoC cannot be read."""
     print(f"API TIMEOUT / FALLBACK TRIGGERED: Failed to fetch physical SoC ({exc})", file=sys.stderr)
     fallback_record = {
-        "timestamp": timestamp, "execution_pass": mode, "physical_soc": None,
-        "virtual_soc": None, "solar_forecast_today_kwh": None,
-        "target_cutoff_soc": None, "ac_charge_action": None,
-        "exportable_surplus_kwh": None, "export_target_watts": None,
-        "arbitrage_viable": None, "estimated_savings_gbp": None,
+        "timestamp": timestamp,
+        "execution_pass": mode,
+        "physical_soc": None,
+        "virtual_soc": None,
+        "solar_forecast_today_kwh": None,
+        "target_cutoff_soc": None,
+        "ac_charge_action": None,
+        "exportable_surplus_kwh": None,
+        "export_target_watts": None,
+        "arbitrage_viable": None,
+        "estimated_savings_gbp": None,
         "status": "API_TIMEOUT_FALLBACK",
     }
     log_execution_csv(fallback_record)
     _publish_ha_sensors_checked(
         ha_env,
-        [(
-            "sensor.luxpower_optimizer_status",
-            "API_TIMEOUT_FALLBACK",
-            {"friendly_name": "LuxPower Optimizer Status"},
-        )],
+        [
+            (
+                "sensor.luxpower_optimizer_status",
+                "API_TIMEOUT_FALLBACK",
+                {"friendly_name": "LuxPower Optimizer Status"},
+            )
+        ],
     )
     return fallback_record
 
 
-def _build_plan_artifact(ctx, *, anchor_soc, target_cutoff_soc, charge_window,
-                         expected_soc_1530, exportable_surplus_kwh, export_window,
-                         feasible, status, extra=None):
+def _build_plan_artifact(
+    ctx,
+    *,
+    anchor_soc,
+    target_cutoff_soc,
+    charge_window,
+    expected_soc_1530,
+    exportable_surplus_kwh,
+    export_window,
+    feasible,
+    status,
+    extra=None,
+):
     """Construct the machine-readable plan artifact shared across Pass 1 and Pass 2."""
     return _planner.build_plan_artifact(
         ctx,
@@ -665,37 +688,43 @@ def _persist_and_publish(ha_env, mode, dry_run, plan, record, virtual_state=None
     # #73: Publish target_soc only when target_cutoff_soc is set (PASS_1), so the
     # owner-facing "Target Cutoff SoC" sensor keeps one meaning all day.
     if record.get("target_cutoff_soc") is not None:
-        updates.append((
-            "sensor.luxpower_optimizer_target_soc",
-            record["target_cutoff_soc"],
+        updates.append(
+            (
+                "sensor.luxpower_optimizer_target_soc",
+                record["target_cutoff_soc"],
+                {
+                    "friendly_name": "LuxPower Optimizer Target Cutoff SoC",
+                    "unit_of_measurement": "%",
+                    "device_class": "battery",
+                    "virtual_soc": record["virtual_soc"],
+                    "physical_soc": record["physical_soc"],
+                },
+            )
+        )
+    updates.append(
+        (
+            "sensor.luxpower_optimizer_status",
+            record["status"],
             {
-                "friendly_name": "LuxPower Optimizer Target Cutoff SoC",
-                "unit_of_measurement": "%",
-                "device_class": "battery",
-                "virtual_soc": record["virtual_soc"],
-                "physical_soc": record["physical_soc"],
+                "friendly_name": "LuxPower Optimizer Status",
+                "mode": mode,
+                "ac_action": record["ac_charge_action"],
+                "export_watts": record["export_target_watts"],
+                "is_dry_run": dry_run,
             },
-        ))
-    updates.append((
-        "sensor.luxpower_optimizer_status",
-        record["status"],
-        {
-            "friendly_name": "LuxPower Optimizer Status",
-            "mode": mode,
-            "ac_action": record["ac_charge_action"],
-            "export_watts": record["export_target_watts"],
-            "is_dry_run": dry_run,
-        },
-    ))
-    updates.append((
-        "sensor.luxpower_optimizer_estimated_savings",
-        record["estimated_savings_gbp"],
-        {
-            "friendly_name": "LuxPower Optimizer Estimated Savings",
-            "unit_of_measurement": "£",
-            "device_class": "monetary",
-        },
-    ))
+        )
+    )
+    updates.append(
+        (
+            "sensor.luxpower_optimizer_estimated_savings",
+            record["estimated_savings_gbp"],
+            {
+                "friendly_name": "LuxPower Optimizer Estimated Savings",
+                "unit_of_measurement": "£",
+                "device_class": "monetary",
+            },
+        )
+    )
     _publish_ha_sensors_checked(ha_env, updates)
 
 
@@ -748,6 +777,7 @@ def _run_post_pass_charts_hook():
     """Refresh the solar charts dashboard after a pass; non-fatal on failure."""
     try:
         from luxpower import charts
+
         charts.main()
     except Exception as exc:  # noqa: BLE001  # boundary fallback/logging
         print(f"Warning: post-pass charts hook failed ({exc})", file=sys.stderr)
@@ -777,9 +807,7 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True, now=None):
     Returns the execution record (the same row written to the history CSV).
     """
     if mode not in VALID_PASS_MODES:
-        raise ValueError(
-            f"Unsupported optimization mode: {mode!r}; expected one of {sorted(VALID_PASS_MODES)}"
-        )
+        raise ValueError(f"Unsupported optimization mode: {mode!r}; expected one of {sorted(VALID_PASS_MODES)}")
     ha_env = load_ha_env()
     now = _resolve_run_now(now)
     operating_day = lpc.operating_day_for(now)
@@ -844,12 +872,9 @@ def run_optimization(mode="PASS_1_MORNING", dry_run=True, now=None):
         # TASK-30: the evening reserve floor, computed from this pass's own forecast.
         # Stored in the plan artifact; the executor writes it to the inverter later,
         # behind the interlocks, once the Stage 1 gate passes.
-        "forced_discharge_reserve": forced_discharge_reserve_soc(
-            load_profile, solar_forecast, solar_factor),
+        "forced_discharge_reserve": forced_discharge_reserve_soc(load_profile, solar_forecast, solar_factor),
     }
 
-    plan, record, next_virtual_state = (
-        _run_pass1(ctx) if mode == "PASS_1_MORNING" else _run_pass2(ctx)
-    )
+    plan, record, next_virtual_state = _run_pass1(ctx) if mode == "PASS_1_MORNING" else _run_pass2(ctx)
     _persist_and_publish(ha_env, mode, dry_run, plan, record, virtual_state=next_virtual_state)
     return record

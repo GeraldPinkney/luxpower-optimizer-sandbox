@@ -22,6 +22,7 @@ old harness stubbed the planner with plain module assignments (`lpo.x = lambda`)
 which outlive the run - under a single pytest process that would have left the
 planner stubbed for every later test in the session. Those are monkeypatch now.
 """
+
 import contextlib
 import datetime
 import io
@@ -80,8 +81,11 @@ for h, v in {2: 0.4, 6: 0.7, 7: 0.9, 8: 0.8, 17: 1.2, 18: 1.6, 19: 1.4, 20: 1.0,
 
 LOAD_LIGHT = {h: 0.30 for h in range(24)}
 
-DETAIL = {"entries": [{"entity": "sensor.solar_forecast", "status": "live", "stamps": 24}],
-          "stale_entries": [], "day": "fixture"}
+DETAIL = {
+    "entries": [{"entity": "sensor.solar_forecast", "status": "live", "stamps": 24}],
+    "stale_entries": [],
+    "day": "fixture",
+}
 
 FIXED_NOW = datetime.datetime(2026, 11, 17, 2, 0, 35, tzinfo=datetime.UTC)
 PASS2_NOW = datetime.datetime(2026, 11, 17, 15, 30, 5, tzinfo=datetime.UTC)
@@ -90,52 +94,154 @@ SAME_DAY_TWIN_UPDATE = FIXED_NOW.isoformat()
 
 SCENARIOS = [
     # (name, mode, dry_run, physical_soc, virtual_state, solar, load, calibration, now, tariffs)
-    ("pass1_dry_run_typical", "PASS_1_MORNING", True, 42.0,
-     {"virtual_soc_end_of_day": 61.5, "last_update": "fixture"}, SOLAR, LOAD, (1.0, 0, "insufficient_days"),
-     FIXED_NOW, TARIFFS),
-    ("pass1_pre_0200_boundary", "PASS_1_MORNING", True, 42.0,
-     {"virtual_soc_end_of_day": 61.5, "last_update": "fixture"}, SOLAR, LOAD, (1.0, 0, "insufficient_days"),
-     PRE_0200_NOW, TARIFFS),
-    ("pass1_execute_typical", "PASS_1_MORNING", False, 42.0,
-     {"virtual_soc_end_of_day": 61.5}, SOLAR, LOAD, (1.0, 0, "insufficient_days"),
-     FIXED_NOW, TARIFFS),
-    ("pass1_dry_run_calibrated", "PASS_1_MORNING", True, 30.0,
-     {"virtual_soc_end_of_day": 55.0}, SOLAR, LOAD, (1.25, 4, "trial_log"),
-     FIXED_NOW, TARIFFS),
-    ("pass1_infeasible_low_solar", "PASS_1_MORNING", True, 22.0,
-     {"virtual_soc_end_of_day": 24.0},
-     {h: (0.1 if 10 <= h <= 14 else 0.0) for h in range(24)},
-     {h: (1.8 if 16 <= h <= 21 else 0.9) for h in range(24)},
-     (1.0, 0, "insufficient_days"),
-     FIXED_NOW, TARIFFS),
+    (
+        "pass1_dry_run_typical",
+        "PASS_1_MORNING",
+        True,
+        42.0,
+        {"virtual_soc_end_of_day": 61.5, "last_update": "fixture"},
+        SOLAR,
+        LOAD,
+        (1.0, 0, "insufficient_days"),
+        FIXED_NOW,
+        TARIFFS,
+    ),
+    (
+        "pass1_pre_0200_boundary",
+        "PASS_1_MORNING",
+        True,
+        42.0,
+        {"virtual_soc_end_of_day": 61.5, "last_update": "fixture"},
+        SOLAR,
+        LOAD,
+        (1.0, 0, "insufficient_days"),
+        PRE_0200_NOW,
+        TARIFFS,
+    ),
+    (
+        "pass1_execute_typical",
+        "PASS_1_MORNING",
+        False,
+        42.0,
+        {"virtual_soc_end_of_day": 61.5},
+        SOLAR,
+        LOAD,
+        (1.0, 0, "insufficient_days"),
+        FIXED_NOW,
+        TARIFFS,
+    ),
+    (
+        "pass1_dry_run_calibrated",
+        "PASS_1_MORNING",
+        True,
+        30.0,
+        {"virtual_soc_end_of_day": 55.0},
+        SOLAR,
+        LOAD,
+        (1.25, 4, "trial_log"),
+        FIXED_NOW,
+        TARIFFS,
+    ),
+    (
+        "pass1_infeasible_low_solar",
+        "PASS_1_MORNING",
+        True,
+        22.0,
+        {"virtual_soc_end_of_day": 24.0},
+        {h: (0.1 if 10 <= h <= 14 else 0.0) for h in range(24)},
+        {h: (1.8 if 16 <= h <= 21 else 0.9) for h in range(24)},
+        (1.0, 0, "insufficient_days"),
+        FIXED_NOW,
+        TARIFFS,
+    ),
     # #120: Non-saturating, non-clamping PASS_1 day (pins #98 half-weight hour 15 and #54).
-    ("pass1_non_saturating_1530", "PASS_1_MORNING", True, 35.0,
-     {"virtual_soc_end_of_day": 35.0}, SOLAR_MID, LOAD_LIGHT, (1.0, 0, "insufficient_days"),
-     FIXED_NOW, TARIFFS),
+    (
+        "pass1_non_saturating_1530",
+        "PASS_1_MORNING",
+        True,
+        35.0,
+        {"virtual_soc_end_of_day": 35.0},
+        SOLAR_MID,
+        LOAD_LIGHT,
+        (1.0, 0, "insufficient_days"),
+        FIXED_NOW,
+        TARIFFS,
+    ),
     # #120: Low-SoC PASS_1 day (start_soc < 15%, pins #70 3 kW AC charge cap).
-    ("pass1_low_soc_power_cap", "PASS_1_MORNING", True, 5.0,
-     {"virtual_soc_end_of_day": 10.0},
-     {h: 0.0 for h in range(24)},
-     {h: 0.34 for h in range(24)},
-     (1.0, 0, "insufficient_days"),
-     FIXED_NOW, TARIFFS),
-    ("pass2_dry_run_no_drift", "PASS_2_EVENING", True, 46.0,
-     {"virtual_soc_1530": 44.0, "last_update": SAME_DAY_TWIN_UPDATE}, SOLAR, LOAD, (1.0, 0, "insufficient_days"),
-     FIXED_NOW, TARIFFS),
-    ("pass2_dry_run_calibration_event", "PASS_2_EVENING", True, 82.0,
-     {"virtual_soc_1530": 38.0, "last_update": SAME_DAY_TWIN_UPDATE}, SOLAR, LOAD, (1.0, 0, "insufficient_days"),
-     FIXED_NOW, TARIFFS),
-    ("pass2_execute", "PASS_2_EVENING", False, 46.0,
-     {"virtual_soc_1530": 44.0, "last_update": SAME_DAY_TWIN_UPDATE}, SOLAR, LOAD, (1.0, 0, "insufficient_days"),
-     FIXED_NOW, TARIFFS),
+    (
+        "pass1_low_soc_power_cap",
+        "PASS_1_MORNING",
+        True,
+        5.0,
+        {"virtual_soc_end_of_day": 10.0},
+        {h: 0.0 for h in range(24)},
+        {h: 0.34 for h in range(24)},
+        (1.0, 0, "insufficient_days"),
+        FIXED_NOW,
+        TARIFFS,
+    ),
+    (
+        "pass2_dry_run_no_drift",
+        "PASS_2_EVENING",
+        True,
+        46.0,
+        {"virtual_soc_1530": 44.0, "last_update": SAME_DAY_TWIN_UPDATE},
+        SOLAR,
+        LOAD,
+        (1.0, 0, "insufficient_days"),
+        FIXED_NOW,
+        TARIFFS,
+    ),
+    (
+        "pass2_dry_run_calibration_event",
+        "PASS_2_EVENING",
+        True,
+        82.0,
+        {"virtual_soc_1530": 38.0, "last_update": SAME_DAY_TWIN_UPDATE},
+        SOLAR,
+        LOAD,
+        (1.0, 0, "insufficient_days"),
+        FIXED_NOW,
+        TARIFFS,
+    ),
+    (
+        "pass2_execute",
+        "PASS_2_EVENING",
+        False,
+        46.0,
+        {"virtual_soc_1530": 44.0, "last_update": SAME_DAY_TWIN_UPDATE},
+        SOLAR,
+        LOAD,
+        (1.0, 0, "insufficient_days"),
+        FIXED_NOW,
+        TARIFFS,
+    ),
     # #120: Profitable PASS_2 export day (pins #68 stateful twin, #69 export_worthwhile, #73 feasible).
-    ("pass2_profitable_export", "PASS_2_EVENING", True, 92.0,
-     {"virtual_soc_1530": 90.0, "last_update": SAME_DAY_TWIN_UPDATE}, SOLAR, LOAD_LIGHT, (1.0, 0, "insufficient_days"),
-     PASS2_NOW, TARIFFS),
+    (
+        "pass2_profitable_export",
+        "PASS_2_EVENING",
+        True,
+        92.0,
+        {"virtual_soc_1530": 90.0, "last_update": SAME_DAY_TWIN_UPDATE},
+        SOLAR,
+        LOAD_LIGHT,
+        (1.0, 0, "insufficient_days"),
+        PASS2_NOW,
+        TARIFFS,
+    ),
     # #120: Unprofitable PASS_2 surplus day (pins #69 export_worthwhile=False, #72 unprofitable tariff, #68 no export draw).
-    ("pass2_unprofitable_surplus", "PASS_2_EVENING", True, 92.0,
-     {"virtual_soc_1530": 90.0, "last_update": SAME_DAY_TWIN_UPDATE}, SOLAR, LOAD_LIGHT, (1.0, 0, "insufficient_days"),
-     PASS2_NOW, UNPROFITABLE_TARIFFS),
+    (
+        "pass2_unprofitable_surplus",
+        "PASS_2_EVENING",
+        True,
+        92.0,
+        {"virtual_soc_1530": 90.0, "last_update": SAME_DAY_TWIN_UPDATE},
+        SOLAR,
+        LOAD_LIGHT,
+        (1.0, 0, "insufficient_days"),
+        PASS2_NOW,
+        UNPROFITABLE_TARIFFS,
+    ),
 ]
 
 SCENARIO_BY_NAME = {s[0]: s for s in SCENARIOS}
@@ -158,40 +264,43 @@ def run_scenario(name, monkeypatch):
 
     monkeypatch.setattr(lpo, "load_ha_env", lambda *a, **k: dict(HA_ENV))
     monkeypatch.setattr(lpo, "fetch_physical_soc", lambda *a, **k: physical_soc)
-    monkeypatch.setattr(lpo, "load_virtual_state",
-                        lambda *a, **k: json.loads(json.dumps(virtual_state)))
+    monkeypatch.setattr(lpo, "load_virtual_state", lambda *a, **k: json.loads(json.dumps(virtual_state)))
     monkeypatch.setattr(lpo, "get_live_tariffs", lambda *a, **k: dict(tariffs))
     monkeypatch.setattr(
         lpo,
         "get_historical_load_profile",
         lambda *a, **k: (dict(load), "ha_history") if k.get("return_detail") else dict(load),
     )
-    monkeypatch.setattr(lpo, "get_hourly_solar_forecast",
-                        lambda *a, **k: (dict(solar), json.loads(json.dumps(DETAIL))))
+    monkeypatch.setattr(lpo, "get_hourly_solar_forecast", lambda *a, **k: (dict(solar), json.loads(json.dumps(DETAIL))))
     monkeypatch.setattr(lpo, "solar_calibration_factor", lambda *a, **k: calibration)
-    monkeypatch.setattr(lpo, "save_virtual_state",
-                        lambda state: captured.__setitem__("saved_state", state))
-    monkeypatch.setattr(lpo, "log_execution_csv",
-                        lambda row: captured["csv_rows"].append(row))
-    monkeypatch.setattr(lpo, "write_plan_artifact",
-                        lambda plan: captured["plans"].append(plan))
-    monkeypatch.setattr(lpo, "update_ha_sensor",
-                        lambda env, ent, val, attrs=None: captured["ha_publishes"].append(
-                            {"entity": ent, "state": val, "attrs": attrs}))
+    monkeypatch.setattr(lpo, "save_virtual_state", lambda state: captured.__setitem__("saved_state", state))
+    monkeypatch.setattr(lpo, "log_execution_csv", lambda row: captured["csv_rows"].append(row))
+    monkeypatch.setattr(lpo, "write_plan_artifact", lambda plan: captured["plans"].append(plan))
+    monkeypatch.setattr(
+        lpo,
+        "update_ha_sensor",
+        lambda env, ent, val, attrs=None: captured["ha_publishes"].append(
+            {"entity": ent, "state": val, "attrs": attrs}
+        ),
+    )
 
     buf_err = io.StringIO()
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(buf_err):
         record = lpo.run_optimization(mode=mode, dry_run=dry_run, now=now)
 
-    return normalise({
-        "record": record,
-        "plan": captured["plans"][-1] if captured["plans"] else None,
-        "plan_count": len(captured["plans"]),
-        "csv_rows": captured["csv_rows"],
-        "saved_state": captured["saved_state"],
-        "ha_publishes": captured["ha_publishes"],
-        "stderr_markers": sorted({ln.split(":")[0].strip() for ln in buf_err.getvalue().splitlines() if ln.strip()}),
-    })
+    return normalise(
+        {
+            "record": record,
+            "plan": captured["plans"][-1] if captured["plans"] else None,
+            "plan_count": len(captured["plans"]),
+            "csv_rows": captured["csv_rows"],
+            "saved_state": captured["saved_state"],
+            "ha_publishes": captured["ha_publishes"],
+            "stderr_markers": sorted(
+                {ln.split(":")[0].strip() for ln in buf_err.getvalue().splitlines() if ln.strip()}
+            ),
+        }
+    )
 
 
 def load_golden():
@@ -213,8 +322,7 @@ def describe_differences(expected, result):
         if key == "record" and isinstance(gold, dict) and isinstance(now, dict):
             for record_key in sorted(set(gold) | set(now)):
                 if gold.get(record_key) != now.get(record_key):
-                    lines.append(f"record.{record_key}: golden={gold.get(record_key)!r} "
-                                 f"now={now.get(record_key)!r}")
+                    lines.append(f"record.{record_key}: golden={gold.get(record_key)!r} now={now.get(record_key)!r}")
         else:
             lines.append(f"{key}: golden={str(gold)[:120]!r} now={str(now)[:120]!r}")
     return "\n".join(lines) or "outputs differ"
@@ -238,8 +346,7 @@ def update_fixture():
     return 0
 
 
-_NAMES = (sorted(set(SCENARIO_BY_NAME) | set(load_golden()))
-          if os.path.exists(FIXTURE) else ["<missing fixture>"])
+_NAMES = sorted(set(SCENARIO_BY_NAME) | set(load_golden())) if os.path.exists(FIXTURE) else ["<missing fixture>"]
 
 
 @pytest.mark.parametrize("name", _NAMES)
@@ -252,24 +359,27 @@ def test_scenario_is_behaviour_identical(name, monkeypatch):
     if name not in golden:
         pytest.fail(f"{name}: no golden entry - run with --update to capture it")
     result = run_scenario(name, monkeypatch)
-    assert result == golden[name], \
-        f"{name}: differs in output\n{describe_differences(golden[name], result)}"
+    assert result == golden[name], f"{name}: differs in output\n{describe_differences(golden[name], result)}"
 
 
 def test_the_fixture_covers_every_scenario():
     # A scenario added to the table but never captured is a hole in the gate: the
     # parametrisation above would fail on it, and this says which side is missing.
     golden = load_golden()
-    assert set(golden) <= set(SCENARIO_BY_NAME), \
-        "golden scenarios missing from this run: " + ", ".join(sorted(set(golden) - set(SCENARIO_BY_NAME)))
-    assert set(SCENARIO_BY_NAME) <= set(golden), \
-        "scenarios with no golden entry: " + ", ".join(sorted(set(SCENARIO_BY_NAME) - set(golden)))
+    assert set(golden) <= set(SCENARIO_BY_NAME), "golden scenarios missing from this run: " + ", ".join(
+        sorted(set(golden) - set(SCENARIO_BY_NAME))
+    )
+    assert set(SCENARIO_BY_NAME) <= set(golden), "scenarios with no golden entry: " + ", ".join(
+        sorted(set(SCENARIO_BY_NAME) - set(golden))
+    )
 
 
 if __name__ == "__main__":
     if "--update" in sys.argv:
         sys.exit(update_fixture())
     print(__doc__)
-    print("Run the comparison with pytest: "
-          "/opt/data/venvs/luxpower-tests/bin/python -m pytest tests/test_planner_golden.py")
+    print(
+        "Run the comparison with pytest: "
+        "/opt/data/venvs/luxpower-tests/bin/python -m pytest tests/test_planner_golden.py"
+    )
     sys.exit(0)

@@ -195,6 +195,7 @@ def test_stdlib_logging_not_shadowed_by_luxpower_logging():
 
 # --- Issue #110: validate SSH host and separate options with `--` ---------------
 
+
 @pytest.mark.parametrize(
     "bad_host",
     [

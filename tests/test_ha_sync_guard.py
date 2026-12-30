@@ -11,6 +11,7 @@ once-per-episode alert contract, the P-55 retry ladder and the stdout contract t
 Converted from the script-style runner (TASK-39). The check labels are kept
 verbatim as assertion messages so a failure still reads the same.
 """
+
 import json
 import urllib.error
 
@@ -23,16 +24,37 @@ pytestmark = pytest.mark.usefixtures("isolated_state")
 
 # A real payload (portal read 9 Nov 2026 11:33, faulted battery: SoC held, no power flow).
 LIVE = {
-    "success": True, "soc": 68, "vBat": 522, "tBat": 0, "ppv": 379,
-    "pToGrid": 0, "pToUser": 0, "consumptionPower": 0, "batPower": 0,
-    "pCharge": 0, "pDisCharge": 0, "bmsCharge": False, "bmsDischarge": False,
-    "maxChgCurr": 800, "statusText": "warning", "warningCode": 1, "faultCode": 0,
+    "success": True,
+    "soc": 68,
+    "vBat": 522,
+    "tBat": 0,
+    "ppv": 379,
+    "pToGrid": 0,
+    "pToUser": 0,
+    "consumptionPower": 0,
+    "batPower": 0,
+    "pCharge": 0,
+    "pDisCharge": 0,
+    "bmsCharge": False,
+    "bmsDischarge": False,
+    "maxChgCurr": 800,
+    "statusText": "warning",
+    "warningCode": 1,
+    "faultCode": 0,
     "serialNum": "2232005016",
 }
 
 # The placeholder shape observed on 6 and 8 Nov: a "successful" body with no measurement.
-PLACEHOLDER = {"success": True, "soc": 0, "vBat": 0, "ppv": 0, "pToGrid": 0,
-               "pToUser": 0, "consumptionPower": 0, "statusText": "unknown"}
+PLACEHOLDER = {
+    "success": True,
+    "soc": 0,
+    "vBat": 0,
+    "ppv": 0,
+    "pToGrid": 0,
+    "pToUser": 0,
+    "consumptionPower": 0,
+    "statusText": "unknown",
+}
 
 
 def payload(**over):
@@ -65,12 +87,14 @@ def ha_writes(monkeypatch):
     """Stub the HA side and record what would have been published."""
     written = []
     monkeypatch.setattr(sync, "get_ha_config", lambda: {"url": "http://ha.test", "token": "t"})
-    monkeypatch.setattr(sync, "update_ha_sensor",
-                        lambda cfg, entity, val, attrs=None: written.append((entity, val)) or True)
+    monkeypatch.setattr(
+        sync, "update_ha_sensor", lambda cfg, entity, val, attrs=None: written.append((entity, val)) or True
+    )
     return written
 
 
 # --- the guard -------------------------------------------------------------
+
 
 def test_payload_validation():
     ok, reason = sync.runtime_is_usable(LIVE)
@@ -107,8 +131,8 @@ def test_payload_validation():
         assert not ok and reason == "soc_out_of_range", f"non-finite SoC {bad_soc!r} must be rejected: {reason}"
 
 
-
 # --- the counter and the alert contract ------------------------------------
+
 
 def test_state_machine():
     state, event = sync.next_state({}, False, "all_zero", "t1")
@@ -121,8 +145,9 @@ def test_state_machine():
     assert event is None, f"a continuing outage does not re-alert {event}"
     state, event = sync.next_state(state, True, "ok", "t5", soc=68)
     assert event == ("recovered", 4), f"recovery is announced once {event}"
-    assert state["consecutive_rejections"] == 0 and state["alert_sent"] is False, \
+    assert state["consecutive_rejections"] == 0 and state["alert_sent"] is False, (
         "the counter and alert flag reset on recovery"
+    )
     state, event = sync.next_state(state, True, "ok", "t6", soc=68)
     assert event is None, f"a second good read says nothing {event}"
 
@@ -133,40 +158,46 @@ def test_state_machine():
 
 # --- end to end: nothing is written to HA on a rejected read ---------------
 
+
 def test_rejected_read_writes_nothing(ha_writes):
     # TASK-55: the sync state lives in the store, so there is no state file to read
     # back - the streak is asserted through the same reader the cron job uses.
-    results = [sync.sync_luxpower(fetch=lambda: PLACEHOLDER, now=None)
-               for _ in range(3)]
-    assert all(r[0] is True for r in results) and ha_writes == [], \
+    results = [sync.sync_luxpower(fetch=lambda: PLACEHOLDER, now=None) for _ in range(3)]
+    assert all(r[0] is True for r in results) and ha_writes == [], (
         f"rejected reads report success without writing sensors results={results} written={ha_writes}"
+    )
     assert results[2][1] == ("alert", 3), f"the alert fires on the third rejected read {results[2]}"
     stored = ldb.sync_state()
-    assert stored["consecutive_rejections"] == 3 and stored["last_reason"] == "all_zero", \
+    assert stored["consecutive_rejections"] == 3 and stored["last_reason"] == "all_zero", (
         f"the store records the streak and the reason {json.dumps(stored)}"
+    )
 
     ok, event, _state = sync.sync_luxpower(fetch=lambda: LIVE)
     assert ok and len(ha_writes) == 8, f"a real read resumes publishing all eight sensors ok={ok} written={ha_writes}"
     assert event == ("recovered", 3), f"and announces the recovery {event}"
     stored = ldb.sync_state()
-    assert stored["consecutive_rejections"] == 0 and stored["last_good_soc"] == 68, \
+    assert stored["consecutive_rejections"] == 0 and stored["last_good_soc"] == 68, (
         f"the store keeps the last good SoC {json.dumps(stored)}"
+    )
 
 
 # --- P-55: bounded retry for transient portal failures ---------------------
+
 
 def test_retry_ladder():
     sleeps = []
     f = Flaky([LIVE])
     got, used = sync.fetch_with_retry(f, sleep=sleeps.append)
-    assert used == 1 and got is LIVE and sleeps == [], \
+    assert used == 1 and got is LIVE and sleeps == [], (
         f"a healthy portal is read once with no sleep used={used} sleeps={sleeps}"
+    )
 
     sleeps = []
     f = Flaky([http_error(502), LIVE])
     got, used = sync.fetch_with_retry(f, sleep=sleeps.append)
-    assert used == 2 and got is LIVE and sleeps == [0.5], \
+    assert used == 2 and got is LIVE and sleeps == [0.5], (
         f"one 502 is retried inside the same tick used={used} sleeps={sleeps}"
+    )
 
     sleeps = []
     f = Flaky([http_error(502)])
@@ -175,8 +206,9 @@ def test_retry_ladder():
         raised = None
     except sync.FetchFailed as exc:
         raised = exc
-    assert raised is not None and raised.attempts == 3 and raised.reason == "transport:HTTP 502", \
+    assert raised is not None and raised.attempts == 3 and raised.reason == "transport:HTTP 502", (
         f"three consecutive 502s exhaust the ladder with a named reason {raised and (raised.reason, raised.attempts)}"
+    )
     assert sleeps == [0.5, 1.5], f"backoff is bounded (0.5s then 1.5s) {sleeps}"
 
     sleeps = []
@@ -186,8 +218,9 @@ def test_retry_ladder():
         raised = None
     except sync.FetchFailed as exc:
         raised = exc
-    assert raised is not None and raised.attempts == 1 and sleeps == [], \
+    assert raised is not None and raised.attempts == 1 and sleeps == [], (
         f"a credential error is not retried {raised and raised.attempts} sleeps={sleeps}"
+    )
 
     clock = {"now": 0.0}
 
@@ -202,35 +235,43 @@ def test_retry_ladder():
         raised = None
     except sync.FetchFailed as exc:
         raised = exc
-    assert raised is not None and raised.attempts == 2, \
+    assert raised is not None and raised.attempts == 2, (
         f"the deadline abandons the ladder instead of overrunning the next tick {raised and raised.attempts}"
+    )
 
 
 # --- a transient failure that recovers must not cost a stale tick or an alert
 
+
 def test_retry_recovery(ha_writes):
     ok, event, state = sync.sync_luxpower(fetch=Flaky([http_error(502), LIVE]))
-    assert ok and len(ha_writes) == 8 and event is None, \
+    assert ok and len(ha_writes) == 8 and event is None, (
         f"a 502 that clears on retry still publishes all eight sensors ok={ok} written={len(ha_writes)} event={event}"
-    assert state["consecutive_rejections"] == 0 and state["last_attempts"] == 2, \
+    )
+    assert state["consecutive_rejections"] == 0 and state["last_attempts"] == 2, (
         f"a recovered attempt is not counted as a rejected read {json.dumps(state)}"
+    )
 
     ha_writes.clear()
-    results = [sync.sync_luxpower(fetch=Flaky([http_error(502)]))
-               for _ in range(3)]
-    assert ha_writes == [] and all(r[0] is True for r in results), \
+    results = [sync.sync_luxpower(fetch=Flaky([http_error(502)])) for _ in range(3)]
+    assert ha_writes == [] and all(r[0] is True for r in results), (
         f"a sustained outage writes nothing for three cycles written={ha_writes}"
-    assert results[2][1] == ("alert", 3) and results[2][2]["last_reason"] == "transport:HTTP 502", \
+    )
+    assert results[2][1] == ("alert", 3) and results[2][2]["last_reason"] == "transport:HTTP 502", (
         f"the alert names the transport reason {results[2][1]} {results[2][2].get('last_reason')}"
-    assert "transport:HTTP 502" in sync.format_event(results[2][1], results[2][2]), \
+    )
+    assert "transport:HTTP 502" in sync.format_event(results[2][1], results[2][2]), (
         f"the alert line carries that reason {sync.format_event(results[2][1], results[2][2])}"
+    )
 
     ok, event, state = sync.sync_luxpower(fetch=lambda: LIVE)
-    assert ok and event == ("recovered", 3) and state["consecutive_rejections"] == 0, \
+    assert ok and event == ("recovered", 3) and state["consecutive_rejections"] == 0, (
         f"the portal coming back clears the streak and announces recovery {event} {state.get('consecutive_rejections')}"
+    )
 
 
 # --- the stdout contract the cron job delivers on --------------------------
+
 
 def test_stdout_contract(ha_writes, capsys, tmp_path, monkeypatch):
     # run_cli() takes no state path, so it resolves sync.STATE_FILE at call time; point
@@ -238,22 +279,26 @@ def test_stdout_contract(ha_writes, capsys, tmp_path, monkeypatch):
     monkeypatch.setattr(sync, "STATE_FILE", str(tmp_path / "state.json"))
     rc_ok = sync.run_cli(fetch=lambda: LIVE)
     out = capsys.readouterr()
-    assert rc_ok == 0 and out.out == "", \
+    assert rc_ok == 0 and out.out == "", (
         f"a good read exits 0 and prints nothing (2-min job with delivery on) rc={rc_ok} out={out.out!r}"
+    )
 
     for _ in range(3):
         rc_rej = sync.run_cli(fetch=lambda: PLACEHOLDER)
     out = capsys.readouterr()
-    assert rc_rej == 0 and out.out.count("⚠️") == 1, \
+    assert rc_rej == 0 and out.out.count("⚠️") == 1, (
         f"rejected reads still exit 0 and stay silent until the threshold rc={rc_rej} out={out.out!r}"
+    )
 
     rc_recover = sync.run_cli(fetch=lambda: LIVE)
     out = capsys.readouterr()
-    assert rc_recover == 0 and "✅" in out.out and out.out.count("\n") == 1, \
+    assert rc_recover == 0 and "✅" in out.out and out.out.count("\n") == 1, (
         f"the recovery is the only other line printed rc={rc_recover} out={out.out!r}"
+    )
 
 
 # --- a hard failure still fails loudly -------------------------------------
+
 
 def test_missing_token_is_a_hard_failure(monkeypatch, capsys):
     monkeypatch.setattr(sync, "get_ha_config", lambda **kwargs: {"url": "http://ha.test", "token": ""})
@@ -271,25 +316,32 @@ def test_get_ha_config_accepts_explicit_env_file(tmp_path, monkeypatch):
 
 # --- TASK-95: BMS link decode, comms sensor, estimate attr, soc_history -----
 
-@pytest.mark.parametrize("raw,expected", [
-    ({"warningCode": 1}, ("failed", "battery communication failure (W000)")),
-    ({"warningCode": 0}, ("ok", "")),
-    ({"warningCode": 2}, ("ok", "")),
-    ({"warningCode": 3}, ("failed", "battery communication failure (W000)")),
-    ({}, ("unknown", "")),
-    ({"warningCode": "1"}, ("failed", "battery communication failure (W000)")),
-    ({"warningCode": None}, ("unknown", "")),
-    ({"warningCode": "abc"}, ("unknown", "")),
-])
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ({"warningCode": 1}, ("failed", "battery communication failure (W000)")),
+        ({"warningCode": 0}, ("ok", "")),
+        ({"warningCode": 2}, ("ok", "")),
+        ({"warningCode": 3}, ("failed", "battery communication failure (W000)")),
+        ({}, ("unknown", "")),
+        ({"warningCode": "1"}, ("failed", "battery communication failure (W000)")),
+        ({"warningCode": None}, ("unknown", "")),
+        ({"warningCode": "abc"}, ("unknown", "")),
+    ],
+)
 def test_bms_link_decode(raw, expected):
     assert sync._bms_link(raw) == expected
 
 
-@pytest.mark.parametrize("over,expected_state,expected_estimate,expected_meaning", [
-    ({"warningCode": 1, "batteryColor": "red"}, "failed", True, "battery communication failure (W000)"),
-    ({"warningCode": 0, "batteryColor": "green"}, "ok", False, ""),
-    ({}, "unknown", False, ""),
-])
+@pytest.mark.parametrize(
+    "over,expected_state,expected_estimate,expected_meaning",
+    [
+        ({"warningCode": 1, "batteryColor": "red"}, "failed", True, "battery communication failure (W000)"),
+        ({"warningCode": 0, "batteryColor": "green"}, "ok", False, ""),
+        ({}, "unknown", False, ""),
+    ],
+)
 def test_bms_sensors_and_estimate_attribute(monkeypatch, over, expected_state, expected_estimate, expected_meaning):
     published = {}
     monkeypatch.setattr(sync, "get_ha_config", lambda: {"url": "http://ha.test", "token": "t"})
@@ -322,9 +374,7 @@ def test_bms_sensors_and_estimate_attribute(monkeypatch, over, expected_state, e
 
     inv_val, inv_attrs = published["sensor.luxpower_inverter_status"]
     assert inv_val == body["statusText"]
-    assert set(inv_attrs.keys()) == {
-        "friendly_name", "icon", "fault_code", "warning_code", "fw_code", "serial_num"
-    }
+    assert set(inv_attrs.keys()) == {"friendly_name", "icon", "fault_code", "warning_code", "fw_code", "serial_num"}
 
 
 def test_soc_history_row_builder():
@@ -377,20 +427,22 @@ def test_sync_writes_soc_history_row_to_temp_db(ha_writes, monkeypatch):
         ).fetchall()
     finally:
         con.close()
-    assert rows == [(
-        "2026-11-19T12:00:00+00:00",
-        "ha_sync",
-        "2026-11-19",
-        sync.INVERTER_SN,
-        "unassigned",
-        20.0,
-        None,
-        None,
-        None,
-        1,
-        None,
-        "BMS_DOWN",
-    )]
+    assert rows == [
+        (
+            "2026-11-19T12:00:00+00:00",
+            "ha_sync",
+            "2026-11-19",
+            sync.INVERTER_SN,
+            "unassigned",
+            20.0,
+            None,
+            None,
+            None,
+            1,
+            None,
+            "BMS_DOWN",
+        )
+    ]
 
 
 def test_sync_broken_db_logs_warning_without_raising(ha_writes, monkeypatch, capsys, tmp_path):
@@ -412,13 +464,11 @@ def test_sync_broken_db_logs_warning_without_raising(ha_writes, monkeypatch, cap
     log_file = os.environ["LUXPOWER_LOG"]
     with open(log_file, encoding="utf-8") as fh:
         events = [json.loads(line) for line in fh if line.strip()]
-    assert any(
-        e.get("event") == "soc_history_write_failed" and e.get("level") == "WARNING"
-        for e in events
-    ), events
+    assert any(e.get("event") == "soc_history_write_failed" and e.get("level") == "WARNING" for e in events), events
 
 
 # --- #87: single pass deadline bounds portal fetch + 8 HA sensor publishes -----
+
 
 def test_sync_pass_deadline_bounds_portal_calls_and_env_override(monkeypatch):
     """#87: remaining pass budget is threaded into login_web and post_lux (capped at per-call cap)."""
@@ -505,10 +555,7 @@ def test_sync_mid_publish_deadline_aborts_remaining_writes_soc_history_and_fails
 
     with open(os.environ["LUXPOWER_LOG"], encoding="utf-8") as fh:
         events = [json.loads(line) for line in fh if line.strip()]
-    assert any(
-        e.get("event") == "sync_pass_deadline_expired" and e.get("level") == "WARNING"
-        for e in events
-    ), events
+    assert any(e.get("event") == "sync_pass_deadline_expired" and e.get("level") == "WARNING" for e in events), events
 
     # Also verify portal deadline expiry between login_web and post_lux fails cleanly as rejected read.
     clock2 = [0.0]

@@ -5,6 +5,7 @@ Two layers so every rule is decidable without a live store:
   * collect(db_path=None, log_path=None, cron_path=None, env=None) -> dict (I/O only, ro)
   * evaluate(state, now) -> Report (pure)
 """
+
 from __future__ import annotations
 
 import argparse
@@ -78,10 +79,7 @@ class Report:
     def as_dict(self) -> dict:
         return {
             "ok": self.ok,
-            "checks": [
-                {"key": c.key, "status": c.status, "detail": c.detail}
-                for c in self.checks
-            ],
+            "checks": [{"key": c.key, "status": c.status, "detail": c.detail} for c in self.checks],
         }
 
     def render(self) -> str:
@@ -91,20 +89,11 @@ class Report:
         fail_count = sum(1 for c in self.checks if c.status == "FAIL")
         if fail_count == 0 and warn_count == 0:
             return f"PREFLIGHT OK {total}/{total}"
-        lines = [
-            f"{c.status} {c.key}: {c.detail}"
-            for c in self.checks
-            if c.status != "OK"
-        ]
+        lines = [f"{c.status} {c.key}: {c.detail}" for c in self.checks if c.status != "OK"]
         if fail_count:
-            lines.append(
-                f"PREFLIGHT FAIL {ok_count}/{total} OK "
-                f"({fail_count} fail, {warn_count} warn)"
-            )
+            lines.append(f"PREFLIGHT FAIL {ok_count}/{total} OK ({fail_count} fail, {warn_count} warn)")
         else:
-            lines.append(
-                f"PREFLIGHT OK {ok_count}/{total} ({warn_count} warn)"
-            )
+            lines.append(f"PREFLIGHT OK {ok_count}/{total} ({warn_count} warn)")
         return "\n".join(lines)
 
 
@@ -236,22 +225,12 @@ def _read_db_state(resolved_db: str) -> dict[str, Any]:
             out["user_version"] = 0
 
         try:
-            out["views"] = {
-                r[0]
-                for r in con.execute(
-                    "select name from sqlite_master where type='view'"
-                )
-            }
+            out["views"] = {r[0] for r in con.execute("select name from sqlite_master where type='view'")}
         except sqlite3.Error:
             out["views"] = set()
 
         try:
-            out["tables"] = {
-                r[0]
-                for r in con.execute(
-                    "select name from sqlite_master where type='table'"
-                )
-            }
+            out["tables"] = {r[0] for r in con.execute("select name from sqlite_master where type='table'")}
         except sqlite3.Error:
             out["tables"] = set()
 
@@ -270,9 +249,7 @@ def _read_db_state(resolved_db: str) -> dict[str, Any]:
         if "v_trial_grading" in out["views"]:
             meta_by_day: dict[str, dict] = {}
             try:
-                for r in con.execute(
-                    "select operating_day, bank_epoch, forecast_parser_version from trial_log"
-                ):
+                for r in con.execute("select operating_day, bank_epoch, forecast_parser_version from trial_log"):
                     meta_by_day[r["operating_day"]] = dict(r)
             except sqlite3.Error:
                 meta_by_day = {}
@@ -283,19 +260,14 @@ def _read_db_state(resolved_db: str) -> dict[str, Any]:
                     day_key = item.get("operating_day")
                     meta = meta_by_day.get(day_key, {}) if isinstance(day_key, str) else {}
                     item.setdefault("bank_epoch", meta.get("bank_epoch"))
-                    item.setdefault(
-                        "forecast_parser_version", meta.get("forecast_parser_version")
-                    )
+                    item.setdefault("forecast_parser_version", meta.get("forecast_parser_version"))
                     rows.append(item)
                 out["trial_rows"] = rows
             except sqlite3.Error:
                 out["trial_rows"] = []
         else:
             try:
-                out["trial_rows"] = [
-                    dict(r)
-                    for r in con.execute("select * from trial_log order by operating_day")
-                ]
+                out["trial_rows"] = [dict(r) for r in con.execute("select * from trial_log order by operating_day")]
             except sqlite3.Error:
                 out["trial_rows"] = []
 
@@ -303,17 +275,14 @@ def _read_db_state(resolved_db: str) -> dict[str, Any]:
             out["history_rows"] = [
                 dict(r)
                 for r in con.execute(
-                    "select * from optimizer_history "
-                    "order by operating_day desc, timestamp desc limit 50"
+                    "select * from optimizer_history order by operating_day desc, timestamp desc limit 50"
                 )
             ]
         except sqlite3.Error:
             out["history_rows"] = []
 
         try:
-            sync_row = con.execute(
-                "select * from sync_state order by updated_at desc limit 1"
-            ).fetchone()
+            sync_row = con.execute("select * from sync_state order by updated_at desc limit 1").fetchone()
             out["sync"] = dict(sync_row) if sync_row is not None else {}
         except sqlite3.Error:
             out["sync"] = {}
@@ -371,9 +340,7 @@ def _read_soc_series(resolved_log: str) -> list[dict]:
     ]
 
 
-def _read_jobs(
-    resolved_schedule: str, override_path: str | None = None
-) -> tuple[list[dict], str | None]:
+def _read_jobs(resolved_schedule: str, override_path: str | None = None) -> tuple[list[dict], str | None]:
     if not resolved_schedule or not os.path.isfile(resolved_schedule):
         return [], None
     try:
@@ -424,10 +391,7 @@ def _read_jobs(
 def _gate_summary(trial_rows: list[dict]) -> dict:
     ok, considered, detail = stage1_gate(rows=trial_rows)
     usable = qualifying_gate_rows(trial_rows)[-GATE_DAYS:]
-    epochs_in_window = {
-        str(r.get("bank_epoch") or "unassigned")
-        for r in usable
-    }
+    epochs_in_window = {str(r.get("bank_epoch") or "unassigned") for r in usable}
     return {
         "ok": ok,
         "considered": considered,
@@ -681,8 +645,7 @@ def _check_liveness(state: dict) -> Check:
         return Check(
             "liveness",
             "OK",
-            f"SoC steady at {only_soc:.1f}% over {span_h:.1f}h with bank at rest "
-            f"(max |power_w|={max_abs_w:.0f}W)",
+            f"SoC steady at {only_soc:.1f}% over {span_h:.1f}h with bank at rest (max |power_w|={max_abs_w:.0f}W)",
         )
     return Check(
         "liveness",
@@ -713,8 +676,7 @@ def _check_fault(state: dict) -> Check:
         return Check(
             "fault",
             "FAIL",
-            f"newest trial row {day} is {quality or 'FAULTED'} "
-            f"(threshold {FAULT_DAY_HOURS:.1f}h){note_part}",
+            f"newest trial row {day} is {quality or 'FAULTED'} (threshold {FAULT_DAY_HOURS:.1f}h){note_part}",
         )
     return Check(
         "fault",
@@ -783,8 +745,7 @@ def _check_counting(state: dict) -> Check:
         return Check(
             "counting",
             "FAIL",
-            f"stage1_gate has no epoch filter; window includes foreign epoch(s): "
-            f"{', '.join(foreign)}",
+            f"stage1_gate has no epoch filter; window includes foreign epoch(s): {', '.join(foreign)}",
         )
 
     trial_rows = state.get("trial_rows") or []
@@ -840,19 +801,12 @@ def _check_jobs(state: dict) -> Check:
         if not any(j.get("state") == "scheduled" for j in matching):
             problems.append(f"{job_id} not scheduled")
 
-    watch_jobs = [
-        j for j in jobs if _job_matches(j, WATCH_JOB_ID, (WATCH_SCRIPT,), None)
-    ]
+    watch_jobs = [j for j in jobs if _job_matches(j, WATCH_JOB_ID, (WATCH_SCRIPT,), None)]
     watch_scheduled = any(j.get("state") == "scheduled" for j in watch_jobs)
     if not watch_scheduled:
-        has_resume = any(
-            j.get("state") == "scheduled" and "RESUME" in str(j.get("name") or "")
-            for j in jobs
-        )
+        has_resume = any(j.get("state") == "scheduled" and "RESUME" in str(j.get("name") or "") for j in jobs)
         if not has_resume:
-            problems.append(
-                f"{WATCH_SCRIPT} not scheduled and no scheduled RESUME job found"
-            )
+            problems.append(f"{WATCH_SCRIPT} not scheduled and no scheduled RESUME job found")
 
     # A snapshot only matters when a migration is about to touch the store. Once the store is
     # current, a stale local sibling is not a defect: the real backup is the off-box rsync on
@@ -876,13 +830,11 @@ def _check_jobs(state: dict) -> Check:
             problems.append(f"{window}: no luxpower.db.bak.* snapshot found, take a snapshot first")
         elif age_val > BACKUP_MAX_AGE_H:
             problems.append(
-                f"{window}: newest backup is {age_val:.1f}h old "
-                f"(> {BACKUP_MAX_AGE_H:.0f}h), take a snapshot first"
+                f"{window}: newest backup is {age_val:.1f}h old (> {BACKUP_MAX_AGE_H:.0f}h), take a snapshot first"
             )
     elif age_val is None or age_val > BACKUP_MAX_AGE_H:
         warnings.append(
-            f"no local backup in {BACKUP_MAX_AGE_H:.0f}h ({age_text}); "
-            "backups are off-box (rsync on dockerpi)"
+            f"no local backup in {BACKUP_MAX_AGE_H:.0f}h ({age_text}); backups are off-box (rsync on dockerpi)"
         )
     if problems:
         return Check("jobs", "FAIL", "; ".join(problems))
@@ -913,8 +865,9 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Read-only trial restart preflight")
     ap.add_argument("--db", default=None, help="path to luxpower.db")
     ap.add_argument("--log", default=None, help="path to luxpower.log")
-    ap.add_argument("--schedule", "--cron", dest="cron", default=None,
-                    help="path to schedule.json (or legacy jobs.json)")
+    ap.add_argument(
+        "--schedule", "--cron", dest="cron", default=None, help="path to schedule.json (or legacy jobs.json)"
+    )
     ap.add_argument("--override", default=None, help="path to jobs_override.json")
     ap.add_argument("--json", action="store_true", help="emit JSON report")
     args = ap.parse_args(argv)

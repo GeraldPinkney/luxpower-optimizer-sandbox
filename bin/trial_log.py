@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Cron entry point: Stage 0 trial logger."""
+
 import datetime
 import pathlib
 import sys

@@ -19,9 +19,7 @@ BIN_ENTRYPOINTS = sorted((REPO_ROOT / "bin").glob("*.py"))
 
 
 def test_bin_entrypoints_glob_finds_all_scripts():
-    assert len(BIN_ENTRYPOINTS) >= 10, (
-        f"expected at least 10 entry points under bin/, found {len(BIN_ENTRYPOINTS)}"
-    )
+    assert len(BIN_ENTRYPOINTS) >= 10, f"expected at least 10 entry points under bin/, found {len(BIN_ENTRYPOINTS)}"
 
 
 @pytest.mark.parametrize("path", BIN_ENTRYPOINTS, ids=lambda p: p.name)
@@ -42,7 +40,5 @@ def test_bin_entrypoint_imports_cleanly(path, tmp_path):
         capture_output=True,
         text=True,
     )
-    assert result.returncode == 0, (
-        f"{path.name} failed on import (rc={result.returncode}):\n{result.stderr}"
-    )
+    assert result.returncode == 0, f"{path.name} failed on import (rc={result.returncode}):\n{result.stderr}"
     assert result.stderr == "", f"{path.name} wrote to stderr on import:\n{result.stderr}"

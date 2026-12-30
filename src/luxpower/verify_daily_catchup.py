@@ -46,6 +46,7 @@ def _status_log_path() -> str:
         return STATUS_LOG
     return os.path.join(_cfg.data_dir(), "p64_catchup.log")
 
+
 # Logical job IDs in config/schedule.json -> (display name, earliest local slot)
 JOBS = {
     "forecast_plane_probe": ("forecast_plane_probe", dt.time(0, 10)),
@@ -126,9 +127,7 @@ def check_jobs(now, problems):
         problems.append(f"store unreadable ({exc})")
         return
     try:
-        has_table = con.execute(
-            "select 1 from sqlite_master where type='table' and name='job_runs'"
-        ).fetchone()
+        has_table = con.execute("select 1 from sqlite_master where type='table' and name='job_runs'").fetchone()
         if not has_table:
             problems.append("job_runs table missing (schema < v6; run migration)")
             return
@@ -137,13 +136,10 @@ def check_jobs(now, problems):
             failed = [
                 r
                 for r in rows
-                if r["status"] in ("failed", "timeout")
-                or (r["exit_code"] is not None and r["exit_code"] != 0)
+                if r["status"] in ("failed", "timeout") or (r["exit_code"] is not None and r["exit_code"] != 0)
             ]
             if failed:
-                problems.append(
-                    f"{name}: {len(failed)} failed run(s) today ({failed[0]['status']})"
-                )
+                problems.append(f"{name}: {len(failed)} failed run(s) today ({failed[0]['status']})")
             if now.time() < due:
                 continue
             done = [r for r in rows if r["status"] == "ok"]
@@ -185,19 +181,13 @@ def check_freshness(now, problems):
                 continue
             local = stamp.astimezone(TZ)
             if local.date() != now.date() or local.time() < due:
-                problems.append(
-                    f"{label}: newest row is {local:%Y-%m-%d %H:%M}, "
-                    f"expected today at/after {due:%H:%M}"
-                )
+                problems.append(f"{label}: newest row is {local:%Y-%m-%d %H:%M}, expected today at/after {due:%H:%M}")
         sync = con.execute("select updated_at from sync_state").fetchone()
         stamp = parse_ts(sync[0]) if sync else None
         if stamp is None:
             problems.append("sync_state: no row")
         elif (now.astimezone(dt.UTC) - stamp.astimezone(dt.UTC)) > dt.timedelta(minutes=45):
-            problems.append(
-                f"sync_state: last updated {stamp.astimezone(TZ):%H:%M}, "
-                "the 2-minute sync has stopped"
-            )
+            problems.append(f"sync_state: last updated {stamp.astimezone(TZ):%H:%M}, the 2-minute sync has stopped")
     finally:
         con.close()
 
@@ -228,23 +218,17 @@ def check_output_today(now, problems):
     except sqlite3.Error:
         return
     try:
-        has_table = con.execute(
-            "select 1 from sqlite_master where type='table' and name='job_runs'"
-        ).fetchone()
+        has_table = con.execute("select 1 from sqlite_master where type='table' and name='job_runs'").fetchone()
         if not has_table:
             return
         for job_id, (name, _) in JOBS.items():
             for row in _today_job_runs(con, now, job_id):
-                combined = "\n".join(
-                    part for part in (row.get("stdout_tail"), row.get("stderr_tail")) if part
-                )
+                combined = "\n".join(part for part in (row.get("stdout_tail"), row.get("stderr_tail")) if part)
                 if not combined:
                     continue
                 hit = FAILURE_MARKERS.search(combined)
                 if hit:
-                    problems.append(
-                        f"{name}: today's output contains {hit.group(0)!r} (run #{row['id']})"
-                    )
+                    problems.append(f"{name}: today's output contains {hit.group(0)!r} (run #{row['id']})")
     finally:
         con.close()
 
@@ -263,13 +247,10 @@ def main(argv=None, now=None):
     check_parity(problems)
     check_output_today(now, problems)
 
-    line = (
-        f"P-64 close-out {now:%Y-%m-%d %H:%M}: "
-        + (
-            "all checks passed - 3 daily jobs clean, store caught up"
-            if not problems
-            else f"{len(problems)} problem(s): " + "; ".join(problems)
-        )
+    line = f"P-64 close-out {now:%Y-%m-%d %H:%M}: " + (
+        "all checks passed - 3 daily jobs clean, store caught up"
+        if not problems
+        else f"{len(problems)} problem(s): " + "; ".join(problems)
     )
     try:
         with open(_status_log_path(), "a", encoding="utf-8") as fh:

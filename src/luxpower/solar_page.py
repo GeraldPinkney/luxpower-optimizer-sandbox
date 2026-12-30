@@ -18,9 +18,7 @@ from luxpower.charts import fetch_data
 
 SOLAR_PAGE_FILE = _cfg.DEFAULT_SOLAR_PAGE_FILE
 KIOSK_ENV_FILE = _cfg.DEFAULT_KIOSK_ENV_FILE
-SOLAR_TEMPLATE_FILE = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "templates", "solar_kiosk.html"
-)
+SOLAR_TEMPLATE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates", "solar_kiosk.html")
 DEFAULT_KIOSK_SSH_HOST = _cfg.DEFAULT_KIOSK_SSH_HOST
 DEFAULT_KIOSK_SSH_KEY = _cfg.DEFAULT_KIOSK_SSH_KEY
 DEFAULT_KIOSK_REMOTE_PATH = ".local/share/kitchen-display/solar.html"
@@ -91,9 +89,7 @@ def _render_chart_svg(data):
 
     hours = range(6, 21)
     max_kwh = max(
-        [max(0.0, float(sf.get(h) or 0.0)) for h in hours]
-        + [max(0.0, float(sa.get(h) or 0.0)) for h in hours]
-        + [1.0]
+        [max(0.0, float(sf.get(h) or 0.0)) for h in hours] + [max(0.0, float(sa.get(h) or 0.0)) for h in hours] + [1.0]
     )
 
     plot_left = 62
@@ -112,8 +108,7 @@ def _render_chart_svg(data):
     ):
         y = plot_bottom - frac * plot_height
         parts.append(
-            f'            <line x1="{plot_left}" y1="{y:.1f}" '
-            f'x2="{plot_right}" y2="{y:.1f}" class="grid-line" />\n'
+            f'            <line x1="{plot_left}" y1="{y:.1f}" x2="{plot_right}" y2="{y:.1f}" class="grid-line" />\n'
         )
         parts.append(
             f'            <text x="{plot_left - 8}" y="{y + 5:.1f}" '
@@ -162,9 +157,7 @@ def _render_chart_svg(data):
         pts_str = " ".join(f"{x:.1f},{y:.1f}" for x, y in soc_points)
         parts.append(f'            <polyline points="{pts_str}" class="soc-line" />\n')
         for px, py in soc_points:
-            parts.append(
-                f'            <circle cx="{px:.1f}" cy="{py:.1f}" r="4.5" class="soc-dot" />\n'
-            )
+            parts.append(f'            <circle cx="{px:.1f}" cy="{py:.1f}" r="4.5" class="soc-dot" />\n')
 
     return "".join(parts)
 
@@ -381,7 +374,7 @@ def _extract_publish_detail(stderr_text):
     text = (stderr_text or "").strip()
     prefix = "Warning: solar page publish failed ("
     if text.startswith(prefix) and text.endswith(")"):
-        text = text[len(prefix):-1]
+        text = text[len(prefix) : -1]
     single_line = " ".join(text.splitlines()).strip()
     return single_line or "publish failed"
 
@@ -506,9 +499,7 @@ def main(argv=None) -> int:
         state = _load_state(path)
         threshold = _alert_after()
 
-    new_state, message, edge_event = _advance_state(
-        state, ok, now_dt, detail, host, remote_path, threshold
-    )
+    new_state, message, edge_event = _advance_state(state, ok, now_dt, detail, host, remote_path, threshold)
 
     if not no_state and path is not None:
         try:

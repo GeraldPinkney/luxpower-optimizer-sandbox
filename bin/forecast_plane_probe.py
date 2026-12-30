@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Cron entry point: daily per-plane Forecast.Solar scoring (P-43)."""
+
 import pathlib
 import sys
 

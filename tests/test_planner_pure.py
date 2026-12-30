@@ -6,6 +6,7 @@ Verifies:
 3. Pure math & deterministic Pass 1 / Pass 2 behavior without any mocks or I/O.
 4. Backward-compatible re-exports from `luxpower.optimizer` and untouched `WRITE_ALLOWLIST`.
 """
+
 from __future__ import annotations
 
 import ast
@@ -43,6 +44,7 @@ FORBIDDEN_IMPORTS = {
 
 # --- 1. Purity & zero-I/O contracts -------------------------------------------
 
+
 def test_planner_ast_has_zero_io_imports_or_side_effect_calls() -> None:
     tree = ast.parse(PLANNER_PATH.read_text(encoding="utf-8"), filename=str(PLANNER_PATH))
     imported_roots: set[str] = set()
@@ -57,11 +59,7 @@ def test_planner_ast_has_zero_io_imports_or_side_effect_calls() -> None:
                 imported_roots.add("luxpower")
             elif node.module:
                 imported_roots.add(node.module.split(".")[0])
-        elif (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and node.func.id in {"open", "print"}
-        ):
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in {"open", "print"}:
             forbidden_calls.append(node.func.id)
 
     leaked = sorted(imported_roots & FORBIDDEN_IMPORTS)
@@ -91,6 +89,7 @@ def test_planner_imports_cleanly_without_io_modules_in_fresh_interpreter() -> No
 
 
 # --- 2. Tariff & arbitrage math -----------------------------------------------
+
 
 def test_resolve_tariffs_pre_post_and_overrides() -> None:
     pre = planner.resolve_tariffs(datetime.date(2026, 10, 18))
@@ -122,10 +121,13 @@ def test_arbitrage_and_effective_export_math() -> None:
     # Negative spread is reported as a real loss, never clamped to 0.
     assert planner.arbitrage_savings_gbp(5.0, 10.0, 20.0) < 0.0
     assert planner.effective_export_kwh(None, 80.0, 25.0) is None
-    assert planner.effective_export_kwh(10.0, 80.0, 25.0) == round(10.0 * (80.0 - 25.0) / 100.0 * planner.ETA_DISCHARGE, 3)
+    assert planner.effective_export_kwh(10.0, 80.0, 25.0) == round(
+        10.0 * (80.0 - 25.0) / 100.0 * planner.ETA_DISCHARGE, 3
+    )
 
 
 # --- 3. Reserve & trajectory math ---------------------------------------------
+
 
 def test_forced_discharge_reserve_and_charge_search_and_morning_sim() -> None:
     load = {h: 0.5 for h in range(24)}
@@ -151,6 +153,7 @@ def test_forced_discharge_reserve_and_charge_search_and_morning_sim() -> None:
 
 
 # --- 4. Pure forecast parsing & calibration math ------------------------------
+
 
 def test_parse_forecast_entries_filters_scales_and_caps() -> None:
     day = datetime.date(2026, 10, 20)
@@ -186,8 +189,18 @@ def test_compute_solar_calibration_factor_filters_and_clamps() -> None:
 
     rows = [
         {"forecast_parser_version": "2", "expected_solar_kwh": "10.0", "actual_solar_kwh": "30.0"},
-        {"forecast_parser_version": "3", "expected_solar_kwh": "10.0", "actual_solar_kwh": "25.0", "notes": "NO_PASS1_ROW"},
-        {"forecast_parser_version": "3", "expected_solar_kwh": "10.0", "actual_solar_kwh": "0.0", "data_quality": "FAULTED"},
+        {
+            "forecast_parser_version": "3",
+            "expected_solar_kwh": "10.0",
+            "actual_solar_kwh": "25.0",
+            "notes": "NO_PASS1_ROW",
+        },
+        {
+            "forecast_parser_version": "3",
+            "expected_solar_kwh": "10.0",
+            "actual_solar_kwh": "0.0",
+            "data_quality": "FAULTED",
+        },
         {"forecast_parser_version": "3", "expected_solar_kwh": "10.0", "actual_solar_kwh": "20.0"},
         {"forecast_parser_version": "3.0", "expected_solar_kwh": "10.0", "actual_solar_kwh": "20.0"},
         {"forecast_parser_version": "3", "expected_solar_kwh": "10.0", "actual_solar_kwh": "20.0"},
@@ -198,6 +211,7 @@ def test_compute_solar_calibration_factor_filters_and_clamps() -> None:
 
 
 # --- 5. Pure Pass 1 / Pass 2 planning -----------------------------------------
+
 
 def test_plan_pass1_and_pass2_return_structured_outcomes_and_warnings() -> None:
     base_ctx = {
@@ -236,6 +250,7 @@ def test_plan_pass1_and_pass2_return_structured_outcomes_and_warnings() -> None:
 
 
 # --- 5b. #54 + #70 + #101: PASS_1 loop physics --------------------------------
+
 
 def _pass1_ctx(**overrides: object) -> dict:
     ctx: dict = {
@@ -335,7 +350,9 @@ def test_pass1_covers_overnight_22_to_02_and_avoids_wasteful_charge_after_midday
     # Start at 42%: needs only ~0.8 kWh AC to avoid morning dip (h=5..8 drain = 2.75/0.92 = 2.989 -> needs 4.989 kWh = +0.789 DC = 0.9 kWh AC),
     # then midday solar fills battery to 100%, and 16:00-02:00 drains > 8.0 kWh regardless of extra 02:00 charge.
     p1_sat = planner.plan_pass1(
-        _pass1_ctx(physical_soc=42.0, load_profile=load_heavy_evening, solar_forecast=solar_sunny, total_solar_today=17.5),
+        _pass1_ctx(
+            physical_soc=42.0, load_profile=load_heavy_evening, solar_forecast=solar_sunny, total_solar_today=17.5
+        ),
         forecast_parser_version=3,
         allowlist=opt.WRITE_ALLOWLIST,
     )
@@ -346,7 +363,9 @@ def test_pass1_covers_overnight_22_to_02_and_avoids_wasteful_charge_after_midday
 
     # Part C: High start_soc (70%) on the same post-saturation day needs 0.0 kWh AC (DISABLED), not 100%!
     p1_high = planner.plan_pass1(
-        _pass1_ctx(physical_soc=70.0, load_profile=load_heavy_evening, solar_forecast=solar_sunny, total_solar_today=17.5),
+        _pass1_ctx(
+            physical_soc=70.0, load_profile=load_heavy_evening, solar_forecast=solar_sunny, total_solar_today=17.5
+        ),
         forecast_parser_version=3,
         allowlist=opt.WRITE_ALLOWLIST,
     )
@@ -356,6 +375,7 @@ def test_pass1_covers_overnight_22_to_02_and_avoids_wasteful_charge_after_midday
 
 
 # --- 5c. Wave 1 physics & semantics (#98, #71, #72, #56, #73, #68, #69, #75, #119) ---
+
 
 def _pass2_ctx(**overrides: object) -> dict:
     ctx: dict = {
@@ -555,7 +575,9 @@ def test_pass2_computes_feasibility_and_stops_overloading_target_cutoff_soc() ->
     """#73: PASS_2 feasible reflects evening coverage + twin validity; target_cutoff_soc is None."""
     # Sufficient 15:30 SoC (80% = 8.0 kWh) vs 10h * 0.3 kWh / 0.92 = 3.261 kWh DC + 2.0 buffer = 5.261 kWh -> feasible.
     p2_ok = planner.plan_pass2(
-        _pass2_ctx(physical_soc=80.0, virtual_state={"virtual_soc_1530": 80.0, "last_update": "2026-11-17T02:00:35+00:00"}),
+        _pass2_ctx(
+            physical_soc=80.0, virtual_state={"virtual_soc_1530": 80.0, "last_update": "2026-11-17T02:00:35+00:00"}
+        ),
         forecast_parser_version=3,
         allowlist=opt.WRITE_ALLOWLIST,
     )
@@ -566,7 +588,9 @@ def test_pass2_computes_feasibility_and_stops_overloading_target_cutoff_soc() ->
 
     # Insufficient 15:30 SoC (45% = 4.5 kWh) vs 5.261 kWh required -> infeasible.
     p2_short = planner.plan_pass2(
-        _pass2_ctx(physical_soc=45.0, virtual_state={"virtual_soc_1530": 45.0, "last_update": "2026-11-17T02:00:35+00:00"}),
+        _pass2_ctx(
+            physical_soc=45.0, virtual_state={"virtual_soc_1530": 45.0, "last_update": "2026-11-17T02:00:35+00:00"}
+        ),
         forecast_parser_version=3,
         allowlist=opt.WRITE_ALLOWLIST,
     )
@@ -805,6 +829,7 @@ def test_parse_forecast_entries_watts_fallback_derives_subhourly_interval_width(
 
 
 # --- 6. Backward compatibility & untouched WRITE_ALLOWLIST --------------------
+
 
 def test_optimizer_re_exports_planner_symbols_and_keeps_write_allowlist() -> None:
     assert opt.arbitrage_savings_gbp is planner.arbitrage_savings_gbp

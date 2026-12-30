@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Service entry point: strictly read-only LuxPower HTTP monitoring API."""
+
 import pathlib
 import sys
 

@@ -69,12 +69,8 @@ def test_legacy_defaults_when_env_unset(clean_env):
     assert cfg.backup_dir() == "/opt/data/scripts/backups"
     assert cfg.dashboard_html_path() == "/opt/data/scripts/logs/luxpower_dashboard.html"
     assert cfg.solar_page_path() == "/opt/data/scripts/logs/solar_kiosk.html"
-    assert cfg.solar_publish_state_path() == os.path.join(
-        "/opt/data/scripts/logs", "solar_publish_state.json"
-    )
-    assert cfg.forecast_groups_path() == os.path.join(
-        "/opt/data/scripts/logs", "forecast_plane_groups.json"
-    )
+    assert cfg.solar_publish_state_path() == os.path.join("/opt/data/scripts/logs", "solar_publish_state.json")
+    assert cfg.forecast_groups_path() == os.path.join("/opt/data/scripts/logs", "forecast_plane_groups.json")
     assert cfg.schedule_file() == os.path.join(str(REPO_ROOT), "config", "schedule.json")
     assert cfg.jobs_override_file() == os.path.join("/opt/data/scripts/logs", "jobs_override.json")
     assert cfg.locks_dir() == os.path.join("/opt/data/scripts/logs", "locks")
@@ -122,9 +118,7 @@ def test_container_dir_env_vars_eliminate_all_opt_data_paths(clean_env, tmp_path
     }
 
     for name, value in resolved.items():
-        assert pathlib.Path(value).is_relative_to(tmp_path), (
-            f"{name} escaped container dirs ({tmp_path}): {value}"
-        )
+        assert pathlib.Path(value).is_relative_to(tmp_path), f"{name} escaped container dirs ({tmp_path}): {value}"
 
     assert resolved["data_dir"] == str(data)
     assert resolved["db_path"] == os.path.join(str(data), "luxpower.db")
@@ -218,15 +212,9 @@ def test_modules_route_paths_into_tmp_path_when_dir_envs_set(clean_env, tmp_path
     monkeypatch.setenv("LUXPOWER_SECRETS_DIR", str(secrets))
 
     # Secrets: HA, LuxPower portal, Kiosk
-    (secrets / ".homeassistant.env").write_text(
-        "HA_URL=http://ha.local\nHA_TOKEN=tok-123\n", encoding="utf-8"
-    )
-    (secrets / ".luxpower.env").write_text(
-        "LUX_USER=user1\nLUX_PASS=pass1\n", encoding="utf-8"
-    )
-    (secrets / ".kitchen_display.env").write_text(
-        "KIOSK_SSH_HOST=pi@10.0.0.5\n", encoding="utf-8"
-    )
+    (secrets / ".homeassistant.env").write_text("HA_URL=http://ha.local\nHA_TOKEN=tok-123\n", encoding="utf-8")
+    (secrets / ".luxpower.env").write_text("LUX_USER=user1\nLUX_PASS=pass1\n", encoding="utf-8")
+    (secrets / ".kitchen_display.env").write_text("KIOSK_SSH_HOST=pi@10.0.0.5\n", encoding="utf-8")
 
     assert ha.load_env() == {"HA_URL": "http://ha.local", "HA_TOKEN": "tok-123"}
     assert lpc.load_ha_env() == {"HA_URL": "http://ha.local", "HA_TOKEN": "tok-123"}
@@ -352,9 +340,7 @@ def test_bin_charts_and_charts_main_use_secrets_and_data_dirs(clean_env, tmp_pat
     assert "HA_ENV_FILE" not in bin_source and "DAV_ENV_FILE" not in bin_source
 
 
-def test_forecast_plane_probe_load_groups_resolves_config_dir_dynamically(
-    clean_env, tmp_path, monkeypatch
-):
+def test_forecast_plane_probe_load_groups_resolves_config_dir_dynamically(clean_env, tmp_path, monkeypatch):
     from luxpower import forecast_plane_probe as probe
 
     config_dir = tmp_path / "config"
@@ -369,9 +355,7 @@ def test_forecast_plane_probe_load_groups_resolves_config_dir_dynamically(
     assert groups["EW"]["cap_w"] == 3600
 
 
-def test_tier3_comparison_normalizes_separators_and_handles_whitespace_and_empty(
-    clean_env, tmp_path, monkeypatch
-):
+def test_tier3_comparison_normalizes_separators_and_handles_whitespace_and_empty(clean_env, tmp_path, monkeypatch):
     from luxpower import config as cfg
 
     config_dir = tmp_path / "config"
@@ -381,9 +365,9 @@ def test_tier3_comparison_normalizes_separators_and_handles_whitespace_and_empty
     monkeypatch.setenv("LUXPOWER_SECRETS_DIR", str(secrets))
 
     # POSIX literal default passed as module_value must NOT falsely trigger Tier 3 on Windows
-    assert cfg.forecast_groups_path(
-        module_value="/opt/data/scripts/logs/forecast_plane_groups.json"
-    ) == os.path.join(str(config_dir), "forecast_plane_groups.json")
+    assert cfg.forecast_groups_path(module_value="/opt/data/scripts/logs/forecast_plane_groups.json") == os.path.join(
+        str(config_dir), "forecast_plane_groups.json"
+    )
 
     # Whitespace-only path env var falls through to LUXPOWER_SECRETS_DIR
     monkeypatch.setenv("HA_ENV_FILE", "   ")
@@ -432,11 +416,7 @@ def test_bin_scripts_do_not_forward_path_constants_or_hardcode_opt_data():
                 node.attr.endswith("_ENV_FILE") or node.attr.startswith("DEFAULT_")
             ):
                 violations.append(f"{rel}:{node.lineno}: references .{node.attr}")
-            elif (
-                isinstance(node, ast.Constant)
-                and isinstance(node.value, str)
-                and "/opt/data" in node.value
-            ):
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str) and "/opt/data" in node.value:
                 violations.append(f"{rel}:{node.lineno}: embeds /opt/data literal")
     assert violations == [], "bin/*.py path-resolution violations:\n" + "\n".join(violations)
 
@@ -560,6 +540,3 @@ def test_no_non_config_opt_data_literals_in_src():
             ):
                 violations.append(f"{rel}:{node.lineno}: {node.value!r}")
     assert violations == [], "Non-config.py /opt/data string literals found:\n" + "\n".join(violations)
-
-
-

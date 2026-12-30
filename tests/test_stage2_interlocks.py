@@ -45,9 +45,7 @@ def fresh_plan(
     generated_at = (now - datetime.timedelta(minutes=age_minutes)).astimezone(datetime.UTC)
     now_london = now.astimezone(LONDON)
     op_day = (
-        now_london.date()
-        if now_london.hour >= 2
-        else (now_london - datetime.timedelta(days=1)).date()
+        now_london.date() if now_london.hour >= 2 else (now_london - datetime.timedelta(days=1)).date()
     ).isoformat()
     plan["generated_at"] = generated_at.isoformat()
     plan["operating_day"] = op_day
@@ -64,6 +62,7 @@ def closed_only_events() -> dict:
 
 
 # --- Happy path / full golden integration -----------------------------------------
+
 
 def test_valid_pass1_and_pass2_plans_and_changesets_pass_all_interlocks():
     snapshot = load_fixture("wmanage_remote_read_0_127.json")
@@ -101,6 +100,7 @@ def test_all_golden_scenarios_pass_when_stamped_fresh_and_outside_windows():
 
 
 # --- Interlock 1: Allowlist enforcement -------------------------------------------
+
 
 def test_allowlist_explicitly_refuses_hold_ac_charge_start_battery_soc():
     plan = fresh_plan("pass1_dry_run_typical")
@@ -179,15 +179,14 @@ def test_allowlist_refuses_unapproved_category_in_plan_and_restricted_override()
 
     plan_restricted = copy.deepcopy(plan)
     plan_restricted["allowlist"] = ["ac_charge_enable", "ac_charge_window"]
-    res_restricted = s2i.check_interlocks(
-        plan_restricted, cs, active_events=[], now=SAFE_NOW, snapshot=snapshot
-    )
+    res_restricted = s2i.check_interlocks(plan_restricted, cs, active_events=[], now=SAFE_NOW, snapshot=snapshot)
     assert res_restricted.allowed is False
     assert res_restricted.checks["allowlist"] is False
     assert any("HOLD_AC_CHARGE_SOC_LIMIT" in r for r in res_restricted.reasons)
 
 
 # --- Interlock 2: Stale plan rejection --------------------------------------------
+
 
 def test_stale_plan_passes_at_max_age_boundary_and_supports_timestamp_key():
     snapshot = load_fixture("wmanage_remote_read_0_127.json")
@@ -272,13 +271,17 @@ def test_operating_day_uses_0200_london_boundary():
 def test_planner_0130_run_plan_matches_store_and_passes_interlock(isolated_state, tmp_path, monkeypatch):
     monkeypatch.setattr(lpo, "PLAN_FILE", str(tmp_path / "plan.json"))
     monkeypatch.setattr(lpo, "FORECAST_GROUPS_JSON", str(tmp_path / "no-groups.json"))
-    monkeypatch.setattr(lpo, "load_forecast_group", lambda *a, **k: ("EW", {
-        "entries": ["e1"], "forecast_scale": 1.0, "cap_w": None}))
+    monkeypatch.setattr(
+        lpo, "load_forecast_group", lambda *a, **k: ("EW", {"entries": ["e1"], "forecast_scale": 1.0, "cap_w": None})
+    )
     monkeypatch.setattr(lpo, "load_ha_env", lambda *a, **k: {"HA_URL": "http://ha.invalid", "HA_TOKEN": "t"})
     monkeypatch.setattr(lpo, "fetch_physical_soc", lambda env: 42.0)
     monkeypatch.setattr(lpo, "get_historical_load_profile", lambda env, days=7: {h: 0.35 for h in range(24)})
-    monkeypatch.setattr(lpo, "fetch_forecast_entries", lambda env: [("e1", {
-        "wh_period": {f"2026-11-16T{h:02d}:00:00+00:00": 900.0 for h in range(9, 16)}})])
+    monkeypatch.setattr(
+        lpo,
+        "fetch_forecast_entries",
+        lambda env: [("e1", {"wh_period": {f"2026-11-16T{h:02d}:00:00+00:00": 900.0 for h in range(9, 16)}})],
+    )
     monkeypatch.setattr(lpo, "solar_calibration_factor", lambda *a, **k: (1.0, 0, "insufficient_days"))
     monkeypatch.setattr(lpo, "update_ha_sensor", lambda *a, **k: True)
     monkeypatch.setattr(lpo, "publish_mqtt_sensor", lambda *a, **k: True)
@@ -309,6 +312,7 @@ def test_planner_0130_run_plan_matches_store_and_passes_interlock(isolated_state
 
 # --- Interlock 3: Active fault rejection ------------------------------------------
 
+
 def test_active_fault_rejects_wmanage_event_list_fixture_and_normalized_events():
     snapshot = load_fixture("wmanage_remote_read_0_127.json")
     plan = fresh_plan("pass1_dry_run_typical")
@@ -329,9 +333,7 @@ def test_active_fault_rejects_wmanage_event_list_fixture_and_normalized_events()
     assert any("W000" in r for r in res_norm.reasons)
 
     # Only the CLOSE event (W004) passes.
-    res_closed = s2i.check_interlocks(
-        plan, cs, active_events=closed_only_events(), now=SAFE_NOW, snapshot=snapshot
-    )
+    res_closed = s2i.check_interlocks(plan, cs, active_events=closed_only_events(), now=SAFE_NOW, snapshot=snapshot)
     assert res_closed.allowed is True
     assert res_closed.checks["active_faults"] is True
 
@@ -351,6 +353,7 @@ def test_active_fault_fails_closed_when_events_omitted_or_failed():
 
 
 # --- Interlock 4: 25% forced-discharge floor --------------------------------------
+
 
 def test_forced_discharge_floor_allows_25_and_refuses_below_25():
     snapshot = load_fixture("wmanage_remote_read_0_127.json")
@@ -389,6 +392,7 @@ def test_forced_discharge_floor_allows_25_and_refuses_below_25():
 
 
 # --- Interlock 5: Window-internal write block -------------------------------------
+
 
 @pytest.mark.parametrize(
     "when,expected_allowed",
@@ -449,21 +453,18 @@ def test_window_block_honors_custom_plan_and_snapshot_windows():
     snap_custom["HOLD_AC_CHARGE_START_HOUR"] = "10"
     snap_custom["HOLD_AC_CHARGE_END_HOUR"] = "12"
     cs_std = s2.build_change_set(plan_std, snapshot)
-    res_disabled_snap = s2i.check_interlocks(
-        plan_std, cs_std, active_events=[], now=when, snapshot=snap_custom
-    )
+    res_disabled_snap = s2i.check_interlocks(plan_std, cs_std, active_events=[], now=when, snapshot=snap_custom)
     assert res_disabled_snap.allowed is True
 
     # Enabling FUNC_AC_CHARGE on that snapshot window DOES block 10:30.
     snap_custom["FUNC_AC_CHARGE"] = True
-    res_enabled_snap = s2i.check_interlocks(
-        plan_std, cs_std, active_events=[], now=when, snapshot=snap_custom
-    )
+    res_enabled_snap = s2i.check_interlocks(plan_std, cs_std, active_events=[], now=when, snapshot=snap_custom)
     assert res_enabled_snap.allowed is False
     assert res_enabled_snap.checks["window_block"] is False
 
 
 # --- Error raising, aggregation, and offline invariants ---------------------------
+
 
 def test_enforce_interlocks_raises_interlock_error_with_all_reasons():
     golden = load_fixture("planner_golden.json")
@@ -523,6 +524,7 @@ def test_module_contains_no_write_endpoints_or_network_clients():
 
 
 # --- Hardened branch & error-path coverage (#17) ---------------------------------
+
 
 def test_resolve_now_and_parse_iso_timestamp_edge_cases():
     now_default = s2i._resolve_now(None)
@@ -630,10 +632,12 @@ def test_normalize_active_events_and_duplicate_labels():
     assert not errs2 and closed == []
 
     # Duplicate labels collapse cleanly in _check_active_faults
-    dup_reasons = s2i._check_active_faults([
-        {"code": "W000", "status": "OPEN", "message": "BMS fault"},
-        {"code": "W000", "status": "OPEN", "message": "BMS fault"},
-    ])
+    dup_reasons = s2i._check_active_faults(
+        [
+            {"code": "W000", "status": "OPEN", "message": "BMS fault"},
+            {"code": "W000", "status": "OPEN", "message": "BMS fault"},
+        ]
+    )
     assert dup_reasons == ["active portal fault/event(s) present: BMS fault"]
 
 
@@ -706,6 +710,7 @@ def test_check_interlocks_argument_validation():
 
 # --- #65 & #52: Mandatory fail-closed snapshot & effective 25% FD floor -----------
 
+
 def test_window_block_fails_closed_when_snapshot_omitted_or_invalid():
     snapshot = load_fixture("wmanage_remote_read_0_127.json")
     plan = fresh_plan("pass1_dry_run_typical")
@@ -722,7 +727,11 @@ def test_window_block_fails_closed_when_snapshot_omitted_or_invalid():
     assert any("snapshot" in r.lower() for r in res_fail.reasons)
 
     res_bad_type = s2i.check_interlocks(
-        plan, cs, active_events=[], now=SAFE_NOW, snapshot="not-a-mapping"  # type: ignore[arg-type]
+        plan,
+        cs,
+        active_events=[],
+        now=SAFE_NOW,
+        snapshot="not-a-mapping",  # type: ignore[arg-type]
     )
     assert res_bad_type.allowed is False
     assert res_bad_type.checks["window_block"] is False
@@ -795,18 +804,14 @@ def test_forced_discharge_floor_checks_active_snapshot_fd_and_allows_when_disabl
     snap_active_low = copy.deepcopy(base_snap)
     snap_active_low["FUNC_FORCED_DISCHG_EN"] = True
     snap_active_low["HOLD_FORCED_DISCHG_SOC_LIMIT"] = 15
-    res_active_low = s2i.check_interlocks(
-        plan_p1, cs_p1, active_events=[], now=SAFE_NOW, snapshot=snap_active_low
-    )
+    res_active_low = s2i.check_interlocks(plan_p1, cs_p1, active_events=[], now=SAFE_NOW, snapshot=snap_active_low)
     assert res_active_low.allowed is False
     assert res_active_low.checks["forced_discharge_floor"] is False
 
     # When snapshot has FD disabled, low/missing HOLD_FORCED_DISCHG_SOC_LIMIT does not falsely block Pass 1.
     snap_off_low = copy.deepcopy(snap_active_low)
     snap_off_low["FUNC_FORCED_DISCHG_EN"] = False
-    res_off_low = s2i.check_interlocks(
-        plan_p1, cs_p1, active_events=[], now=SAFE_NOW, snapshot=snap_off_low
-    )
+    res_off_low = s2i.check_interlocks(plan_p1, cs_p1, active_events=[], now=SAFE_NOW, snapshot=snap_off_low)
     assert res_off_low.allowed is True, res_off_low.reasons
 
     # When entries explicitly disable FD (FUNC_FORCED_DISCHG_EN=False), snapshot FD=True + 15% is allowed.
@@ -835,6 +840,7 @@ def test_forced_discharge_floor_checks_active_snapshot_fd_and_allows_when_disabl
 
 
 # --- Wave 5: #64 (Pass 1 02:00 write slot via 02:05 AC-charge start) & #102 ----
+
 
 def test_pass1_allowed_at_0200_and_0202_while_0205_and_1600_remain_blocked():
     """#64: AC charge starts at 02:05 so Pass 1 writes cleanly at 02:00/02:02 while [02:05,05:00) & [16:00,19:00) block."""
@@ -913,4 +919,3 @@ def test_cannot_forge_approved_changeset_from_manual_interlock_result_or_crash_u
     res = s2i.check_interlocks(bad_plan, cs, active_events=[], now=SAFE_NOW, snapshot=snapshot)
     assert res.allowed is False
     assert res.checks["allowlist"] is False
-

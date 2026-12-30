@@ -14,6 +14,7 @@ Check keys, in order: store, epoch, epoch_rows, sync, liveness, fault, estimator
 jobs. The WARN rule agreed with the owner: `epoch_rows` is WARN while no operating day has
 closed since `starts_on`, FAIL once one has closed with no stamped row.
 """
+
 import json
 import os
 
@@ -26,6 +27,7 @@ NOW = "2026-11-29T09:00:00+00:00"
 
 # --------------------------------------------------------------------------- state helpers
 
+
 def good_state(**over):
     """A state in which every check should pass. Override one key to break one check."""
     state = {
@@ -34,30 +36,42 @@ def good_state(**over):
         "views": {"v_trial_csv", "v_trial_grading", "v_optimizer_history_csv"},
         "epochs": [{"epoch": NEW_EPOCH, "starts_on": "2026-11-28", "ends_on": None}],
         "env_epoch": NEW_EPOCH,
-        "trial_rows": [{
-            "operating_day": "2026-11-28", "bank_epoch": NEW_EPOCH,
-            "data_quality": "MEASURED", "forecast_parser_version": "3",
-            "grading_version": 2,
-            "soc_err_pts": 1.4, "expected_export_effective_kwh": 2.67,
-            "export_err_effective_pct": 4.1, "notes": "",
-        }],
+        "trial_rows": [
+            {
+                "operating_day": "2026-11-28",
+                "bank_epoch": NEW_EPOCH,
+                "data_quality": "MEASURED",
+                "forecast_parser_version": "3",
+                "grading_version": 2,
+                "soc_err_pts": 1.4,
+                "expected_export_effective_kwh": 2.67,
+                "export_err_effective_pct": 4.1,
+                "notes": "",
+            }
+        ],
         "history_rows": [{"bank_epoch": NEW_EPOCH, "forced_discharge_reserve_soc": 70.0}],
-        "sync": {"last_good_at": "2026-11-29T08:58:00+00:00", "consecutive_rejections": 0,
-                 "last_reason": None, "alert_sent": 0},
-        "soc_series": [{"ts": f"2026-11-29T{h:02d}:00:00+00:00", "soc": 40 + (h % 5),
-                        "power_w": 300 if 8 <= h < 16 else -200} for h in range(24)],
+        "sync": {
+            "last_good_at": "2026-11-29T08:58:00+00:00",
+            "consecutive_rejections": 0,
+            "last_reason": None,
+            "alert_sent": 0,
+        },
+        "soc_series": [
+            {"ts": f"2026-11-29T{h:02d}:00:00+00:00", "soc": 40 + (h % 5), "power_w": 300 if 8 <= h < 16 else -200}
+            for h in range(24)
+        ],
         "power_series": {"max_abs_w": 900.0},
-        "jobs": [{"id": "142cc16d", "script": "bin/ha_sync.py", "state": "scheduled"},
-                 {"id": "f225fc4f", "script": "bin/trial_heartbeat.py", "state": "scheduled"},
-                 {"id": "3b853160", "script": "luxpower_sim_pass1.sh", "state": "scheduled"},
-                 {"id": "cad8602a", "script": "luxpower_sim_pass2.sh", "state": "scheduled"},
-                 {"id": "63a580a1", "script": "luxpower_trial_log.sh", "state": "scheduled"},
-                 {"id": "6ae0822d", "script": "bin/watch.py", "state": "paused"},
-                 {"id": "ed610900", "script": None, "state": "scheduled",
-                  "name": "RESUME LuxPower active-event alert"}],
+        "jobs": [
+            {"id": "142cc16d", "script": "bin/ha_sync.py", "state": "scheduled"},
+            {"id": "f225fc4f", "script": "bin/trial_heartbeat.py", "state": "scheduled"},
+            {"id": "3b853160", "script": "luxpower_sim_pass1.sh", "state": "scheduled"},
+            {"id": "cad8602a", "script": "luxpower_sim_pass2.sh", "state": "scheduled"},
+            {"id": "63a580a1", "script": "luxpower_trial_log.sh", "state": "scheduled"},
+            {"id": "6ae0822d", "script": "bin/watch.py", "state": "paused"},
+            {"id": "ed610900", "script": None, "state": "scheduled", "name": "RESUME LuxPower active-event alert"},
+        ],
         "backup_age_h": 3.0,
-        "gate": {"ok": 1, "considered": 1, "detail": ["2026-11-28: ok (1.4 pts)"],
-                 "epochs_in_window": {NEW_EPOCH}},
+        "gate": {"ok": 1, "considered": 1, "detail": ["2026-11-28: ok (1.4 pts)"], "epochs_in_window": {NEW_EPOCH}},
     }
     state.update(over)
     return state
@@ -69,12 +83,21 @@ def by_key(report):
 
 # --------------------------------------------------------------------------- green path
 
+
 def test_all_checks_pass_on_a_healthy_state():
     report = pf.evaluate(good_state(), NOW)
     assert report.ok, report.render()
-    assert [c.key for c in report.checks] == ["store", "epoch", "epoch_rows", "sync",
-                                              "liveness", "fault", "estimator", "counting",
-                                              "jobs"]
+    assert [c.key for c in report.checks] == [
+        "store",
+        "epoch",
+        "epoch_rows",
+        "sync",
+        "liveness",
+        "fault",
+        "estimator",
+        "counting",
+        "jobs",
+    ]
     assert all(c.status == "OK" for c in report.checks)
 
 
@@ -84,6 +107,7 @@ def test_render_is_one_line_when_green():
 
 
 # --------------------------------------------------------------------------- store
+
 
 def test_v4_store_fails_store_check():
     c = by_key(pf.evaluate(good_state(user_version=4, views={"v_trial_csv"}), NOW))["store"]
@@ -102,6 +126,7 @@ def test_missing_db_fails_without_raising():
 
 # --------------------------------------------------------------------------- epoch
 
+
 def test_unassigned_epoch_fails():
     c = by_key(pf.evaluate(good_state(env_epoch="unassigned"), NOW))["epoch"]
     assert c.status == "FAIL" and NEW_EPOCH not in c.detail
@@ -119,61 +144,82 @@ def test_epoch_without_start_date_fails():
 
 def test_epoch_rows_warns_until_a_day_has_closed():
     """No operating day has closed since starts_on: not a defect yet."""
-    c = by_key(pf.evaluate(good_state(trial_rows=[], history_rows=[]),
-                           "2026-11-29T01:00:00+00:00"))["epoch_rows"]
+    c = by_key(pf.evaluate(good_state(trial_rows=[], history_rows=[]), "2026-11-29T01:00:00+00:00"))["epoch_rows"]
     assert c.status == "WARN", c.detail
 
 
 def test_epoch_rows_fails_once_a_day_has_closed_unstamped():
-    stale = [{"operating_day": "2026-11-20", "bank_epoch": "unassigned",
-              "data_quality": "FAULTED", "forecast_parser_version": "3",
-              "soc_err_pts": None, "expected_export_effective_kwh": None,
-              "export_err_effective_pct": None, "notes": "SOC_FROZEN"}]
+    stale = [
+        {
+            "operating_day": "2026-11-20",
+            "bank_epoch": "unassigned",
+            "data_quality": "FAULTED",
+            "forecast_parser_version": "3",
+            "soc_err_pts": None,
+            "expected_export_effective_kwh": None,
+            "export_err_effective_pct": None,
+            "notes": "SOC_FROZEN",
+        }
+    ]
     c = by_key(pf.evaluate(good_state(trial_rows=stale, history_rows=[]), NOW))["epoch_rows"]
     assert c.status == "FAIL" and NEW_EPOCH in c.detail
 
 
 # --------------------------------------------------------------------------- sync
 
+
 def test_stale_sync_fails():
-    c = by_key(pf.evaluate(good_state(sync={"last_good_at": "2026-11-29T06:00:00+00:00",
-                                           "consecutive_rejections": 0, "last_reason": None}),
-                           NOW))["sync"]
+    c = by_key(
+        pf.evaluate(
+            good_state(
+                sync={"last_good_at": "2026-11-29T06:00:00+00:00", "consecutive_rejections": 0, "last_reason": None}
+            ),
+            NOW,
+        )
+    )["sync"]
     assert c.status == "FAIL" and "45" in c.detail
 
 
 def test_rejections_fail_sync_even_when_recently_good():
-    c = by_key(pf.evaluate(good_state(sync={"last_good_at": "2026-11-29T08:58:00+00:00",
-                                           "consecutive_rejections": 3,
-                                           "last_reason": "transport:timeout"}), NOW))["sync"]
+    c = by_key(
+        pf.evaluate(
+            good_state(
+                sync={
+                    "last_good_at": "2026-11-29T08:58:00+00:00",
+                    "consecutive_rejections": 3,
+                    "last_reason": "transport:timeout",
+                }
+            ),
+            NOW,
+        )
+    )["sync"]
     assert c.status == "FAIL" and "transport:timeout" in c.detail
 
 
 # --------------------------------------------------------------------------- liveness / fault
 
+
 def test_frozen_soc_fails_liveness():
-    frozen = [{"ts": f"2026-11-29T{h:02d}:00:00+00:00", "soc": 35, "power_w": 400}
-              for h in range(24)]
+    frozen = [{"ts": f"2026-11-29T{h:02d}:00:00+00:00", "soc": 35, "power_w": 400} for h in range(24)]
     c = by_key(pf.evaluate(good_state(soc_series=frozen), NOW))["liveness"]
     assert c.status == "FAIL" and "6.0" in c.detail
 
 
 def test_idle_battery_with_flat_soc_is_not_a_failure():
     """A bank at rest holding one SoC value is not a dead sensor."""
-    flat = [{"ts": f"2026-11-29T{h:02d}:00:00+00:00", "soc": 68, "power_w": 0}
-            for h in range(24)]
+    flat = [{"ts": f"2026-11-29T{h:02d}:00:00+00:00", "soc": 68, "power_w": 0} for h in range(24)]
     c = by_key(pf.evaluate(good_state(soc_series=flat), NOW))["liveness"]
     assert c.status == "OK", c.detail
 
 
 def test_recent_fault_note_fails_fault_check():
-    row = good_state()["trial_rows"][0] | {"data_quality": "FAULTED",
-                                           "notes": "W000 3.2h in day (#4711)"}
+    row = good_state()["trial_rows"][0] | {"data_quality": "FAULTED", "notes": "W000 3.2h in day (#4711)"}
     c = by_key(pf.evaluate(good_state(trial_rows=[row]), NOW))["fault"]
     assert c.status == "FAIL" and "W000" in c.detail
 
 
 # --------------------------------------------------------------------------- estimator
+
 
 def test_missing_reserve_field_fails_estimator_check():
     c = by_key(pf.evaluate(good_state(history_rows=[{"bank_epoch": NEW_EPOCH}]), NOW))["estimator"]
@@ -181,8 +227,7 @@ def test_missing_reserve_field_fails_estimator_check():
 
 
 def test_measured_row_without_effective_figures_fails_estimator_check():
-    row = good_state()["trial_rows"][0] | {"expected_export_effective_kwh": None,
-                                           "export_err_effective_pct": None}
+    row = good_state()["trial_rows"][0] | {"expected_export_effective_kwh": None, "export_err_effective_pct": None}
     c = by_key(pf.evaluate(good_state(trial_rows=[row]), NOW))["estimator"]
     assert c.status == "FAIL", "a silent revert to the optimistic estimator must be caught here"
 
@@ -193,6 +238,7 @@ def test_no_trial_rows_yet_is_not_a_failure():
 
 
 # --------------------------------------------------------------------------- counting
+
 
 def test_gate_window_with_another_epoch_fails_counting():
     """stage1_gate() has no epoch filter; a pre-swap MEASURED row could satisfy a post-swap gate."""
@@ -209,6 +255,7 @@ def test_counting_reports_d1_and_gate_verdict():
 
 # --------------------------------------------------------------------------- jobs
 
+
 def test_critical_job_paused_fails_jobs_check():
     jobs = [j for j in good_state()["jobs"] if j["id"] != "142cc16d"]
     c = by_key(pf.evaluate(good_state(jobs=jobs), NOW))["jobs"]
@@ -216,8 +263,7 @@ def test_critical_job_paused_fails_jobs_check():
 
 
 def test_paused_watch_is_acceptable_only_with_a_resume_job():
-    assert by_key(pf.evaluate(good_state(), NOW))["jobs"].status == "OK", \
-        "watch paused + RESUME scheduled is the plan"
+    assert by_key(pf.evaluate(good_state(), NOW))["jobs"].status == "OK", "watch paused + RESUME scheduled is the plan"
 
     no_resume = [j for j in good_state()["jobs"] if j["id"] != "ed610900"]
     assert by_key(pf.evaluate(good_state(jobs=no_resume), NOW))["jobs"].status == "FAIL"
@@ -225,8 +271,11 @@ def test_paused_watch_is_acceptable_only_with_a_resume_job():
 
 def test_stale_backup_fails_only_while_a_migration_is_pending():
     """A snapshot matters when a migration is about to touch the store, not afterwards."""
-    c = by_key(pf.evaluate(good_state(user_version=4, views={"v_trial_csv", "v_optimizer_history_csv"},
-                                     backup_age_h=50.0), NOW))["jobs"]
+    c = by_key(
+        pf.evaluate(
+            good_state(user_version=4, views={"v_trial_csv", "v_optimizer_history_csv"}, backup_age_h=50.0), NOW
+        )
+    )["jobs"]
     assert c.status == "FAIL" and "backup" in c.detail and "migration" in c.detail
 
 
@@ -239,12 +288,12 @@ def test_stale_backup_on_a_current_store_warns_and_does_not_block():
 
 
 def test_missing_backup_before_a_migration_fails():
-    c = by_key(pf.evaluate(good_state(user_version=4, views={"v_trial_csv"}, backup_age_h=None),
-                           NOW))["jobs"]
+    c = by_key(pf.evaluate(good_state(user_version=4, views={"v_trial_csv"}, backup_age_h=None), NOW))["jobs"]
     assert c.status == "FAIL" and "snapshot" in c.detail
 
 
 # --------------------------------------------------------------------------- collect(): I/O only
+
 
 def test_collect_reads_a_real_store_and_never_writes(tmp_path):
     db_path = str(tmp_path / "preflight.db")
@@ -256,8 +305,9 @@ def test_collect_reads_a_real_store_and_never_writes(tmp_path):
     with open(db_path, "rb") as fh:
         before = (os.path.getsize(db_path), fh.read(64))
 
-    state = pf.collect(db_path=db_path, log_path=str(tmp_path / "absent.log"),
-                       cron_path=str(tmp_path / "absent.json"), env={})
+    state = pf.collect(
+        db_path=db_path, log_path=str(tmp_path / "absent.log"), cron_path=str(tmp_path / "absent.json"), env={}
+    )
     assert state["db_present"] is True
     assert state["user_version"] == ldb.SCHEMA_VERSION
     assert "v_trial_grading" in state["views"]
@@ -268,9 +318,12 @@ def test_collect_reads_a_real_store_and_never_writes(tmp_path):
 
 
 def test_collect_survives_absent_inputs(tmp_path):
-    state = pf.collect(db_path=str(tmp_path / "nope.db"),
-                       log_path=str(tmp_path / "nope.log"),
-                       cron_path=str(tmp_path / "nope.json"), env={})
+    state = pf.collect(
+        db_path=str(tmp_path / "nope.db"),
+        log_path=str(tmp_path / "nope.log"),
+        cron_path=str(tmp_path / "nope.json"),
+        env={},
+    )
     assert state["db_present"] is False
     assert not pf.evaluate(state, NOW).ok
 
@@ -282,8 +335,7 @@ def test_cli_exit_code_and_output(tmp_path, capsys):
         ldb.ensure_schema(con)
     finally:
         con.close()
-    code = pf.main(["--db", db_path, "--log", str(tmp_path / "x.log"),
-                    "--cron", str(tmp_path / "x.json"), "--json"])
+    code = pf.main(["--db", db_path, "--log", str(tmp_path / "x.log"), "--cron", str(tmp_path / "x.json"), "--json"])
     out = capsys.readouterr().out
     assert code == 1, "an empty store is not ready"
     parsed = json.loads(out)
@@ -340,6 +392,7 @@ def test_backup_age_hours_scans_backups_and_ignores_temp_sidecars_and_empty(tmp_
 
 
 # --- Issue #17: Comprehensive preflight.py coverage hardening -------------------
+
 
 def test_preflight_resolvers_and_report_render_variants(tmp_path, monkeypatch):
     # Path resolvers env precedence
@@ -399,15 +452,18 @@ def test_preflight_read_db_soc_series_and_jobs_parsers(tmp_path):
     try:
         ldb.ensure_schema(con)
         con.execute("INSERT OR IGNORE INTO bank_epoch (epoch, starts_on) VALUES (?, ?)", (NEW_EPOCH, "2026-11-28"))
-        ldb.upsert_trial(con, {
-            "operating_day": "2026-11-28",
-            "bank_epoch": NEW_EPOCH,
-            "data_quality": "MEASURED",
-            "forecast_parser_version": "3",
-            "soc_err_pts": 1.2,
-            "expected_export_effective_kwh": 2.0,
-            "export_err_effective_pct": 3.0,
-        })
+        ldb.upsert_trial(
+            con,
+            {
+                "operating_day": "2026-11-28",
+                "bank_epoch": NEW_EPOCH,
+                "data_quality": "MEASURED",
+                "forecast_parser_version": "3",
+                "soc_err_pts": 1.2,
+                "expected_export_effective_kwh": 2.0,
+                "export_err_effective_pct": 3.0,
+            },
+        )
         con.commit()
     finally:
         con.close()
@@ -440,10 +496,15 @@ def test_preflight_read_db_soc_series_and_jobs_parsers(tmp_path):
     assert jobs == [] and err is not None and "schedule unreadable" in err
 
     standalone = tmp_path / "schedule.json"
-    standalone.write_text(json.dumps({
-        "timezone": "Europe/London",
-        "jobs": [{"id": "ha_sync", "cron": "*/5 * * * *", "script": "bin/ha_sync.py", "enabled": True}],
-    }), encoding="utf-8")
+    standalone.write_text(
+        json.dumps(
+            {
+                "timezone": "Europe/London",
+                "jobs": [{"id": "ha_sync", "cron": "*/5 * * * *", "script": "bin/ha_sync.py", "enabled": True}],
+            }
+        ),
+        encoding="utf-8",
+    )
     jobs_s, err_s = pf._read_jobs(str(standalone), override_path=str(tmp_path / "none.json"))
     assert err_s is None and len(jobs_s) == 1 and jobs_s[0]["state"] == "scheduled"
 
@@ -453,11 +514,16 @@ def test_preflight_read_db_soc_series_and_jobs_parsers(tmp_path):
     assert jobs_e == [] and err_e is not None and "schedule/override unreadable" in err_e
 
     legacy = tmp_path / "legacy.json"
-    legacy.write_text(json.dumps([
-        "skip-me",
-        {"job_id": "j1", "script": "bin/ha_sync.py", "enabled": True},
-        {"id": "j2", "script": "bin/watch.py", "enabled": False},
-    ]), encoding="utf-8")
+    legacy.write_text(
+        json.dumps(
+            [
+                "skip-me",
+                {"job_id": "j1", "script": "bin/ha_sync.py", "enabled": True},
+                {"id": "j2", "script": "bin/watch.py", "enabled": False},
+            ]
+        ),
+        encoding="utf-8",
+    )
     jobs_l, err_l = pf._read_jobs(str(legacy))
     assert err_l is None and len(jobs_l) == 2
     assert jobs_l[0]["state"] == "scheduled" and jobs_l[1]["state"] == "paused"
@@ -473,19 +539,29 @@ def test_preflight_check_edge_cases_and_text_cli(tmp_path, capsys):
     assert c_store.status == "FAIL" and "job_runs" in c_store.detail
 
     # _check_epoch_rows with invalid starts_on
-    c_er = by_key(pf.evaluate(
-        good_state(trial_rows=[], history_rows=[], epochs=[{"epoch": NEW_EPOCH, "starts_on": "not-a-date"}]),
-        NOW,
-    ))["epoch_rows"]
+    c_er = by_key(
+        pf.evaluate(
+            good_state(trial_rows=[], history_rows=[], epochs=[{"epoch": NEW_EPOCH, "starts_on": "not-a-date"}]),
+            NOW,
+        )
+    )["epoch_rows"]
     assert c_er.status == "FAIL"
 
     # _check_sync: missing last_good_at, invalid now_dt, stale + rejections
     assert by_key(pf.evaluate(good_state(sync={}), NOW))["sync"].status == "FAIL"
     assert by_key(pf.evaluate(good_state(), "not-a-ts"))["sync"].status == "FAIL"
-    c_stale_rej = by_key(pf.evaluate(
-        good_state(sync={"last_good_at": "2026-11-29T06:00:00+00:00", "consecutive_rejections": 2, "last_reason": "http500"}),
-        NOW,
-    ))["sync"]
+    c_stale_rej = by_key(
+        pf.evaluate(
+            good_state(
+                sync={
+                    "last_good_at": "2026-11-29T06:00:00+00:00",
+                    "consecutive_rejections": 2,
+                    "last_reason": "http500",
+                }
+            ),
+            NOW,
+        )
+    )["sync"]
     assert c_stale_rej.status == "FAIL" and "http500" in c_stale_rej.detail
 
     # _check_liveness: empty -> WARN; short active span (<6h) -> OK; malformed entries ignored
@@ -509,16 +585,29 @@ def test_preflight_check_edge_cases_and_text_cli(tmp_path, capsys):
     assert c_bad_age.status == "FAIL" and "backup age unreadable" in c_bad_age.detail
 
     # _job_matches with req_arg mismatch vs match
-    assert pf._job_matches({"id": "x", "script": "bin/optimizer.py", "args": ["--pass2"]}, "other", ("bin/optimizer.py",), "--pass1") is False
-    assert pf._job_matches({"id": "x", "script": "bin/optimizer.py", "args": ["--pass1"]}, "other", ("bin/optimizer.py",), "--pass1") is True
+    assert (
+        pf._job_matches(
+            {"id": "x", "script": "bin/optimizer.py", "args": ["--pass2"]}, "other", ("bin/optimizer.py",), "--pass1"
+        )
+        is False
+    )
+    assert (
+        pf._job_matches(
+            {"id": "x", "script": "bin/optimizer.py", "args": ["--pass1"]}, "other", ("bin/optimizer.py",), "--pass1"
+        )
+        is True
+    )
 
     # main() without --json prints rendered text
-    code = pf.main(["--db", str(tmp_path / "nope.db"), "--log", str(tmp_path / "x.log"), "--cron", str(tmp_path / "x.json")])
+    code = pf.main(
+        ["--db", str(tmp_path / "nope.db"), "--log", str(tmp_path / "x.log"), "--cron", str(tmp_path / "x.json")]
+    )
     assert code == 1
     assert "PREFLIGHT FAIL" in capsys.readouterr().out
 
 
 # --- Issue #90: missing/unparseable power_w must not coerce to 0.0 W ------------
+
 
 def test_read_soc_series_emits_none_for_missing_or_unparseable_power(tmp_path):
     """#90: missing/unparseable power_w becomes None while legitimate 0.0 stays 0.0."""
@@ -539,8 +628,7 @@ def test_liveness_warns_on_flat_soc_with_majority_missing_power_while_keeping_re
     """#90: flat SoC with >50% missing power_w -> WARN (Report.ok stays True); 0.0W stays OK."""
     # >50% missing power_w over 8h -> WARN, Report.ok == True
     missing_power_series = [
-        {"ts": f"2026-11-29T{h:02d}:00:00+00:00", "soc": 50.0, "power_w": None}
-        for h in range(1, 9)
+        {"ts": f"2026-11-29T{h:02d}:00:00+00:00", "soc": 50.0, "power_w": None} for h in range(1, 9)
     ]
     rep_missing = pf.evaluate(good_state(soc_series=missing_power_series), NOW)
     assert rep_missing.ok is True
@@ -549,10 +637,7 @@ def test_liveness_warns_on_flat_soc_with_majority_missing_power_while_keeping_re
     assert "power_w" in c_missing.detail
 
     # Legitimate 0.0W at rest over 8h -> OK
-    at_rest_series = [
-        {"ts": f"2026-11-29T{h:02d}:00:00+00:00", "soc": 50.0, "power_w": 0.0}
-        for h in range(1, 9)
-    ]
+    at_rest_series = [{"ts": f"2026-11-29T{h:02d}:00:00+00:00", "soc": 50.0, "power_w": 0.0} for h in range(1, 9)]
     rep_rest = pf.evaluate(good_state(soc_series=at_rest_series), NOW)
     assert rep_rest.ok is True
     assert by_key(rep_rest)["liveness"].status == "OK"
@@ -579,6 +664,7 @@ def test_liveness_warns_on_flat_soc_with_majority_missing_power_while_keeping_re
 
 # --- Issue #111: reject future last_good_at in preflight._check_sync ------------
 
+
 def test_sync_check_rejects_future_last_good_at_beyond_2m_and_tolerates_minor_skew():
     """#111: preflight._check_sync fails on >2m future timestamps, tolerates <=2m NTP skew."""
     import datetime as _dt
@@ -602,7 +688,6 @@ def test_sync_check_rejects_future_last_good_at_beyond_2m_and_tolerates_minor_sk
     )
     assert rep_skew.ok is True
     assert by_key(rep_skew)["sync"].status == "OK"
-
 
 
 def test_estimator_allows_none_error_pct_when_expected_export_is_zero():

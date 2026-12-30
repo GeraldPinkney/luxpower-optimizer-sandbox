@@ -11,6 +11,7 @@ pointing at the deployment tree (TASK-55: there is no mute file), and the portal
 login is stubbed - test_portal_credentials owns the credential path, and exercising
 stdout must not need a real login.
 """
+
 import pytest
 
 from luxpower import db as ldb
@@ -22,15 +23,36 @@ W005_KEY = "W005|Grid lost"
 
 def raw_events():
     return [
-        {"event": "W000", "eventText": "Communication failure with battery",
-         "status": "OPEN", "renormalTime": "", "startTime": "2026-11-01 13:18:23",
-         "eventTypeText": "Notice", "plantName": "Home", "serialNum": "2232005016"},
-        {"event": "W004", "eventText": "Mains failure", "status": "CLOSE",
-         "renormalTime": "2026-11-01 13:14:00", "startTime": "2026-11-01 13:13:00",
-         "eventTypeText": "Fault", "plantName": "Home", "serialNum": "2232005016"},
-        {"event": "W005", "eventText": "Grid lost", "status": "", "renormalTime": "",
-         "startTime": "2026-11-09 02:00:00", "eventTypeText": "Fault",
-         "plantName": "Home", "serialNum": "2232005016"},
+        {
+            "event": "W000",
+            "eventText": "Communication failure with battery",
+            "status": "OPEN",
+            "renormalTime": "",
+            "startTime": "2026-11-01 13:18:23",
+            "eventTypeText": "Notice",
+            "plantName": "Home",
+            "serialNum": "2232005016",
+        },
+        {
+            "event": "W004",
+            "eventText": "Mains failure",
+            "status": "CLOSE",
+            "renormalTime": "2026-11-01 13:14:00",
+            "startTime": "2026-11-01 13:13:00",
+            "eventTypeText": "Fault",
+            "plantName": "Home",
+            "serialNum": "2232005016",
+        },
+        {
+            "event": "W005",
+            "eventText": "Grid lost",
+            "status": "",
+            "renormalTime": "",
+            "startTime": "2026-11-09 02:00:00",
+            "eventTypeText": "Fault",
+            "plantName": "Home",
+            "serialNum": "2232005016",
+        },
     ]
 
 
@@ -40,6 +62,7 @@ pytestmark = pytest.mark.usefixtures("isolated_state")
 @pytest.fixture
 def mutes():
     """The mute list the watchdog reads, in the isolated store (TASK-55)."""
+
     class Mutes:
         @staticmethod
         def write(keys, muted_at="2026-11-10T12:00:00+00:00"):
@@ -56,6 +79,7 @@ def mutes():
 @pytest.fixture
 def run_main(monkeypatch):
     """Run main() with a stubbed portal read; returns the exit code."""
+
     def _run(events=None, raises=False):
         def fake(*_a, **_kw):
             if raises:
@@ -76,6 +100,7 @@ def captured(run_main, capsys, **kwargs):
 
 
 # --- what counts as active -------------------------------------------------------
+
 
 def test_an_open_event_is_active():
     keys = [e["key"] for e in w.active_events(raw_events())]
@@ -99,20 +124,20 @@ def test_the_event_key_is_code_text():
 
 # --- the shared read -------------------------------------------------------------
 
+
 def test_portal_active_events_uses_the_injected_fetch():
     got = w.portal_active_events(fetch=lambda: raw_events())
-    assert [e["key"] for e in got] == [W000_KEY, W005_KEY], \
-        "portal_active_events uses the injected fetch"
+    assert [e["key"] for e in got] == [W000_KEY, W005_KEY], "portal_active_events uses the injected fetch"
 
 
 # --- stdout contract -------------------------------------------------------------
+
 
 def test_an_unmuted_active_event_is_reported(mutes, run_main, capsys):
     out, rc = captured(run_main, capsys)
     assert "W000" in out and "⚠️" in out, "an unmuted active event is reported"
     assert rc == 0, "the run exits 0"
-    assert "2232005016" in out and "2026-11-01 13:18:23" in out, \
-        "the alert names the device and the start"
+    assert "2232005016" in out and "2026-11-01 13:18:23" in out, "the alert names the device and the start"
 
 
 def test_a_muted_event_is_dropped_from_the_report(mutes, run_main, capsys):
@@ -126,15 +151,13 @@ def test_two_muted_events_are_both_silent(mutes, run_main, capsys):
     mutes.write([W000_KEY, W005_KEY])
     out, _ = captured(run_main, capsys)
     assert out == "", "two muted events are both silent"
-    assert mutes.read() == [W000_KEY, W005_KEY], \
-        "the mute list is not rewritten while events stay active"
+    assert mutes.read() == [W000_KEY, W005_KEY], "the mute list is not rewritten while events stay active"
 
 
 def test_a_mute_whose_event_cleared_is_announced_once(mutes, run_main, capsys):
     mutes.write(["W004|Mains failure"])
     out, _ = captured(run_main, capsys)
-    assert out.count("event recovered") == 1, \
-        "a mute whose event has cleared is announced once"
+    assert out.count("event recovered") == 1, "a mute whose event has cleared is announced once"
     assert "2026-11-10T12:00:00" in out, "the recovery line carries the mute timestamp"
     assert mutes.read() == [], "the cleared mute is dropped from the store"
     assert "W000" in out, "the still-active events are reported in that same run"
@@ -157,6 +180,7 @@ def test_a_failed_read_prints_check_failed(run_main, capsys):
 
 def test_portal_credentials_accepts_explicit_env_file(tmp_path, monkeypatch):
     from luxpower import watch
+
     explicit = tmp_path / "portal.env"
     explicit.write_text("LUX_USER=u1\nLUX_PASS=p1\n")
     monkeypatch.delenv("LUX_USER", raising=False)

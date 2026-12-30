@@ -150,7 +150,9 @@ def test_compute_rolling_24h_usage_pairs_expected_and_actual(monkeypatch):
     monkeypatch.setattr(lpc, "fetch_history", lambda ha_env, entity, s, e: samples)
     load_profile = {h: 1.0 for h in range(24)}
 
-    pts = pa.compute_rolling_24h_usage({"HA_URL": "http://ha", "HA_TOKEN": "tok"}, load_profile=load_profile, now=now, tz=tz)
+    pts = pa.compute_rolling_24h_usage(
+        {"HA_URL": "http://ha", "HA_TOKEN": "tok"}, load_profile=load_profile, now=now, tz=tz
+    )
     assert len(pts) == 24
     assert all("hour" in p and "expected_kwh" in p and "actual_kwh" in p for p in pts)
     assert any(p["actual_kwh"] > 1.2 for p in pts)

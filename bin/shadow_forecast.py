@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Cron entry point: daily shadow forecast capture and scoring."""
+
 import pathlib
 import sys
 

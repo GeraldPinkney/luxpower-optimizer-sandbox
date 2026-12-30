@@ -70,10 +70,23 @@ _GH_APPROVAL_GATE_RE = re.compile(
     re.IGNORECASE,
 )
 _GOLDEN_UPDATE_RE = re.compile(r"test_planner_golden\.py\b[^\n;&|]*--update\b", re.IGNORECASE)
-_SHELL_MUTATE_COMMANDS = frozenset({
-    "cp", "mv", "rm", "unlink", "truncate", "chmod", "chown",
-    "touch", "tee", "ln", "install", "dd", "patch",
-})
+_SHELL_MUTATE_COMMANDS = frozenset(
+    {
+        "cp",
+        "mv",
+        "rm",
+        "unlink",
+        "truncate",
+        "chmod",
+        "chown",
+        "touch",
+        "tee",
+        "ln",
+        "install",
+        "dd",
+        "patch",
+    }
+)
 _SSH_PRIVKEY_NAMES = frozenset({"id_ed25519", "id_rsa", "id_ecdsa", "id_dsa"})
 _SECRET_ENV_NAME_RE = re.compile(
     r"^(?:LUX_|HA_TOKEN|DAV_PASS|NEXTCLOUD_|GITHUB_TOKEN|GH_TOKEN|"
@@ -778,13 +791,10 @@ def _evaluate_tokenized_command(tokens: list[str]) -> dict[str, str]:
             }
 
     git_sub, git_args = _git_subcommand_and_args(peeled)
-    is_git_upstream_target = any(
-        arg.lower() == "upstream" or _UPSTREAM_REPO_RE.search(arg) for arg in git_args
-    )
+    is_git_upstream_target = any(arg.lower() == "upstream" or _UPSTREAM_REPO_RE.search(arg) for arg in git_args)
     if (
-        (git_sub == "push" or (git_sub == "remote" and any(a.lower() == "set-url" for a in git_args)))
-        and is_git_upstream_target
-    ):
+        git_sub == "push" or (git_sub == "remote" and any(a.lower() == "set-url" for a in git_args))
+    ) and is_git_upstream_target:
         return {
             "decision": "deny",
             "reason": (

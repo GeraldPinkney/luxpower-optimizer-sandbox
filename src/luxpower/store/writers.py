@@ -105,34 +105,71 @@ def upsert_history(con: sqlite3.Connection, record: dict[str, Any], epoch: str |
     if ts is None or day is None:
         raise ValueError(f"history row without a usable timestamp: {ts!r}")
     cols = [
-        "timestamp", "execution_pass", "operating_day", "inverter_sn", "bank_epoch",
-        "physical_soc", "virtual_soc", "solar_forecast_today_kwh", "target_cutoff_soc",
-        "ac_charge_action", "exportable_surplus_kwh", "export_target_watts",
-        "arbitrage_viable", "estimated_savings_gbp", "expected_bill_delta_gbp", "status",
-        "soc_drift_percent", "calibration_event", "forecast_parser_version", "anchor_soc",
-        "anchor_source", "solar_calibration_factor", "calibration_days", "feasible",
-        "code_version", "expected_soc_1530", "forced_discharge_reserve_soc",
+        "timestamp",
+        "execution_pass",
+        "operating_day",
+        "inverter_sn",
+        "bank_epoch",
+        "physical_soc",
+        "virtual_soc",
+        "solar_forecast_today_kwh",
+        "target_cutoff_soc",
+        "ac_charge_action",
+        "exportable_surplus_kwh",
+        "export_target_watts",
+        "arbitrage_viable",
+        "estimated_savings_gbp",
+        "expected_bill_delta_gbp",
+        "status",
+        "soc_drift_percent",
+        "calibration_event",
+        "forecast_parser_version",
+        "anchor_soc",
+        "anchor_source",
+        "solar_calibration_factor",
+        "calibration_days",
+        "feasible",
+        "code_version",
+        "expected_soc_1530",
+        "forced_discharge_reserve_soc",
         "load_profile_source",
     ]
-    _upsert(con, "optimizer_history", cols, ("timestamp", "execution_pass"), (
-        ts, _text(record.get("execution_pass")) or "UNKNOWN", day,
-        _text(record.get("inverter_sn")) or _cfg.DEFAULT_INVERTER_SERIAL,
-        epoch or _epoch(record),
-        coerce_float(record.get("physical_soc")), coerce_float(record.get("virtual_soc")),
-        coerce_float(record.get("solar_forecast_today_kwh")), coerce_float(record.get("target_cutoff_soc")),
-        _text(record.get("ac_charge_action")), coerce_float(record.get("exportable_surplus_kwh")),
-        coerce_int(record.get("export_target_watts")), coerce_flag(record.get("arbitrage_viable")),
-        coerce_float(record.get("estimated_savings_gbp")),
-        coerce_float(record.get("expected_bill_delta_gbp")),
-        _text(record.get("status")),
-        coerce_float(record.get("soc_drift_percent")), coerce_flag(record.get("calibration_event")),
-        _text(record.get("forecast_parser_version")), coerce_float(record.get("anchor_soc")),
-        _text(record.get("anchor_source")), coerce_float(record.get("solar_calibration_factor")),
-        coerce_int(record.get("calibration_days")), coerce_flag(record.get("feasible")),
-        _text(record.get("code_version")), coerce_float(record.get("expected_soc_1530")),
-        coerce_float(record.get("forced_discharge_reserve_soc")),
-        _text(record.get("load_profile_source")),
-    ))
+    _upsert(
+        con,
+        "optimizer_history",
+        cols,
+        ("timestamp", "execution_pass"),
+        (
+            ts,
+            _text(record.get("execution_pass")) or "UNKNOWN",
+            day,
+            _text(record.get("inverter_sn")) or _cfg.DEFAULT_INVERTER_SERIAL,
+            epoch or _epoch(record),
+            coerce_float(record.get("physical_soc")),
+            coerce_float(record.get("virtual_soc")),
+            coerce_float(record.get("solar_forecast_today_kwh")),
+            coerce_float(record.get("target_cutoff_soc")),
+            _text(record.get("ac_charge_action")),
+            coerce_float(record.get("exportable_surplus_kwh")),
+            coerce_int(record.get("export_target_watts")),
+            coerce_flag(record.get("arbitrage_viable")),
+            coerce_float(record.get("estimated_savings_gbp")),
+            coerce_float(record.get("expected_bill_delta_gbp")),
+            _text(record.get("status")),
+            coerce_float(record.get("soc_drift_percent")),
+            coerce_flag(record.get("calibration_event")),
+            _text(record.get("forecast_parser_version")),
+            coerce_float(record.get("anchor_soc")),
+            _text(record.get("anchor_source")),
+            coerce_float(record.get("solar_calibration_factor")),
+            coerce_int(record.get("calibration_days")),
+            coerce_flag(record.get("feasible")),
+            _text(record.get("code_version")),
+            coerce_float(record.get("expected_soc_1530")),
+            coerce_float(record.get("forced_discharge_reserve_soc")),
+            _text(record.get("load_profile_source")),
+        ),
+    )
 
 
 def upsert_virtual_state(con: sqlite3.Connection, state: dict[str, Any], epoch: str | None = None) -> None:
@@ -149,14 +186,26 @@ def upsert_virtual_state(con: sqlite3.Connection, state: dict[str, Any], epoch: 
         con,
         "virtual_battery_state",
         [
-            "run_id", "operating_day", "execution_pass", "computed_at", "inverter_sn",
-            "bank_epoch", "target_cutoff_soc", "virtual_soc_1530", "virtual_soc_end_of_day",
-            "last_calibration_drift_pct", "last_calibration_event",
+            "run_id",
+            "operating_day",
+            "execution_pass",
+            "computed_at",
+            "inverter_sn",
+            "bank_epoch",
+            "target_cutoff_soc",
+            "virtual_soc_1530",
+            "virtual_soc_end_of_day",
+            "last_calibration_drift_pct",
+            "last_calibration_event",
         ],
         ("computed_at", "execution_pass"),
         (
-            run[0] if run else None, day, execution_pass, computed,
-            _text(state.get("inverter_sn")) or _cfg.DEFAULT_INVERTER_SERIAL, epoch or _epoch(state),
+            run[0] if run else None,
+            day,
+            execution_pass,
+            computed,
+            _text(state.get("inverter_sn")) or _cfg.DEFAULT_INVERTER_SERIAL,
+            epoch or _epoch(state),
             coerce_float(state.get("target_cutoff_soc")),
             coerce_float(state.get("virtual_soc_1530")),
             coerce_float(state.get("virtual_soc_end_of_day")),
@@ -171,44 +220,87 @@ def upsert_trial(con: sqlite3.Connection, row: dict[str, Any], epoch: str | None
     if day is None:
         raise ValueError("trial row without an operating_day")
     cols = [
-        "operating_day", "logged_at", "inverter_sn", "bank_epoch", "expected_solar_kwh",
-        "expected_solar_raw_kwh", "actual_solar_kwh", "solar_err_pct", "expected_soc_1530",
-        "actual_soc_1530", "soc_err_pts", "expected_export_kwh",
-        "expected_export_effective_kwh", "actual_export_kwh_peak", "export_err_pct",
-        "export_err_effective_pct", "actual_export_total_kwh", "export_outside_peak_kwh",
-        "expected_savings_gbp", "expected_bill_delta_gbp", "actual_bill_gbp",
-        "baseline_bill_gbp", "bill_delta_gbp", "actual_cash_gbp", "cash_err_gbp",
-        "peak_import_kwh", "min_soc_evening", "floor_breach", "ac_charge_action_expected",
-        "forecast_ok", "forecast_parser_version", "grading_version", "stage1_gate",
-        "notes", "data_quality", "soc_liveness",
+        "operating_day",
+        "logged_at",
+        "inverter_sn",
+        "bank_epoch",
+        "expected_solar_kwh",
+        "expected_solar_raw_kwh",
+        "actual_solar_kwh",
+        "solar_err_pct",
+        "expected_soc_1530",
+        "actual_soc_1530",
+        "soc_err_pts",
+        "expected_export_kwh",
+        "expected_export_effective_kwh",
+        "actual_export_kwh_peak",
+        "export_err_pct",
+        "export_err_effective_pct",
+        "actual_export_total_kwh",
+        "export_outside_peak_kwh",
+        "expected_savings_gbp",
+        "expected_bill_delta_gbp",
+        "actual_bill_gbp",
+        "baseline_bill_gbp",
+        "bill_delta_gbp",
+        "actual_cash_gbp",
+        "cash_err_gbp",
+        "peak_import_kwh",
+        "min_soc_evening",
+        "floor_breach",
+        "ac_charge_action_expected",
+        "forecast_ok",
+        "forecast_parser_version",
+        "grading_version",
+        "stage1_gate",
+        "notes",
+        "data_quality",
+        "soc_liveness",
     ]
-    _upsert(con, "trial_log", cols, ("operating_day",), (
-        day, _text(row.get("logged_at")), _text(row.get("inverter_sn")) or _cfg.DEFAULT_INVERTER_SERIAL,
-        epoch or _epoch(row),
-        coerce_float(row.get("expected_solar_kwh")),
-        coerce_float(row.get("expected_solar_raw_kwh")),
-        coerce_float(row.get("actual_solar_kwh")),
-        coerce_float(row.get("solar_err_pct")), coerce_float(row.get("expected_soc_1530")),
-        coerce_float(row.get("actual_soc_1530")), coerce_float(row.get("soc_err_pts")),
-        coerce_float(row.get("expected_export_kwh")),
-        coerce_float(row.get("expected_export_effective_kwh")),
-        coerce_float(row.get("actual_export_kwh_peak")),
-        coerce_float(row.get("export_err_pct")),
-        coerce_float(row.get("export_err_effective_pct")),
-        coerce_float(row.get("actual_export_total_kwh")),
-        coerce_float(row.get("export_outside_peak_kwh")), coerce_float(row.get("expected_savings_gbp")),
-        coerce_float(row.get("expected_bill_delta_gbp")),
-        coerce_float(row.get("actual_bill_gbp")),
-        coerce_float(row.get("baseline_bill_gbp")),
-        coerce_float(row.get("bill_delta_gbp")),
-        coerce_float(row.get("actual_cash_gbp")), coerce_float(row.get("cash_err_gbp")),
-        coerce_float(row.get("peak_import_kwh")), coerce_float(row.get("min_soc_evening")),
-        coerce_flag(row.get("floor_breach")), _text(row.get("ac_charge_action_expected")),
-        coerce_flag(row.get("forecast_ok")), _text(row.get("forecast_parser_version")),
-        coerce_int(row.get("grading_version")),
-        _text(row.get("stage1_gate")), _text(row.get("notes")), _text(row.get("data_quality")),
-        _text(row.get("soc_liveness")),
-    ))
+    _upsert(
+        con,
+        "trial_log",
+        cols,
+        ("operating_day",),
+        (
+            day,
+            _text(row.get("logged_at")),
+            _text(row.get("inverter_sn")) or _cfg.DEFAULT_INVERTER_SERIAL,
+            epoch or _epoch(row),
+            coerce_float(row.get("expected_solar_kwh")),
+            coerce_float(row.get("expected_solar_raw_kwh")),
+            coerce_float(row.get("actual_solar_kwh")),
+            coerce_float(row.get("solar_err_pct")),
+            coerce_float(row.get("expected_soc_1530")),
+            coerce_float(row.get("actual_soc_1530")),
+            coerce_float(row.get("soc_err_pts")),
+            coerce_float(row.get("expected_export_kwh")),
+            coerce_float(row.get("expected_export_effective_kwh")),
+            coerce_float(row.get("actual_export_kwh_peak")),
+            coerce_float(row.get("export_err_pct")),
+            coerce_float(row.get("export_err_effective_pct")),
+            coerce_float(row.get("actual_export_total_kwh")),
+            coerce_float(row.get("export_outside_peak_kwh")),
+            coerce_float(row.get("expected_savings_gbp")),
+            coerce_float(row.get("expected_bill_delta_gbp")),
+            coerce_float(row.get("actual_bill_gbp")),
+            coerce_float(row.get("baseline_bill_gbp")),
+            coerce_float(row.get("bill_delta_gbp")),
+            coerce_float(row.get("actual_cash_gbp")),
+            coerce_float(row.get("cash_err_gbp")),
+            coerce_float(row.get("peak_import_kwh")),
+            coerce_float(row.get("min_soc_evening")),
+            coerce_flag(row.get("floor_breach")),
+            _text(row.get("ac_charge_action_expected")),
+            coerce_flag(row.get("forecast_ok")),
+            _text(row.get("forecast_parser_version")),
+            coerce_int(row.get("grading_version")),
+            _text(row.get("stage1_gate")),
+            _text(row.get("notes")),
+            _text(row.get("data_quality")),
+            _text(row.get("soc_liveness")),
+        ),
+    )
 
 
 def upsert_sync_state(con: sqlite3.Connection, state: dict[str, Any], source: str = "luxpower_portal") -> None:
@@ -216,8 +308,15 @@ def upsert_sync_state(con: sqlite3.Connection, state: dict[str, Any], source: st
         con,
         "sync_state",
         [
-            "source", "updated_at", "consecutive_rejections", "last_good_at", "last_good_soc",
-            "last_rejected_at", "alert_sent", "last_attempts", "last_reason",
+            "source",
+            "updated_at",
+            "consecutive_rejections",
+            "last_good_at",
+            "last_good_soc",
+            "last_rejected_at",
+            "alert_sent",
+            "last_attempts",
+            "last_reason",
         ],
         ("source",),
         (
@@ -337,8 +436,17 @@ def replace_mutes(con: sqlite3.Connection, mutes: Any) -> tuple[int, int]:
 
 
 AUDIT_KNOWN = {
-    "action", "at", "inverter_sn", "parameter", "value_written", "before", "after",
-    "read_back", "http", "response", "success_flag",
+    "action",
+    "at",
+    "inverter_sn",
+    "parameter",
+    "value_written",
+    "before",
+    "after",
+    "read_back",
+    "http",
+    "response",
+    "success_flag",
 }
 
 
@@ -395,9 +503,15 @@ PHASE2: dict[str, dict[str, Any]] = {
         "key": ("scored_at", "entry_id"),
         "int": ("hours_scored",),
         "real": (
-            "forecast_kwh", "actual_kwh", "error_pct", "bias_ratio",
-            "morning_forecast_kwh", "morning_actual_kwh",
-            "evening_forecast_kwh", "evening_actual_kwh", "mae_w",
+            "forecast_kwh",
+            "actual_kwh",
+            "error_pct",
+            "bias_ratio",
+            "morning_forecast_kwh",
+            "morning_actual_kwh",
+            "evening_forecast_kwh",
+            "evening_actual_kwh",
+            "mae_w",
         ),
     },
     "forecast_alt_scores": {
@@ -411,7 +525,9 @@ PHASE2: dict[str, dict[str, Any]] = {
         "key": ("captured_at", "operating_day"),
         "int": ("forecast_parser_version", "v3_calibration_days", "fit_days"),
         "real": (
-            "forecast_group_scale", "forecast_group_cap_w", "v3_calibration_factor",
+            "forecast_group_scale",
+            "forecast_group_cap_w",
+            "v3_calibration_factor",
             "ghi_kwh_m2",
         ),
     },
@@ -419,13 +535,21 @@ PHASE2: dict[str, dict[str, Any]] = {
         "file": "forecast_live_shadow_score.csv",
         "key": ("scored_at", "operating_day"),
         "int": (
-            "forecast_parser_version", "actual_coverage_hours", "fit_days",
+            "forecast_parser_version",
+            "actual_coverage_hours",
+            "fit_days",
             "v3_calibration_days",
         ),
         "real": (
-            "actual_kwh", "max_sample_gap_seconds", "ghi_kwh_m2", "v3_calibration_factor",
-            "forecast_solar_raw_kwh", "forecast_solar_raw_error_pct", "forecast_solar_kwh",
-            "forecast_solar_error_pct", "forecast_solar_hourly_mae_w",
+            "actual_kwh",
+            "max_sample_gap_seconds",
+            "ghi_kwh_m2",
+            "v3_calibration_factor",
+            "forecast_solar_raw_kwh",
+            "forecast_solar_raw_error_pct",
+            "forecast_solar_kwh",
+            "forecast_solar_error_pct",
+            "forecast_solar_hourly_mae_w",
         ),
     },
     "luxpower_shadow_capture": {
@@ -439,7 +563,9 @@ PHASE2: dict[str, dict[str, Any]] = {
         "key": ("computed_at", "operating_day"),
         "int": ("forecast_parser_version",),
         "real": (
-            "solar_forecast_kwh", "solar_actual_kwh", "solar_error_pct",
+            "solar_forecast_kwh",
+            "solar_actual_kwh",
+            "solar_error_pct",
             "held_sample_seconds",
         ),
     },
@@ -610,10 +736,7 @@ def upsert_post_analysis(row: dict[str, Any], db_path: str | None = None) -> Non
     day = _text(day_val)
     if day is None:
         raise ValueError("post_analysis row without a day")
-    updated_at = (
-        _text(row.get("updated_at"))
-        or dt.datetime.now(dt.UTC).replace(microsecond=0).isoformat()
-    )
+    updated_at = _text(row.get("updated_at")) or dt.datetime.now(dt.UTC).replace(microsecond=0).isoformat()
     cols = [
         "day",
         "expected_solar_kwh",
@@ -660,9 +783,7 @@ def upsert_post_analysis(row: dict[str, Any], db_path: str | None = None) -> Non
     )
     target = _conn.db_path(db_path)
     if not os.path.exists(target):
-        raise FileNotFoundError(
-            f"database {target} does not exist; run `python3 -m luxpower.db migrate --create`"
-        )
+        raise FileNotFoundError(f"database {target} does not exist; run `python3 -m luxpower.db migrate --create`")
     con = _conn.connect(target)
     try:
         version = _mig.schema_version(con)
@@ -700,21 +821,14 @@ _MIRRORS: dict[str, Callable[[sqlite3.Connection, Any], Any]] = {
 
 
 def _schema_drift_hint(target: str, version: int, expected_ver: int) -> str:
-    return (
-        f"database at {target} is schema v{version}, expected v{expected_ver}; "
-        "run 'python3 -m luxpower.db migrate'"
-    )
+    return f"database at {target} is schema v{version}, expected v{expected_ver}; run 'python3 -m luxpower.db migrate'"
 
 
 def _is_schema_operational_error(exc: BaseException) -> bool:
     if not isinstance(exc, sqlite3.OperationalError):
         return False
     msg = str(exc).lower()
-    return (
-        "no column named" in msg
-        or "no such column" in msg
-        or "no such table" in msg
-    )
+    return "no column named" in msg or "no such column" in msg or "no such table" in msg
 
 
 def _mirror_with_reason(
@@ -748,9 +862,7 @@ def _mirror_with_reason(
         version = _mig.schema_version(con)
         if version < 2:
             reason = _schema_drift_hint(target, version, expected_ver)
-            _conn.warn_once(
-                f"db mirror: {reason}; mirroring skipped until it is migrated"
-            )
+            _conn.warn_once(f"db mirror: {reason}; mirroring skipped until it is migrated")
             return False, reason
         if version < expected_ver and kind in PHASE2:
             # Additive upgrade window: the v2 database predates the phase-2 tables.
@@ -820,9 +932,7 @@ def write(
     loudly: losing a history row silently is the one outcome this migration cannot
     accept.
     """
-    ok, reason = _mirror_with_reason(
-        kind, payload, raw=raw, path=path, schema_version_expected=schema_version_expected
-    )
+    ok, reason = _mirror_with_reason(kind, payload, raw=raw, path=path, schema_version_expected=schema_version_expected)
     if not ok:
         detail = f": {reason}" if reason else ""
         raise RuntimeError(f"sqlite write failed for {kind!r}{detail}")
@@ -830,6 +940,7 @@ def write(
 
 
 # --- Standalone job_runs ledger (schema v6 / #6) ----------------------------
+
 
 def insert_job_run(
     con: sqlite3.Connection,
@@ -881,17 +992,14 @@ def record_job_run(
     """Persist one job run to luxpower.db without ever auto-creating or auto-migrating."""
     target = _conn.db_path(path)
     if not os.path.exists(target):
-        _conn.warn_once(
-            f"job_runs write skipped: no store at {target} (run `python3 -m luxpower.db migrate`)"
-        )
+        _conn.warn_once(f"job_runs write skipped: no store at {target} (run `python3 -m luxpower.db migrate`)")
         return None
     con = _conn.connect(target)
     try:
         ver = _mig.schema_version(con)
         if ver < 6:
             _conn.warn_once(
-                f"job_runs write skipped: {target} is schema v{ver}, needs v6 "
-                "(run `python3 -m luxpower.db migrate`)"
+                f"job_runs write skipped: {target} is schema v{ver}, needs v6 (run `python3 -m luxpower.db migrate`)"
             )
             return None
         row_id = insert_job_run(

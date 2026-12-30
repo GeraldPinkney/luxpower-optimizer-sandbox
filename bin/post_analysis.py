@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """CLI entry point: post-pass analysis and performance reporting (TASK-5)."""
+
 import pathlib
 import sys
 

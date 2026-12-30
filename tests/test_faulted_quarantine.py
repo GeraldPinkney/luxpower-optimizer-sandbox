@@ -7,6 +7,7 @@ stage1_gate() refuses to count a quarantined day.
 Converted from the script-style runner (TASK-40). The check labels are kept
 verbatim as assertion messages so a failure still reads the same.
 """
+
 import datetime
 
 import pytest
@@ -17,9 +18,7 @@ pytestmark = pytest.mark.usefixtures("isolated_state")
 
 CUR = str(tl.lpc.FORECAST_PARSER_VERSION)  # P-57: gate counts the current stamp
 DAY = datetime.date(2026, 10, 18)
-START = datetime.datetime.combine(
-    DAY, datetime.time(2, 0),
-    tzinfo=datetime.datetime.now().astimezone().tzinfo)
+START = datetime.datetime.combine(DAY, datetime.time(2, 0), tzinfo=datetime.datetime.now().astimezone().tzinfo)
 
 
 def series(values, step_h=6):
@@ -28,17 +27,26 @@ def series(values, step_h=6):
 
 def gate_rows():
     return [
-        {"operating_day": "2026-10-16", "soc_err_pts": "2.0",
-         "forecast_parser_version": CUR, "grading_version": tl.lpc.GRADING_VERSION,
-         "data_quality": "FAULTED",
-         "soc_liveness": "FROZEN: single value 71.0% held for 24.0h (5 sample(s))"},
-        {"operating_day": "2026-10-15", "soc_err_pts": "3.0",
-         "forecast_parser_version": CUR, "grading_version": tl.lpc.GRADING_VERSION,
-         "data_quality": "MEASURED"},
+        {
+            "operating_day": "2026-10-16",
+            "soc_err_pts": "2.0",
+            "forecast_parser_version": CUR,
+            "grading_version": tl.lpc.GRADING_VERSION,
+            "data_quality": "FAULTED",
+            "soc_liveness": "FROZEN: single value 71.0% held for 24.0h (5 sample(s))",
+        },
+        {
+            "operating_day": "2026-10-15",
+            "soc_err_pts": "3.0",
+            "forecast_parser_version": CUR,
+            "grading_version": tl.lpc.GRADING_VERSION,
+            "data_quality": "MEASURED",
+        },
     ]
 
 
 # --- liveness classification -----------------------------------------------------
+
 
 def test_one_value_held_24h_is_frozen():
     status, detail = tl.soc_liveness(series([71.0] * 5), START, START)
@@ -86,33 +94,38 @@ def test_constant_value_held_at_least_6h_is_still_frozen():
 
 
 def test_only_measured_maps_to_a_countable_day_quality():
-    assert (tl.data_quality_for("MEASURED") == "MEASURED"
-            and tl.data_quality_for("FROZEN") == "FAULTED"
-            and tl.data_quality_for("MISSING") == "FAULTED"), \
-        "only MEASURED maps to a countable day quality"
+    assert (
+        tl.data_quality_for("MEASURED") == "MEASURED"
+        and tl.data_quality_for("FROZEN") == "FAULTED"
+        and tl.data_quality_for("MISSING") == "FAULTED"
+    ), "only MEASURED maps to a countable day quality"
 
 
 # --- the gate refuses quarantined days -------------------------------------------
 
+
 def test_a_faulted_day_does_not_count_even_with_a_passing_error():
     ok, considered, detail = tl.stage1_gate(rows=gate_rows())
-    assert considered == 1 and ok == 1, \
-        "a FAULTED day does not count, even with a passing error"
-    assert any("2026-10-15" in d for d in detail), \
-        "the quarantined day is not the one counted"
+    assert considered == 1 and ok == 1, "a FAULTED day does not count, even with a passing error"
+    assert any("2026-10-15" in d for d in detail), "the quarantined day is not the one counted"
 
 
 def test_a_trial_of_only_faulted_days_counts_nothing():
     ok, considered, detail = tl.stage1_gate(rows=[gate_rows()[0]])
     assert (ok, considered) == (0, 0), "a trial of only faulted days counts nothing"
-    assert any("quarantined as FAULTED" in d for d in detail), \
-        "and says they are quarantined"
+    assert any("quarantined as FAULTED" in d for d in detail), "and says they are quarantined"
 
 
 def test_a_legacy_row_without_the_column_still_counts():
     # rows without data_quality default to MEASURED (still require current grading_version)
-    legacy = [{"operating_day": "2026-10-17", "soc_err_pts": "4.0",
-               "forecast_parser_version": CUR, "grading_version": tl.lpc.GRADING_VERSION}]
+    legacy = [
+        {
+            "operating_day": "2026-10-17",
+            "soc_err_pts": "4.0",
+            "forecast_parser_version": CUR,
+            "grading_version": tl.lpc.GRADING_VERSION,
+        }
+    ]
     ok, considered, _ = tl.stage1_gate(rows=legacy)
     assert (ok, considered) == (1, 1), "a legacy row without the column still counts"
 
@@ -121,26 +134,30 @@ def test_a_legacy_row_without_the_column_still_counts():
 
 # --- a frozen SoC is stored as provenance, never as a score (P-33) ----------------
 
+
 def _seed_pass1(day, expected_soc_1530):
     from luxpower import db as ldb
 
     local = tl.lpc.LONDON_TZ
-    ldb.write("history", {
-        "timestamp": datetime.datetime.combine(day, datetime.time(2, 0), tzinfo=local).isoformat(),
-        "execution_pass": "PASS_1_MORNING",
-        "physical_soc": 41.0,
-        "virtual_soc": 41.0,
-        "expected_soc_1530": expected_soc_1530,
-        "solar_forecast_today_kwh": 10.0,
-        "target_cutoff_soc": 41.0,
-        "ac_charge_action": "DISABLED",
-        "exportable_surplus_kwh": 0.0,
-        "export_target_watts": 0,
-        "arbitrage_viable": True,
-        "estimated_savings_gbp": 0.5,
-        "status": "EXECUTED_SUCCESS",
-        "forecast_parser_version": CUR,
-    })
+    ldb.write(
+        "history",
+        {
+            "timestamp": datetime.datetime.combine(day, datetime.time(2, 0), tzinfo=local).isoformat(),
+            "execution_pass": "PASS_1_MORNING",
+            "physical_soc": 41.0,
+            "virtual_soc": 41.0,
+            "expected_soc_1530": expected_soc_1530,
+            "solar_forecast_today_kwh": 10.0,
+            "target_cutoff_soc": 41.0,
+            "ac_charge_action": "DISABLED",
+            "exportable_surplus_kwh": 0.0,
+            "export_target_watts": 0,
+            "arbitrage_viable": True,
+            "estimated_savings_gbp": 0.5,
+            "status": "EXECUTED_SUCCESS",
+            "forecast_parser_version": CUR,
+        },
+    )
 
 
 def _frozen_soc(day):
@@ -160,7 +177,8 @@ def test_a_frozen_soc_keeps_the_value_but_withholds_the_score(monkeypatch):
     _seed_pass1(day, 58.4)
     samples = _frozen_soc(day)
     monkeypatch.setattr(
-        tl, "fetch_history",
+        tl,
+        "fetch_history",
         lambda env, entity, start, end: samples if entity == tl.ENTITY_SOC else [],
     )
 
@@ -178,8 +196,10 @@ def test_a_measured_soc_still_scores(monkeypatch):
     day = datetime.date(2026, 10, 20)
     _seed_pass1(day, 58.4)
     local = tl.lpc.LONDON_TZ
-    samples = [(datetime.datetime.combine(day, datetime.time(hh, mm), tzinfo=local), val)
-               for hh, mm, val in ((2, 0, 41.0), (15, 30, 60.0), (18, 0, 45.0))]
+    samples = [
+        (datetime.datetime.combine(day, datetime.time(hh, mm), tzinfo=local), val)
+        for hh, mm, val in ((2, 0, 41.0), (15, 30, 60.0), (18, 0, 45.0))
+    ]
     day_start, day_end = tl.lpc.window_bounds(day, 0, 24, tz=local)
     cons_samples = []
     cur = day_start.astimezone(datetime.UTC)
@@ -208,15 +228,30 @@ def test_a_measured_soc_still_scores(monkeypatch):
 def test_report_prints_a_withheld_score_as_not_scored(capsys):
     """A withheld score must not read as 'within 5pts: no' — that is a failed forecast,
     which is a different fact from a SoC that could not be measured."""
-    row = {"operating_day": "2026-11-16", "expected_solar_kwh": 8.0, "actual_solar_kwh": 4.0,
-           "solar_err_pct": -50.0, "expected_soc_1530": 58.4, "actual_soc_1530": 21.0,
-           "soc_err_pts": None, "forecast_ok": None, "expected_export_kwh": 0.0,
-           "actual_export_kwh_peak": 0.0, "export_err_pct": None, "actual_export_total_kwh": 0.0,
-           "export_outside_peak_kwh": 0.0, "expected_savings_gbp": 0.5, "actual_cash_gbp": 0.1,
-           "cash_err_gbp": -0.4, "peak_import_kwh": 0.0, "min_soc_evening": 21.0,
-           "floor_breach": False, "data_quality": "FAULTED",
-           "soc_liveness": "FROZEN: single value 21.0% held for 26.0h",
-           "notes": "SOC_FROZEN; SOC_UNSCORED"}
+    row = {
+        "operating_day": "2026-11-16",
+        "expected_solar_kwh": 8.0,
+        "actual_solar_kwh": 4.0,
+        "solar_err_pct": -50.0,
+        "expected_soc_1530": 58.4,
+        "actual_soc_1530": 21.0,
+        "soc_err_pts": None,
+        "forecast_ok": None,
+        "expected_export_kwh": 0.0,
+        "actual_export_kwh_peak": 0.0,
+        "export_err_pct": None,
+        "actual_export_total_kwh": 0.0,
+        "export_outside_peak_kwh": 0.0,
+        "expected_savings_gbp": 0.5,
+        "actual_cash_gbp": 0.1,
+        "cash_err_gbp": -0.4,
+        "peak_import_kwh": 0.0,
+        "min_soc_evening": 21.0,
+        "floor_breach": False,
+        "data_quality": "FAULTED",
+        "soc_liveness": "FROZEN: single value 21.0% held for 26.0h",
+        "notes": "SOC_FROZEN; SOC_UNSCORED",
+    }
     tl.report(row, DAY)
     out = capsys.readouterr().out
     assert "NOT SCORED" in out, "a withheld score says so"

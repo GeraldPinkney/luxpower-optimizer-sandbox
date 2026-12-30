@@ -8,6 +8,7 @@ proof is that a full run leaves the deployment tree byte-identical.
 Nothing here may read the live store: tests that need a database build one in a
 temp directory.
 """
+
 import os
 import sys
 
@@ -63,6 +64,7 @@ def pinned_run_log(tmp_path, monkeypatch):
 def sample_db(tmp_path, monkeypatch):
     """A fresh v-current DB with no rows, and LUXPOWER_DB pointed at it."""
     from luxpower import db as ldb
+
     path = str(tmp_path / "luxpower.db")
     con = ldb.connect(path)
     ldb.ensure_schema(con)
@@ -75,8 +77,8 @@ def sample_db(tmp_path, monkeypatch):
 def seeded_sample_db(sample_db, store_sample):
     """The same, with every sample source imported: 6 phase-1 sources + 7 phase-2 tables."""
     from luxpower import db as ldb
-    report, problems = ldb.import_all(sample_db, store_sample,
-                                      os.path.join(store_sample, "logs"), "unassigned")
+
+    report, problems = ldb.import_all(sample_db, store_sample, os.path.join(store_sample, "logs"), "unassigned")
     sample_db.commit()
     assert not problems, f"the sample fixture does not import cleanly: {problems}"
     return sample_db, report
@@ -101,6 +103,7 @@ def heartbeat(tmp_path, monkeypatch):
     state file the previous case wrote. See tests/heartbeat_harness.py.
     """
     from heartbeat_harness import HeartbeatHarness
+
     return HeartbeatHarness(tmp_path, monkeypatch)
 
 
@@ -128,19 +131,23 @@ def isolated_state(tmp_path, monkeypatch):
     # one. It is as ambient as the state paths were - the production code resolves
     # LUXPOWER_DB from the repo root - so it is pinned here for the same reason.
     from luxpower import db as ldb
+
     db = str(tmp_path / "luxpower.db")
     con = ldb.connect(db)
     ldb.ensure_schema(con)
     con.close()
     monkeypatch.setenv("LUXPOWER_DB", db)
 
-    for module_name, attribute, value in (("luxpower.ha_sync", "STATE_FILE", state),
-                                          ("luxpower.watch", "MUTE_FILE", mute)):
+    for module_name, attribute, value in (
+        ("luxpower.ha_sync", "STATE_FILE", state),
+        ("luxpower.watch", "MUTE_FILE", mute),
+    ):
         module = sys.modules.get(module_name)
         if module is not None:
             monkeypatch.setattr(module, attribute, str(value))
-            assert str(tmp_path) in getattr(module, attribute), \
+            assert str(tmp_path) in getattr(module, attribute), (
                 f"{module_name}.{attribute} still points outside tmp_path"
+            )
 
 
 # --- the ResourceWarning gate (TASK-56) --------------------------------------------

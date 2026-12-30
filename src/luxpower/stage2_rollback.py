@@ -70,14 +70,10 @@ class DrillReport:
             "post_revert_diff": {k: dict(v) for k, v in self.post_revert_diff.items()},
             "verified_clean": self.verified_clean,
             "aborted": self.aborted,
-            "interlock_result": (
-                self.interlock_result.to_dict() if self.interlock_result is not None else None
-            ),
+            "interlock_result": (self.interlock_result.to_dict() if self.interlock_result is not None else None),
             "writes_attempted": list(self.writes_attempted),
             "revert_attempted": list(self.revert_attempted),
-            "post_write_snapshot": (
-                dict(self.post_write_snapshot) if self.post_write_snapshot is not None else None
-            ),
+            "post_write_snapshot": (dict(self.post_write_snapshot) if self.post_write_snapshot is not None else None),
             "post_revert_snapshot": (
                 dict(self.post_revert_snapshot) if self.post_revert_snapshot is not None else None
             ),
@@ -95,9 +91,7 @@ def _read_snapshot(
     """Capture and deep-copy an unwrapped flat snapshot from client, callable, or dict."""
     if callable(snapshot_source):
         raw = snapshot_source()
-    elif hasattr(snapshot_source, "read_parameter_blocks") and callable(
-        snapshot_source.read_parameter_blocks
-    ):
+    elif hasattr(snapshot_source, "read_parameter_blocks") and callable(snapshot_source.read_parameter_blocks):
         raw = snapshot_source.read_parameter_blocks(inverter_sn)
     elif hasattr(snapshot_source, "read_parameters") and callable(snapshot_source.read_parameters):
         raw = snapshot_source.read_parameters(inverter_sn)
@@ -118,9 +112,7 @@ def _extract_changes(
     if isinstance(changeset, s2.ChangeSet):
         return list(changeset.changes), changeset.inverter_sn
     if not isinstance(changeset, Mapping):
-        raise Stage2RollbackError(
-            f"changeset must be a ChangeSet or mapping, got {type(changeset).__name__}"
-        )
+        raise Stage2RollbackError(f"changeset must be a ChangeSet or mapping, got {type(changeset).__name__}")
 
     raw_changes = changeset.get("changes", [])
     if raw_changes is None:
@@ -134,9 +126,7 @@ def _extract_changes(
             parsed.append(item)
             continue
         if not isinstance(item, Mapping):
-            raise Stage2RollbackError(
-                f"changeset.changes items must be mappings, got {type(item).__name__}"
-            )
+            raise Stage2RollbackError(f"changeset.changes items must be mappings, got {type(item).__name__}")
         if "param" not in item:
             raise Stage2RollbackError("changeset.changes item missing 'param'")
         parsed.append(
@@ -166,9 +156,7 @@ def _build_revert_targets(
         elif change.current_value is not None:
             revert_targets[change.param] = copy.deepcopy(change.current_value)
         else:
-            raise s2.MissingParameterError(
-                f"cannot determine pre-write revert value for {change.param!r}"
-            )
+            raise s2.MissingParameterError(f"cannot determine pre-write revert value for {change.param!r}")
     return revert_targets
 
 
@@ -206,11 +194,7 @@ def _diff_snapshots(
             diff[key] = {"expected": exp_val, "actual": None, "reason": "missing_in_actual"}
             continue
 
-        matches = (
-            s2._values_equal(key, act_val, exp_val)
-            if key in normalized_set
-            else exp_val == act_val
-        )
+        matches = s2._values_equal(key, act_val, exp_val) if key in normalized_set else exp_val == act_val
         if not matches:
             diff[key] = {"expected": exp_val, "actual": act_val}
 
@@ -251,8 +235,7 @@ def execute_approved_drill(
     """
     if not isinstance(approved, s2i.ApprovedChangeSet) or not approved.is_valid_token():
         raise Stage2RollbackError(
-            "Stage 2 write execution requires a gate-issued ApprovedChangeSet from "
-            "stage2_interlocks.enforce_interlocks"
+            "Stage 2 write execution requires a gate-issued ApprovedChangeSet from stage2_interlocks.enforce_interlocks"
         )
     if not callable(writer):
         raise Stage2RollbackError(f"writer must be callable, got {type(writer).__name__}")
@@ -260,9 +243,7 @@ def execute_approved_drill(
     changes = list(approved.changes)
     effective_sn = inverter_sn if inverter_sn is not None else approved.inverter_sn
     base_snapshot = (
-        dict(pre_snapshot)
-        if pre_snapshot is not None
-        else _read_snapshot(snapshot_source, inverter_sn=effective_sn)
+        dict(pre_snapshot) if pre_snapshot is not None else _read_snapshot(snapshot_source, inverter_sn=effective_sn)
     )
     revert_targets = _build_revert_targets(base_snapshot, changes)
 
@@ -316,9 +297,7 @@ def execute_approved_drill(
         saved_exc = exc
         write_error = f"{type(exc).__name__}: {exc}"
     finally:
-        needs_revert = bool(writes_attempted) and (
-            auto_revert or write_error is not None or bool(post_write_diff)
-        )
+        needs_revert = bool(writes_attempted) and (auto_revert or write_error is not None or bool(post_write_diff))
         if needs_revert:
             for param in reversed(writes_attempted):
                 revert_attempted.append(param)
@@ -340,18 +319,10 @@ def execute_approved_drill(
             except Exception as exc:  # noqa: BLE001  # boundary fallback/logging
                 revert_errors.append(f"read_back: {type(exc).__name__}: {exc}")
 
-    reverted = bool(
-        needs_revert
-        and not revert_errors
-        and post_revert_snapshot is not None
-        and not post_revert_diff
-    )
+    reverted = bool(needs_revert and not revert_errors and post_revert_snapshot is not None and not post_revert_diff)
     revert_error = "; ".join(revert_errors) if revert_errors else None
     verified_clean = (
-        write_error is None
-        and revert_error is None
-        and not post_write_diff
-        and (not needs_revert or reverted)
+        write_error is None and revert_error is None and not post_write_diff and (not needs_revert or reverted)
     )
     if journal_written and journal_file is not None and verified_clean:
         with contextlib.suppress(OSError):
@@ -404,9 +375,7 @@ def run_rollback_drill(
     if not callable(writer):
         raise Stage2RollbackError(f"writer must be callable, got {type(writer).__name__}")
     if not callable(interlock_checker):
-        raise Stage2RollbackError(
-            f"interlock_checker must be callable, got {type(interlock_checker).__name__}"
-        )
+        raise Stage2RollbackError(f"interlock_checker must be callable, got {type(interlock_checker).__name__}")
 
     changes, changeset_sn = _extract_changes(changeset)
     effective_sn = inverter_sn if inverter_sn is not None else changeset_sn

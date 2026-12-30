@@ -135,9 +135,7 @@ def test_portal_client_fetch_events_paginates_and_fails_on_success_false():
     assert rows == [{"event": "W000"}, {"event": "W005"}]
     assert page1.closed_via_ctx and page2.closed_via_ctx
 
-    bad_opener = _RecordingOpener(
-        [_ClosingBytesResponse(b"ok"), _ClosingBytesResponse({"success": False, "rows": []})]
-    )
+    bad_opener = _RecordingOpener([_ClosingBytesResponse(b"ok"), _ClosingBytesResponse({"success": False, "rows": []})])
     with portal.PortalClient(username="u", password="p", opener_factory=lambda: bad_opener) as client:
         client.login()
         with pytest.raises(RuntimeError, match="success=false"):
@@ -162,6 +160,7 @@ def test_portal_client_is_strictly_read_only():
 
 def test_list_events_caps_pagination_and_sanitizes_api_error():
     """#183: infinite pagination must raise and success=false must not dump raw payload secrets."""
+
     class _DynamicOpener:
         def __init__(self, handler):
             self._handler = handler

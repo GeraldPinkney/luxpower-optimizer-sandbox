@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline tests for TASK-73 / #100: solar forecast + PV yield history persistence."""
+
 from __future__ import annotations
 
 import datetime as dt
@@ -32,31 +33,21 @@ def _slot_map(day: dt.date, value_fn) -> dict[str, float]:
 
 # --- 1. local_hour_to_utc ---------------------------------------------------------
 
+
 def test_local_hour_to_utc_handles_bst_gmt_and_dst_transition():
     # BST day: 10:00 Europe/London == 09:00 UTC
-    assert sh.local_hour_to_utc(dt.date(2026, 10, 20), 10) == dt.datetime(
-        2026, 10, 20, 9, 0, tzinfo=dt.UTC
-    )
+    assert sh.local_hour_to_utc(dt.date(2026, 10, 20), 10) == dt.datetime(2026, 10, 20, 9, 0, tzinfo=dt.UTC)
     # GMT day: 10:00 Europe/London == 10:00 UTC
-    assert sh.local_hour_to_utc(dt.date(2026, 11, 16), 10) == dt.datetime(
-        2026, 11, 16, 10, 0, tzinfo=dt.UTC
-    )
+    assert sh.local_hour_to_utc(dt.date(2026, 11, 16), 10) == dt.datetime(2026, 11, 16, 10, 0, tzinfo=dt.UTC)
     # Autumn DST change day 2026-10-25 (clocks go back at 02:00 BST -> 01:00 GMT)
-    assert sh.local_hour_to_utc(dt.date(2026, 10, 25), 0) == dt.datetime(
-        2026, 10, 24, 23, 0, tzinfo=dt.UTC
-    )
-    assert sh.local_hour_to_utc(dt.date(2026, 10, 25), 1) == dt.datetime(
-        2026, 10, 25, 0, 0, tzinfo=dt.UTC
-    )
-    assert sh.local_hour_to_utc(dt.date(2026, 10, 25), 2) == dt.datetime(
-        2026, 10, 25, 2, 0, tzinfo=dt.UTC
-    )
-    assert sh.local_hour_to_utc(dt.date(2026, 10, 25), 10) == dt.datetime(
-        2026, 10, 25, 10, 0, tzinfo=dt.UTC
-    )
+    assert sh.local_hour_to_utc(dt.date(2026, 10, 25), 0) == dt.datetime(2026, 10, 24, 23, 0, tzinfo=dt.UTC)
+    assert sh.local_hour_to_utc(dt.date(2026, 10, 25), 1) == dt.datetime(2026, 10, 25, 0, 0, tzinfo=dt.UTC)
+    assert sh.local_hour_to_utc(dt.date(2026, 10, 25), 2) == dt.datetime(2026, 10, 25, 2, 0, tzinfo=dt.UTC)
+    assert sh.local_hour_to_utc(dt.date(2026, 10, 25), 10) == dt.datetime(2026, 10, 25, 10, 0, tzinfo=dt.UTC)
 
 
 # --- 2. hours 0 and 1 operating_day rule -----------------------------------------
+
 
 def test_hours_zero_and_one_derive_operating_day_via_operating_day_for():
     # Calendar date 2026-11-16 hours 00 and 01 belong to 2026-11-15's 02:00->02:00 window.
@@ -83,6 +74,7 @@ def test_hours_zero_and_one_derive_operating_day_via_operating_day_for():
 
 
 # --- 3. rows_from_plane_capture ---------------------------------------------------
+
 
 def test_rows_from_plane_capture_converts_wh_to_kwh_and_keeps_zeros():
     hourly = {"7": 0.0, "8": 24.5, "9": None, "10": "", "12": 1234.0}
@@ -113,6 +105,7 @@ def test_rows_from_plane_capture_converts_wh_to_kwh_and_keeps_zeros():
 
 
 # --- 4. rows_from_live_shadow -----------------------------------------------------
+
 
 def test_rows_from_live_shadow_extracts_three_curves_skips_empty_and_ghi():
     day = dt.date(2026, 11, 12)
@@ -171,25 +164,32 @@ def test_rows_from_live_shadow_extracts_three_curves_skips_empty_and_ghi():
 
 # --- 5. group_plane_rows ----------------------------------------------------------
 
+
 def test_group_plane_rows_sums_present_members_and_merges_close_capture_stamps():
-    east = sh.rows_from_plane_capture({
-        "captured_at": "2026-11-10T00:10:14+00:00",
-        "operating_day": "2026-11-10",
-        "entry_id": "EAST",
-        "hourly_wh_json": json.dumps({"8": 100.0, "10": 250.0}),
-    })
-    west = sh.rows_from_plane_capture({
-        "captured_at": "2026-11-10T00:10:15+00:00",
-        "operating_day": "2026-11-10",
-        "entry_id": "WEST",
-        "hourly_wh_json": json.dumps({"10": 350.0, "16": 400.0}),
-    })
-    south = sh.rows_from_plane_capture({
-        "captured_at": "2026-11-10T00:10:16+00:00",
-        "operating_day": "2026-11-10",
-        "entry_id": "SOUTH",
-        "hourly_wh_json": json.dumps({"10": 9999.0}),
-    })
+    east = sh.rows_from_plane_capture(
+        {
+            "captured_at": "2026-11-10T00:10:14+00:00",
+            "operating_day": "2026-11-10",
+            "entry_id": "EAST",
+            "hourly_wh_json": json.dumps({"8": 100.0, "10": 250.0}),
+        }
+    )
+    west = sh.rows_from_plane_capture(
+        {
+            "captured_at": "2026-11-10T00:10:15+00:00",
+            "operating_day": "2026-11-10",
+            "entry_id": "WEST",
+            "hourly_wh_json": json.dumps({"10": 350.0, "16": 400.0}),
+        }
+    )
+    south = sh.rows_from_plane_capture(
+        {
+            "captured_at": "2026-11-10T00:10:16+00:00",
+            "operating_day": "2026-11-10",
+            "entry_id": "SOUTH",
+            "hourly_wh_json": json.dumps({"10": 9999.0}),
+        }
+    )
     grouped = sh.group_plane_rows(east + west + south, ["EAST", "WEST"], "EW")
     assert len(grouped) == 3
     # One shared generated_at across the batch (max of matching entries, not SOUTH).
@@ -206,13 +206,16 @@ def test_group_plane_rows_sums_present_members_and_merges_close_capture_stamps()
 
 # --- 6. Idempotency ---------------------------------------------------------------
 
+
 def test_persist_forecast_and_yield_rows_are_idempotent_and_self_healing():
-    f_rows = sh.rows_from_plane_capture({
-        "captured_at": "2026-11-10T00:10:14+00:00",
-        "operating_day": "2026-11-10",
-        "entry_id": "EAST",
-        "hourly_wh_json": json.dumps({"9": 100.0, "10": 200.0}),
-    })
+    f_rows = sh.rows_from_plane_capture(
+        {
+            "captured_at": "2026-11-10T00:10:14+00:00",
+            "operating_day": "2026-11-10",
+            "entry_id": "EAST",
+            "hourly_wh_json": json.dumps({"9": 100.0, "10": 200.0}),
+        }
+    )
     assert sh.persist_forecast_rows(f_rows) == 2
     assert sh.persist_forecast_rows(f_rows) == 2
 
@@ -228,10 +231,12 @@ def test_persist_forecast_and_yield_rows_are_idempotent_and_self_healing():
     got_f = ldb.forecast_curve("2026-11-10", plane_group="EAST", model_source="forecast.solar", curve_kind="raw")
     assert [r["forecast_kwh"] for r in got_f] == [0.777, 0.2]
 
-    y_rows = sh.yield_rows_from_lts([
-        {"start": "2026-11-10T09:00:00+00:00", "end": "2026-11-10T10:00:00+00:00", "mean": 250.0},
-        {"start": "2026-11-10T10:00:00+00:00", "end": "2026-11-10T11:00:00+00:00", "mean": 500.0},
-    ])
+    y_rows = sh.yield_rows_from_lts(
+        [
+            {"start": "2026-11-10T09:00:00+00:00", "end": "2026-11-10T10:00:00+00:00", "mean": 250.0},
+            {"start": "2026-11-10T10:00:00+00:00", "end": "2026-11-10T11:00:00+00:00", "mean": 500.0},
+        ]
+    )
     assert sh.persist_yield_rows(y_rows) == 2
     assert sh.persist_yield_rows(y_rows) == 2
     sh.persist_yield_rows([dict(y_rows[0], yield_kwh=0.333), y_rows[1]])
@@ -247,28 +252,33 @@ def test_persist_forecast_and_yield_rows_are_idempotent_and_self_healing():
 
 # --- 7. Readers: latest generated_at wins & ha_history > ha_lts -------------------
 
+
 def test_readers_pick_latest_forecast_generation_and_prefer_ha_history():
     day = dt.date(2026, 11, 14)
-    older = sh.rows_from_live_shadow({
-        "captured_at": "2026-11-13T09:00:00+00:00",
-        "operating_day": day.isoformat(),
-        "model_version": "openmeteo-live-v2",
-        "forecast_parser_version": 3,
-        "forecast_group_name": "EW",
-        "forecast_solar_curve_json": json.dumps(_slot_map(day, lambda i: 0.1)),
-        "forecast_solar_raw_curve_json": "{}",
-        "openmeteo_pv_curve_json": "{}",
-    })
-    newer = sh.rows_from_live_shadow({
-        "captured_at": "2026-11-13T12:00:00+00:00",
-        "operating_day": day.isoformat(),
-        "model_version": "openmeteo-live-v2",
-        "forecast_parser_version": 3,
-        "forecast_group_name": "EW",
-        "forecast_solar_curve_json": json.dumps(_slot_map(day, lambda i: 0.42)),
-        "forecast_solar_raw_curve_json": "{}",
-        "openmeteo_pv_curve_json": "{}",
-    })
+    older = sh.rows_from_live_shadow(
+        {
+            "captured_at": "2026-11-13T09:00:00+00:00",
+            "operating_day": day.isoformat(),
+            "model_version": "openmeteo-live-v2",
+            "forecast_parser_version": 3,
+            "forecast_group_name": "EW",
+            "forecast_solar_curve_json": json.dumps(_slot_map(day, lambda i: 0.1)),
+            "forecast_solar_raw_curve_json": "{}",
+            "openmeteo_pv_curve_json": "{}",
+        }
+    )
+    newer = sh.rows_from_live_shadow(
+        {
+            "captured_at": "2026-11-13T12:00:00+00:00",
+            "operating_day": day.isoformat(),
+            "model_version": "openmeteo-live-v2",
+            "forecast_parser_version": 3,
+            "forecast_group_name": "EW",
+            "forecast_solar_curve_json": json.dumps(_slot_map(day, lambda i: 0.42)),
+            "forecast_solar_raw_curve_json": "{}",
+            "openmeteo_pv_curve_json": "{}",
+        }
+    )
     sh.persist_forecast_rows(older + newer)
     curve = ldb.forecast_curve(day, plane_group="EW", model_source="forecast.solar", curve_kind="calibrated")
     assert len(curve) == 24
@@ -278,35 +288,37 @@ def test_readers_pick_latest_forecast_generation_and_prefer_ha_history():
     # Yield reader prefers ha_history over ha_lts when both exist for a timestamp.
     ts_both = "2026-11-14T10:00:00+00:00"
     ts_lts_only = "2026-11-14T11:00:00+00:00"
-    sh.persist_yield_rows([
-        {
-            "timestamp": ts_both,
-            "sample_source": "ha_lts",
-            "operating_day": "2026-11-14",
-            "yield_kwh": 0.999,
-            "held_sample_seconds": 3600,
-            "is_held": None,
-            "data_quality": "ha_lts",
-        },
-        {
-            "timestamp": ts_both,
-            "sample_source": "ha_history",
-            "operating_day": "2026-11-14",
-            "yield_kwh": 0.5,
-            "held_sample_seconds": 0,
-            "is_held": 0,
-            "data_quality": "ha_history",
-        },
-        {
-            "timestamp": ts_lts_only,
-            "sample_source": "ha_lts",
-            "operating_day": "2026-11-14",
-            "yield_kwh": 0.6,
-            "held_sample_seconds": 3600,
-            "is_held": None,
-            "data_quality": "ha_lts",
-        },
-    ])
+    sh.persist_yield_rows(
+        [
+            {
+                "timestamp": ts_both,
+                "sample_source": "ha_lts",
+                "operating_day": "2026-11-14",
+                "yield_kwh": 0.999,
+                "held_sample_seconds": 3600,
+                "is_held": None,
+                "data_quality": "ha_lts",
+            },
+            {
+                "timestamp": ts_both,
+                "sample_source": "ha_history",
+                "operating_day": "2026-11-14",
+                "yield_kwh": 0.5,
+                "held_sample_seconds": 0,
+                "is_held": 0,
+                "data_quality": "ha_history",
+            },
+            {
+                "timestamp": ts_lts_only,
+                "sample_source": "ha_lts",
+                "operating_day": "2026-11-14",
+                "yield_kwh": 0.6,
+                "held_sample_seconds": 3600,
+                "is_held": None,
+                "data_quality": "ha_lts",
+            },
+        ]
+    )
     got = ldb.yield_day("2026-11-14")
     assert len(got) == 2
     assert got[0]["sample_source"] == "ha_history" and got[0]["yield_kwh"] == 0.5
@@ -314,6 +326,7 @@ def test_readers_pick_latest_forecast_generation_and_prefer_ha_history():
 
 
 # --- 8 & 9. persist_yield_for_day + yield_rows_from_lts ---------------------------
+
 
 def test_persist_yield_for_day_from_injected_statistics_and_boundary_hours():
     day = dt.date(2026, 11, 15)
@@ -327,19 +340,23 @@ def test_persist_yield_for_day_from_injected_statistics_and_boundary_hours():
         for i, slot in enumerate(slots)
     ]
     # Verify yield_rows_from_lts on calendar 00:00 and 01:00 as well.
-    lts_boundary = sh.yield_rows_from_lts([
-        {"start": "2026-11-15T00:00:00+00:00", "mean": 120.0},
-        {"start": "2026-11-15T01:00:00+00:00", "mean": 80.0},
-        {"start": "2026-11-15T02:00:00+00:00", "end": "2026-11-15T03:00:00+00:00", "mean": 0.0},
-        {"start": "2026-11-15T03:00:00+00:00", "mean": None},
-    ])
+    lts_boundary = sh.yield_rows_from_lts(
+        [
+            {"start": "2026-11-15T00:00:00+00:00", "mean": 120.0},
+            {"start": "2026-11-15T01:00:00+00:00", "mean": 80.0},
+            {"start": "2026-11-15T02:00:00+00:00", "end": "2026-11-15T03:00:00+00:00", "mean": 0.0},
+            {"start": "2026-11-15T03:00:00+00:00", "mean": None},
+        ]
+    )
     assert len(lts_boundary) == 3
-    assert lts_boundary[0]["operating_day"] == lpc.operating_day_for(
-        dt.datetime(2026, 11, 15, 0, 0, tzinfo=dt.UTC)
-    ).isoformat()
-    assert lts_boundary[1]["operating_day"] == lpc.operating_day_for(
-        dt.datetime(2026, 11, 15, 1, 0, tzinfo=dt.UTC)
-    ).isoformat()
+    assert (
+        lts_boundary[0]["operating_day"]
+        == lpc.operating_day_for(dt.datetime(2026, 11, 15, 0, 0, tzinfo=dt.UTC)).isoformat()
+    )
+    assert (
+        lts_boundary[1]["operating_day"]
+        == lpc.operating_day_for(dt.datetime(2026, 11, 15, 1, 0, tzinfo=dt.UTC)).isoformat()
+    )
     assert lts_boundary[2]["operating_day"] == "2026-11-15" and lts_boundary[2]["yield_kwh"] == 0.0
     assert all(
         r["is_held"] is None
@@ -368,10 +385,7 @@ def test_persist_yield_for_day_auto_prefers_ha_history_and_computes_is_held():
     # - slot 8 (10:00Z): 5-min samples (not held -> is_held=0)
     # - slot 9..23 (11:00Z..01:00Z): single sample held across >900s (is_held=1)
     # - slots 0..7 (02:00Z..09:00Z): missing from ha_history -> filled from ha_lts
-    samples = [
-        (slots[8] + dt.timedelta(minutes=m), 1000.0)
-        for m in range(0, 60, 5)
-    ]
+    samples = [(slots[8] + dt.timedelta(minutes=m), 1000.0) for m in range(0, 60, 5)]
     samples.append((slots[9], 200.0))
     samples.append((slots[10], 0.0))
 
@@ -427,6 +441,7 @@ def test_persist_yield_for_day_auto_prefers_ha_history_and_computes_is_held():
 
 # --- 10. Reconciliation guard & backfill ------------------------------------------
 
+
 def test_reconciliation_guard_flags_mismatch_above_threshold():
     ok = backfill.reconcile_day(3.740, 3.734)
     assert ok["mismatch"] is False and ok["flag"] == "OK"
@@ -445,33 +460,45 @@ def test_backfill_dry_run_pre_2026_11_09_and_apply_backup_and_v4_guard(tmp_path)
     try:
         ldb.ensure_schema(con)
         # Day 2026-10-25 (pre-2026-11-09): plane captures + scored actual only.
-        ldb.upsert_phase2_row(con, "forecast_planes_capture", {
-            "captured_at": "2026-10-25T00:10:14+00:00",
-            "operating_day": "2026-10-25",
-            "entry_id": "01M5F9K2EB0JZNVT7YCVQAZV0M",
-            "label": "east",
-            "forecast_kwh": 1.0,
-            "hours": 2,
-            "hourly_wh_json": json.dumps({"9": 400.0, "10": 600.0}),
-        })
-        ldb.upsert_phase2_row(con, "forecast_planes_capture", {
-            "captured_at": "2026-10-25T00:10:14+00:00",
-            "operating_day": "2026-10-25",
-            "entry_id": "01M5F9K4DDRXFCVGXQK06D3G5B",
-            "label": "west",
-            "forecast_kwh": 0.5,
-            "hours": 2,
-            "hourly_wh_json": json.dumps({"9": 200.0, "10": 300.0}),
-        })
-        ldb.upsert_phase2_row(con, "forecast_planes_scores", {
-            "scored_at": "2026-10-26T00:10:14+00:00",
-            "operating_day": "2026-10-25",
-            "entry_id": "group:EW",
-            "label": "EW",
-            "forecast_kwh": 1.5,
-            "actual_kwh": 2.0,
-            "hours_scored": 2,
-        })
+        ldb.upsert_phase2_row(
+            con,
+            "forecast_planes_capture",
+            {
+                "captured_at": "2026-10-25T00:10:14+00:00",
+                "operating_day": "2026-10-25",
+                "entry_id": "01M5F9K2EB0JZNVT7YCVQAZV0M",
+                "label": "east",
+                "forecast_kwh": 1.0,
+                "hours": 2,
+                "hourly_wh_json": json.dumps({"9": 400.0, "10": 600.0}),
+            },
+        )
+        ldb.upsert_phase2_row(
+            con,
+            "forecast_planes_capture",
+            {
+                "captured_at": "2026-10-25T00:10:14+00:00",
+                "operating_day": "2026-10-25",
+                "entry_id": "01M5F9K4DDRXFCVGXQK06D3G5B",
+                "label": "west",
+                "forecast_kwh": 0.5,
+                "hours": 2,
+                "hourly_wh_json": json.dumps({"9": 200.0, "10": 300.0}),
+            },
+        )
+        ldb.upsert_phase2_row(
+            con,
+            "forecast_planes_scores",
+            {
+                "scored_at": "2026-10-26T00:10:14+00:00",
+                "operating_day": "2026-10-25",
+                "entry_id": "group:EW",
+                "label": "EW",
+                "forecast_kwh": 1.5,
+                "actual_kwh": 2.0,
+                "hours_scored": 2,
+            },
+        )
         con.commit()
     finally:
         con.close()
@@ -512,9 +539,19 @@ def test_backfill_dry_run_pre_2026_11_09_and_apply_backup_and_v4_guard(tmp_path)
     assert applied["backup"] is not None and Path(applied["backup"]).exists()
     assert ".bak." in Path(applied["backup"]).name
     assert applied["days"][0]["flag"] == "OK"
-    assert ldb.forecast_curve("2026-10-25", plane_group="EW", model_source="forecast.solar", curve_kind="calibrated", path=db_file) == []
-    assert ldb.forecast_curve("2026-10-25", plane_group="EW", model_source="open-meteo", curve_kind="raw", path=db_file) == []
-    ew_raw = ldb.forecast_curve("2026-10-25", plane_group="EW", model_source="forecast.solar", curve_kind="raw", path=db_file)
+    assert (
+        ldb.forecast_curve(
+            "2026-10-25", plane_group="EW", model_source="forecast.solar", curve_kind="calibrated", path=db_file
+        )
+        == []
+    )
+    assert (
+        ldb.forecast_curve("2026-10-25", plane_group="EW", model_source="open-meteo", curve_kind="raw", path=db_file)
+        == []
+    )
+    ew_raw = ldb.forecast_curve(
+        "2026-10-25", plane_group="EW", model_source="forecast.solar", curve_kind="raw", path=db_file
+    )
     assert [r["forecast_kwh"] for r in ew_raw] == [0.6, 0.9]
 
     # Non-v4 DB refused on --apply without writing a backup.
@@ -532,6 +569,7 @@ def test_backfill_dry_run_pre_2026_11_09_and_apply_backup_and_v4_guard(tmp_path)
 
 
 # --- Live pipeline wiring & dry_run ----------------------------------------------
+
 
 def test_live_pipeline_wiring_and_dry_run_respects_flag(tmp_path, monkeypatch):
     day = dt.date(2026, 11, 15)
@@ -566,20 +604,30 @@ def test_live_pipeline_wiring_and_dry_run_respects_flag(tmp_path, monkeypatch):
     assert stored_y["2026-11-15T10:00:00+00:00"]["yield_kwh"] == pytest.approx(1.2, abs=1e-6)
 
     # forecast_live_shadow.capture_day writes raw/calibrated/open-meteo unless dry_run=True.
-    monkeypatch.setattr(live_shadow.opt, "load_forecast_group", lambda *a, **k: (
-        "EW", {"cap_w": 3600.0, "forecast_scale": 1.25, "entries": ["EAST", "WEST"]}
-    ))
+    monkeypatch.setattr(
+        live_shadow.opt,
+        "load_forecast_group",
+        lambda *a, **k: ("EW", {"cap_w": 3600.0, "forecast_scale": 1.25, "entries": ["EAST", "WEST"]}),
+    )
     monkeypatch.setattr(live_shadow.opt, "solar_calibration_factor", lambda *a, **k: (1.1, 3, "trial_log"))
     shadow_day = dt.date(2026, 11, 16)
     live_shadow.capture_day(
-        shadow_day, {}, captures=[], scores=[],
+        shadow_day,
+        {},
+        captures=[],
+        scores=[],
         openmeteo_fn=lambda d: _slot_map(d, lambda i: 0.1),
         solar_fn=lambda _e, d: _slot_map(d, lambda i: 0.5),
         dry_run=True,
     )
-    assert ldb.forecast_curve(shadow_day, plane_group="EW", model_source="forecast.solar", curve_kind="calibrated") == []
+    assert (
+        ldb.forecast_curve(shadow_day, plane_group="EW", model_source="forecast.solar", curve_kind="calibrated") == []
+    )
     live_shadow.capture_day(
-        shadow_day, {}, captures=[], scores=[],
+        shadow_day,
+        {},
+        captures=[],
+        scores=[],
         openmeteo_fn=lambda d: _slot_map(d, lambda i: 0.1),
         solar_fn=lambda _e, d: _slot_map(d, lambda i: 0.5),
         dry_run=False,
@@ -605,49 +653,56 @@ def test_live_pipeline_wiring_and_dry_run_respects_flag(tmp_path, monkeypatch):
 def test_store_write_failure_raises_and_websocket_errors_loudly(tmp_path, monkeypatch):
     monkeypatch.setenv("LUXPOWER_DB", str(tmp_path / "missing" / "nope.db"))
     with pytest.raises(RuntimeError, match="sqlite write failed"):
-        sh.persist_forecast_rows([{
-            "generated_at": "2026-11-16T00:00:00+00:00",
-            "operating_day": "2026-11-16",
-            "target_ts": "2026-11-16T10:00:00+00:00",
-            "plane_group": "EW",
-            "model_source": "forecast.solar",
-            "curve_kind": "raw",
-            "forecast_kwh": 1.0,
-        }])
+        sh.persist_forecast_rows(
+            [
+                {
+                    "generated_at": "2026-11-16T00:00:00+00:00",
+                    "operating_day": "2026-11-16",
+                    "target_ts": "2026-11-16T10:00:00+00:00",
+                    "plane_group": "EW",
+                    "model_source": "forecast.solar",
+                    "curve_kind": "raw",
+                    "forecast_kwh": 1.0,
+                }
+            ]
+        )
     with pytest.raises(RuntimeError, match="HA_URL/HA_TOKEN"):
-        sh.fetch_statistics_hourly({}, sh.SOLAR_POWER_ENTITY,
-                                   dt.datetime(2026, 11, 15, 2, 0, tzinfo=dt.UTC),
-                                   dt.datetime(2026, 11, 16, 2, 0, tzinfo=dt.UTC))
+        sh.fetch_statistics_hourly(
+            {},
+            sh.SOLAR_POWER_ENTITY,
+            dt.datetime(2026, 11, 15, 2, 0, tzinfo=dt.UTC),
+            dt.datetime(2026, 11, 16, 2, 0, tzinfo=dt.UTC),
+        )
 
 
 def test_fetch_statistics_hourly_websocket_handshake_and_lazy_import(monkeypatch):
     # websockets is imported lazily inside fetch_statistics_hourly, not at module import time.
     import ast
+
     src = Path(sh.__file__).read_text(encoding="utf-8")
     tree = ast.parse(src)
-    top_imports = {
-        alias.name
-        for node in tree.body
-        if isinstance(node, ast.Import)
-        for alias in node.names
-    }
+    top_imports = {alias.name for node in tree.body if isinstance(node, ast.Import) for alias in node.names}
     assert "websockets" not in top_imports
 
     sent = []
-    responses = iter([
-        json.dumps({"type": "auth_required"}),
-        json.dumps({"type": "auth_ok"}),
-        json.dumps({
-            "id": 1,
-            "type": "result",
-            "success": True,
-            "result": {
-                sh.SOLAR_POWER_ENTITY: [
-                    {"start": 1763172000000, "end": 1763175600000, "mean": 123.4},
-                ]
-            },
-        }),
-    ])
+    responses = iter(
+        [
+            json.dumps({"type": "auth_required"}),
+            json.dumps({"type": "auth_ok"}),
+            json.dumps(
+                {
+                    "id": 1,
+                    "type": "result",
+                    "success": True,
+                    "result": {
+                        sh.SOLAR_POWER_ENTITY: [
+                            {"start": 1763172000000, "end": 1763175600000, "mean": 123.4},
+                        ]
+                    },
+                }
+            ),
+        ]
+    )
 
     class FakeWS:
         async def __aenter__(self):
@@ -668,8 +723,9 @@ def test_fetch_statistics_hourly_websocket_handshake_and_lazy_import(monkeypatch
 
     start = dt.datetime(2025, 11, 15, 2, 0, tzinfo=dt.UTC)
     end = dt.datetime(2025, 11, 16, 2, 0, tzinfo=dt.UTC)
-    rows = sh.fetch_statistics_hourly({"HA_URL": "http://ha.local:8123", "HA_TOKEN": "tok"},
-                                      sh.SOLAR_POWER_ENTITY, start, end)
+    rows = sh.fetch_statistics_hourly(
+        {"HA_URL": "http://ha.local:8123", "HA_TOKEN": "tok"}, sh.SOLAR_POWER_ENTITY, start, end
+    )
     assert len(rows) == 1 and rows[0]["mean"] == 123.4
     assert sent[0] == {"type": "auth", "access_token": "tok"}
     assert sent[1]["type"] == "recorder/statistics_during_period"
@@ -726,15 +782,20 @@ def test_solar_history_data_quality_activates_charts_held_branch():
     # Seed one Open-Meteo forecast row per day so charts.py distinguishes MEASURED vs HELD
     # (without downgrading MEASURED to FIT_WARMUP).
     for d, slot in ((held_day, held_slots[10]), (normal_day, norm_slots[10]), (lts_day, lts_slots[10])):
-        ldb.write("solar_forecast", [{
-            "generated_at": slot.astimezone(dt.UTC).isoformat(),
-            "target_ts": slot.astimezone(dt.UTC).isoformat(),
-            "operating_day": d.isoformat(),
-            "plane_group": "EW",
-            "model_source": "open-meteo",
-            "curve_kind": "raw",
-            "forecast_kwh": 0.4,
-        }])
+        ldb.write(
+            "solar_forecast",
+            [
+                {
+                    "generated_at": slot.astimezone(dt.UTC).isoformat(),
+                    "target_ts": slot.astimezone(dt.UTC).isoformat(),
+                    "operating_day": d.isoformat(),
+                    "plane_group": "EW",
+                    "model_source": "open-meteo",
+                    "curve_kind": "raw",
+                    "forecast_kwh": 0.4,
+                }
+            ],
+        )
 
     history = charts.load_comparison_history(db_path=ldb.db_path(), today=lts_day)
     by_day = {row["day"]: row for row in history["days"]}
@@ -748,11 +809,7 @@ def test_yield_rows_for_day_handles_25h_and_23h_dst_days():
     autumn_day = dt.date(2026, 10, 24)
     autumn_slots = live_shadow.operating_slots(autumn_day)
     assert len(autumn_slots) == 25
-    autumn_samples = [
-        (slot + dt.timedelta(minutes=m), 1000.0)
-        for slot in autumn_slots
-        for m in range(0, 60, 5)
-    ]
+    autumn_samples = [(slot + dt.timedelta(minutes=m), 1000.0) for slot in autumn_slots for m in range(0, 60, 5)]
     autumn_rows = sh.yield_rows_for_day(autumn_day, source="ha_history", samples=autumn_samples)
     assert len(autumn_rows) == 25
     assert sum(r["yield_kwh"] for r in autumn_rows) == pytest.approx(25.0, abs=1e-4)
@@ -761,11 +818,7 @@ def test_yield_rows_for_day_handles_25h_and_23h_dst_days():
     spring_day = dt.date(2026, 3, 28)
     spring_slots = live_shadow.operating_slots(spring_day)
     assert len(spring_slots) == 23
-    spring_samples = [
-        (slot + dt.timedelta(minutes=m), 1000.0)
-        for slot in spring_slots
-        for m in range(0, 60, 5)
-    ]
+    spring_samples = [(slot + dt.timedelta(minutes=m), 1000.0) for slot in spring_slots for m in range(0, 60, 5)]
     spring_rows = sh.yield_rows_for_day(spring_day, source="ha_history", samples=spring_samples)
     assert len(spring_rows) == 23
     assert sum(r["yield_kwh"] for r in spring_rows) == pytest.approx(23.0, abs=1e-4)
@@ -781,4 +834,3 @@ def test_backfill_cli_dry_run_on_seeded_sample_db(seeded_sample_db, monkeypatch,
     assert len(lines) == 4
     assert all("[dry-run]" in ln for ln in lines)
     assert con.execute("select count(*) from solar_forecast_history").fetchone()[0] == 0
-

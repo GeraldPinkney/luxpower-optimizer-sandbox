@@ -20,10 +20,13 @@ DAY = datetime.date(2026, 10, 26)
 
 def test_om_parse_and_day_filter():
     def fake_fetch(url):
-        return {"hourly": {"time": [f"{DAY}T{h:02d}:00" for h in range(6, 12)]
-                           + ["2026-10-27T07:00"],
-                           "shortwave_radiation": [100.0 * (h - 5) for h in range(6, 12)]
-                           + [999.0]}}
+        return {
+            "hourly": {
+                "time": [f"{DAY}T{h:02d}:00" for h in range(6, 12)] + ["2026-10-27T07:00"],
+                "shortwave_radiation": [100.0 * (h - 5) for h in range(6, 12)] + [999.0],
+            }
+        }
+
     ghi = fdr.om_historical_forecast(DAY, fetch=fake_fetch)
     assert set(ghi) == set(range(6, 12)), ghi
     assert ghi[6] == 0.1 and 999.0 / 1000.0 not in ghi.values()
@@ -60,14 +63,28 @@ def test_score_day_loo_fit_and_append():
 def test_review_table_and_streak():
     # TASK-54: seed the two stores the review reads instead of two CSVs.
     from luxpower import db as ldb
-    ldb.write("luxpower_shadow_score", {"computed_at": "t1", "operating_day": "2026-10-25",
-                                        "solar_error_pct": 57.4, "notes": ""})
-    ldb.write("luxpower_shadow_score", {"computed_at": "t2", "operating_day": "2026-10-26",
-                                        "solar_error_pct": -20.0, "notes": "LARGE_MISS"})
-    ldb.write("forecast_alt_scores", {"scored_at": "t", "operating_day": "2026-10-26",
-                                      "ghi_kwh_m2": 0.4, "k_used": 6.0, "days_in_fit": 3,
-                                      "forecast_kwh": 2.4, "actual_kwh": 2.8,
-                                      "error_pct": -14.3})
+
+    ldb.write(
+        "luxpower_shadow_score",
+        {"computed_at": "t1", "operating_day": "2026-10-25", "solar_error_pct": 57.4, "notes": ""},
+    )
+    ldb.write(
+        "luxpower_shadow_score",
+        {"computed_at": "t2", "operating_day": "2026-10-26", "solar_error_pct": -20.0, "notes": "LARGE_MISS"},
+    )
+    ldb.write(
+        "forecast_alt_scores",
+        {
+            "scored_at": "t",
+            "operating_day": "2026-10-26",
+            "ghi_kwh_m2": 0.4,
+            "k_used": 6.0,
+            "days_in_fit": 3,
+            "forecast_kwh": 2.4,
+            "actual_kwh": 2.8,
+            "error_pct": -14.3,
+        },
+    )
     out = fdr.review(window=7)
     assert "2026-10-25 | 57.4 | -" in out, out
     assert "2026-10-26 | -20.0 | -14.3" in out, out
@@ -76,6 +93,7 @@ def test_review_table_and_streak():
 
 
 # --- Issue #17: Comprehensive forecast_daily_review coverage hardening ----------
+
 
 def test_om_historical_forecast_default_get_and_unknown_table(monkeypatch):
     import json
@@ -88,12 +106,14 @@ def test_om_historical_forecast_default_get_and_unknown_table(monkeypatch):
             return False
 
         def read(self):
-            return json.dumps({
-                "hourly": {
-                    "time": [f"{DAY}T10:00", f"{DAY}T11:00"],
-                    "shortwave_radiation": [500.0, None],
+            return json.dumps(
+                {
+                    "hourly": {
+                        "time": [f"{DAY}T10:00", f"{DAY}T11:00"],
+                        "shortwave_radiation": [500.0, None],
+                    }
                 }
-            }).encode("utf-8")
+            ).encode("utf-8")
 
     monkeypatch.setattr(fdr.urllib.request, "urlopen", lambda url, timeout=30: _Resp())
     ghi = fdr.om_historical_forecast(DAY)
@@ -131,22 +151,28 @@ def test_review_empty_and_main_first_run_plus_idempotent_rerun(monkeypatch, caps
     yesterday = datetime.date.today() - datetime.timedelta(days=1)
     prior_day = yesterday - datetime.timedelta(days=1)
     # Seed one prior alt row so history_k is non-empty and yesterday can be scored
-    ldb.write("forecast_alt_scores", {
-        "scored_at": "t0",
-        "operating_day": prior_day.isoformat(),
-        "ghi_kwh_m2": 1.0,
-        "k_used": 4.0,
-        "days_in_fit": 1,
-        "forecast_kwh": 4.0,
-        "actual_kwh": 5.0,
-        "error_pct": -20.0,
-    })
-    ldb.write("luxpower_shadow_score", {
-        "computed_at": "t1",
-        "operating_day": yesterday.isoformat(),
-        "solar_error_pct": 12.5,
-        "notes": "",
-    })
+    ldb.write(
+        "forecast_alt_scores",
+        {
+            "scored_at": "t0",
+            "operating_day": prior_day.isoformat(),
+            "ghi_kwh_m2": 1.0,
+            "k_used": 4.0,
+            "days_in_fit": 1,
+            "forecast_kwh": 4.0,
+            "actual_kwh": 5.0,
+            "error_pct": -20.0,
+        },
+    )
+    ldb.write(
+        "luxpower_shadow_score",
+        {
+            "computed_at": "t1",
+            "operating_day": yesterday.isoformat(),
+            "solar_error_pct": 12.5,
+            "notes": "",
+        },
+    )
 
     calls = {"om": 0, "act": 0}
 
@@ -180,27 +206,32 @@ def test_review_and_main_handle_none_mae_and_zero_ghi(monkeypatch, capsys):
     from luxpower import db as ldb
 
     yesterday = datetime.date.today() - datetime.timedelta(days=1)
-    ldb.write("luxpower_shadow_score", {
-        "computed_at": "t0",
-        "operating_day": yesterday.isoformat(),
-        "solar_error_pct": None,
-        "notes": "",
-    })
+    ldb.write(
+        "luxpower_shadow_score",
+        {
+            "computed_at": "t0",
+            "operating_day": yesterday.isoformat(),
+            "solar_error_pct": None,
+            "notes": "",
+        },
+    )
     out = fdr.review()
     assert "n/a" in out
 
-    ldb.write("forecast_alt_scores", {
-        "scored_at": "t0",
-        "operating_day": (yesterday - datetime.timedelta(days=1)).isoformat(),
-        "ghi_kwh_m2": 0.0,
-        "k_used": 0.0,
-        "days_in_fit": 0,
-        "actual_kwh": 1.0,
-        "forecast_kwh": 0.0,
-        "error_pct": None,
-    })
+    ldb.write(
+        "forecast_alt_scores",
+        {
+            "scored_at": "t0",
+            "operating_day": (yesterday - datetime.timedelta(days=1)).isoformat(),
+            "ghi_kwh_m2": 0.0,
+            "k_used": 0.0,
+            "days_in_fit": 0,
+            "actual_kwh": 1.0,
+            "forecast_kwh": 0.0,
+            "error_pct": None,
+        },
+    )
     monkeypatch.setattr(fdr, "om_historical_forecast", lambda _d: {12: 1.0})
     monkeypatch.setattr(fdr, "actual_kwh", lambda _d: 2.0)
     assert fdr.main([]) == 0
     _ = capsys.readouterr()
-

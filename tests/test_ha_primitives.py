@@ -9,6 +9,7 @@ Converted from the script-style runner (TASK-39); labels kept verbatim as assert
 messages. The urlopen stub is installed per test, so nothing reaches the network and
 no test depends on another's leftovers.
 """
+
 import io
 import json
 
@@ -43,13 +44,15 @@ def ha(monkeypatch):
 
     def make(status, fail):
         def fake_urlopen(req, timeout=None):
-            captured.append({
-                "url": req.full_url,
-                "method": req.get_method(),
-                "headers": {k.lower(): v for k, v in req.header_items()},
-                "body": json.loads(req.data.decode()) if req.data else None,
-                "timeout": timeout,
-            })
+            captured.append(
+                {
+                    "url": req.full_url,
+                    "method": req.get_method(),
+                    "headers": {k.lower(): v for k, v in req.header_items()},
+                    "body": json.loads(req.data.decode()) if req.data else None,
+                    "timeout": timeout,
+                }
+            )
             return FakeResponse(status=status)
 
         def raising(*a, **k):
@@ -68,15 +71,20 @@ def ha(monkeypatch):
     return call
 
 
-@pytest.mark.parametrize("shape", [
-    {"HA_URL": "http://ha.local:8123/", "HA_TOKEN": "tok"},
-    {"url": "http://ha.local:8123/", "token": "tok"},
-], ids=["HA_URL-shape", "url-shape"])
+@pytest.mark.parametrize(
+    "shape",
+    [
+        {"HA_URL": "http://ha.local:8123/", "HA_TOKEN": "tok"},
+        {"url": "http://ha.local:8123/", "token": "tok"},
+    ],
+    ids=["HA_URL-shape", "url-shape"],
+)
 def test_endpoint_accepts_both_config_shapes(shape):
     base, token = lpc.ha_endpoint(shape)
     first = sorted(shape)[0]
-    assert (base, token) == ("http://ha.local:8123", "tok"), \
+    assert (base, token) == ("http://ha.local:8123", "tok"), (
         f"{first} shape -> ('http://ha.local:8123', 'tok') got {(base, token)}"
+    )
 
 
 def test_env_file_parsing(tmp_path):
@@ -87,68 +95,88 @@ def test_env_file_parsing(tmp_path):
     assert env.get("HA_TOKEN") == "abc123", f"HA_TOKEN parsed {env}"
     assert "comment" not in str(env), "comment/blank lines ignored"
     missing = lpc.load_ha_env(str(tmp_path / "nope.env"))
-    assert missing == {"HA_URL": "", "HA_TOKEN": ""}, \
-        f"missing file -> empty defaults (no raise) {missing}"
+    assert missing == {"HA_URL": "", "HA_TOKEN": ""}, f"missing file -> empty defaults (no raise) {missing}"
 
 
 def test_publish_sends_discovery_then_state(ha):
-    _, calls, _ = ha(lambda: lpc.publish_mqtt_sensor(
-        {"HA_URL": "http://ha.local:8123", "HA_TOKEN": "tok"}, "luxpower_optimizer_status", 42,
-        {"friendly_name": "Optimizer Status", "unit_of_measurement": "%"}))
+    _, calls, _ = ha(
+        lambda: lpc.publish_mqtt_sensor(
+            {"HA_URL": "http://ha.local:8123", "HA_TOKEN": "tok"},
+            "luxpower_optimizer_status",
+            42,
+            {"friendly_name": "Optimizer Status", "unit_of_measurement": "%"},
+        )
+    )
     assert len(calls) == 2, f"two POSTs {len(calls)}"
-    assert all(c["url"] == "http://ha.local:8123/api/services/mqtt/publish" for c in calls), \
+    assert all(c["url"] == "http://ha.local:8123/api/services/mqtt/publish" for c in calls), (
         "both to the mqtt publish service"
-    assert all(c["method"] == "POST" and c["headers"].get("authorization") == "Bearer tok"
-               for c in calls), "both POST with a bearer token and no trailing slash"
+    )
+    assert all(c["method"] == "POST" and c["headers"].get("authorization") == "Bearer tok" for c in calls), (
+        "both POST with a bearer token and no trailing slash"
+    )
     disc, state = calls
-    assert disc["body"]["topic"] == "homeassistant/sensor/luxpower_optimizer_status/config", \
+    assert disc["body"]["topic"] == "homeassistant/sensor/luxpower_optimizer_status/config", (
         f"discovery topic is homeassistant/sensor/<id>/config {disc['body']}"
-    assert state["body"]["topic"] == "homeassistant/sensor/luxpower_optimizer_status/state", \
+    )
+    assert state["body"]["topic"] == "homeassistant/sensor/luxpower_optimizer_status/state", (
         f"state topic is homeassistant/sensor/<id>/state {state['body']}"
+    )
     assert disc["body"]["retain"] is True and state["body"]["retain"] is True, "both retained"
     cfg = json.loads(disc["body"]["payload"])
-    assert cfg["unique_id"] == f"luxpower_optimizer_status_{lpc.INVERTER_SERIAL}", \
+    assert cfg["unique_id"] == f"luxpower_optimizer_status_{lpc.INVERTER_SERIAL}", (
         f"discovery payload carries a unique_id tied to the inverter serial {cfg}"
-    assert cfg["device"]["identifiers"] == [lpc.DEVICE_IDENTIFIER] \
-        and cfg["device"]["serial_number"] == lpc.INVERTER_SERIAL, \
-        f"discovery payload keeps the device identity Stage 2 will match on {cfg.get('device')}"
-    assert cfg["name"] == "Optimizer Status" and cfg["unit_of_measurement"] == "%", \
+    )
+    assert (
+        cfg["device"]["identifiers"] == [lpc.DEVICE_IDENTIFIER]
+        and cfg["device"]["serial_number"] == lpc.INVERTER_SERIAL
+    ), f"discovery payload keeps the device identity Stage 2 will match on {cfg.get('device')}"
+    assert cfg["name"] == "Optimizer Status" and cfg["unit_of_measurement"] == "%", (
         f"friendly name and unit preserved {cfg}"
+    )
     assert state["body"]["payload"] == "42", f"state published as a string {state['body']}"
 
 
 def test_publish_warns_but_does_not_raise_when_ha_is_down(ha):
-    result, _calls, stderr = ha(lambda: lpc.publish_mqtt_sensor(
-        {"url": "http://ha.local:8123", "token": "tok"}, "x", 1, {}), fail=True)
+    result, _calls, stderr = ha(
+        lambda: lpc.publish_mqtt_sensor({"url": "http://ha.local:8123", "token": "tok"}, "x", 1, {}), fail=True
+    )
     assert result is None, "returned None instead of raising"
-    assert "Failed MQTT discovery for x" in stderr and "Failed MQTT state publish for x" in stderr, \
+    assert "Failed MQTT discovery for x" in stderr and "Failed MQTT state publish for x" in stderr, (
         f"both warnings name the failing topic-publish kind {stderr}"
+    )
 
 
 def test_update_sensor_contract(ha):
-    ok, calls, _ = ha(lambda: lpc.update_ha_sensor(
-        {"HA_URL": "http://ha.local:8123", "HA_TOKEN": "tok"},
-        "sensor.luxpower_optimizer_target_soc", 38.0,
-        {"friendly_name": "Target SoC", "unit_of_measurement": "%"}))
+    ok, calls, _ = ha(
+        lambda: lpc.update_ha_sensor(
+            {"HA_URL": "http://ha.local:8123", "HA_TOKEN": "tok"},
+            "sensor.luxpower_optimizer_target_soc",
+            38.0,
+            {"friendly_name": "Target SoC", "unit_of_measurement": "%"},
+        )
+    )
     assert ok is True, f"returns True on 200 {ok}"
-    assert [c["url"] for c in calls] == \
-        ["http://ha.local:8123/api/states/sensor.luxpower_optimizer_target_soc"], \
-        ("exactly one REST state write and no MQTT publish (P-56: the discovery twin is gone) "
-         f"{[c['url'] for c in calls]}")
+    assert [c["url"] for c in calls] == ["http://ha.local:8123/api/states/sensor.luxpower_optimizer_target_soc"], (
+        "exactly one REST state write and no MQTT publish (P-56: the discovery twin is gone) "
+        f"{[c['url'] for c in calls]}"
+    )
     rest = calls[-1]
     assert rest["body"]["state"] == "38.0", f"state stringified in the REST body {rest['body']}"
-    assert "unique_id" not in rest["body"]["attributes"], \
+    assert "unique_id" not in rest["body"]["attributes"], (
         f"no MQTT-only unique_id attribute is injected into REST states {rest['body']['attributes']}"
-    assert rest["body"]["attributes"]["friendly_name"] == "Target SoC", \
+    )
+    assert rest["body"]["attributes"]["friendly_name"] == "Target SoC", (
         f"caller attributes preserved {rest['body']['attributes']}"
+    )
 
     ok201, _c, _e = ha(lambda: lpc.update_ha_sensor({"url": "http://h", "token": "t"}, "s.x", 1), status=201)
     assert ok201 is True, f"returns True on 201 {ok201}"
     ok500, _c, _e = ha(lambda: lpc.update_ha_sensor({"url": "http://h", "token": "t"}, "s.x", 1), status=500)
     assert ok500 is False, f"returns False on 500 (ha_sync branches on this) {ok500}"
     okfail, _c, stderr = ha(lambda: lpc.update_ha_sensor({"url": "http://h", "token": "t"}, "s.x", 1), fail=True)
-    assert okfail is False and "Failed to update HA entity s.x" in stderr, \
+    assert okfail is False and "Failed to update HA entity s.x" in stderr, (
         f"returns False and warns when the call raises {okfail} {stderr!r}"
+    )
 
 
 def test_ha_state_serialization_maps_none_and_empty_to_unknown_and_forwards_timeout(ha, monkeypatch):
@@ -164,7 +192,9 @@ def test_ha_state_serialization_maps_none_and_empty_to_unknown_and_forwards_time
             )
         )
         assert ok is True
-        assert calls[-1]["body"]["state"] == "unknown", f"expected 'unknown' for {missing_val!r}, got {calls[-1]['body']}"
+        assert calls[-1]["body"]["state"] == "unknown", (
+            f"expected 'unknown' for {missing_val!r}, got {calls[-1]['body']}"
+        )
 
     for valid_val, expected_str in [(0, "0"), (0.0, "0.0"), (False, "False")]:
         ok, calls, _ = ha(
@@ -205,6 +235,7 @@ def test_ha_state_serialization_maps_none_and_empty_to_unknown_and_forwards_time
         return _FakeResp()
 
     from luxpower import ha as lha
+
     monkeypatch.setattr(lha.urllib.request, "urlopen", fake_urlopen)
     assert lha.update_ha_sensor({"HA_URL": "http://h", "HA_TOKEN": "t"}, "sensor.x", 1, timeout=3.5) is True
     assert seen_timeouts == [3.5]
@@ -224,10 +255,13 @@ def test_ha_state_serialization_maps_none_and_empty_to_unknown_and_forwards_time
 
     monkeypatch.setattr(lha.urllib.request, "urlopen", lambda req, timeout=None: _Fake500())
     assert lha.update_ha_sensor({"HA_URL": "http://h", "HA_TOKEN": "t"}, "sensor.x", 1) is False
-    assert any(lvl == "WARNING" and ev == "ha_sensor_update_failed" and f.get("status") == 500 for lvl, ev, f in warn_events)
+    assert any(
+        lvl == "WARNING" and ev == "ha_sensor_update_failed" and f.get("status") == 500 for lvl, ev, f in warn_events
+    )
 
 
 # --- Issue #17: Comprehensive luxpower.ha coverage hardening --------------------
+
 
 def test_ha_load_env_ha_get_and_fetch_history(tmp_path, monkeypatch):
     import datetime as dt
@@ -243,16 +277,18 @@ def test_ha_load_env_ha_get_and_fetch_history(tmp_path, monkeypatch):
 
     # ha_get + fetch_history (valid, Z timestamp, unknown/unavailable, bad float, out-of-order, non-list)
     responses = [
-        json.dumps([
+        json.dumps(
             [
-                {"state": "200.5", "last_updated": "2026-12-09T11:00:00Z"},
-                {"state": "unknown", "last_updated": "2026-12-09T10:30:00Z"},
-                {"state": "unavailable", "last_changed": "2026-12-09T10:20:00Z"},
-                {"state": "not-a-float", "last_updated": "2026-12-09T10:15:00Z"},
-                {"state": "100.0", "last_changed": "2026-12-09T10:00:00+00:00"},
-                {"state": "50.0"},
+                [
+                    {"state": "200.5", "last_updated": "2026-12-09T11:00:00Z"},
+                    {"state": "unknown", "last_updated": "2026-12-09T10:30:00Z"},
+                    {"state": "unavailable", "last_changed": "2026-12-09T10:20:00Z"},
+                    {"state": "not-a-float", "last_updated": "2026-12-09T10:15:00Z"},
+                    {"state": "100.0", "last_changed": "2026-12-09T10:00:00+00:00"},
+                    {"state": "50.0"},
+                ]
             ]
-        ]).encode("utf-8"),
+        ).encode("utf-8"),
         b'{"unexpected": true}',
     ]
     seen_urls: list[str] = []

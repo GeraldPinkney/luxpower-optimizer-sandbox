@@ -16,6 +16,7 @@ both are tested here without a network:
 The HA reads are the same series `charts.fetch_data()` already assembles, plus a
 handful of live states; a single unavailable entity must not blank the page.
 """
+
 import json
 import os
 import pathlib
@@ -58,8 +59,7 @@ def _data(**overrides):
 
 
 def _live(**overrides):
-    live = {"solar_now_w": 3456.0, "load_now_w": 812.0,
-            "grid_import_w": 0.0, "grid_export_w": 120.0, "soc_now": 61.0}
+    live = {"solar_now_w": 3456.0, "load_now_w": 812.0, "grid_import_w": 0.0, "grid_export_w": 120.0, "soc_now": 61.0}
     live.update(overrides)
     return live
 
@@ -72,6 +72,7 @@ def _render(tmp_path, monkeypatch, **kwargs):
 
 
 # --- the viewport (fills the panel, and any smaller HA iframe card) ----------
+
 
 def test_the_page_fills_the_frame_it_is_given(tmp_path, monkeypatch):
     """One document must serve the 1280x800 panel and a smaller HA iframe card."""
@@ -126,6 +127,7 @@ def test_the_render_leaves_no_temp_file_behind(tmp_path, monkeypatch):
 
 # --- the tiles --------------------------------------------------------------
 
+
 def test_today_totals_are_reported_to_one_decimal(tmp_path, monkeypatch):
     html, _ = _render(tmp_path, monkeypatch, data=_data(), live=_live())
 
@@ -135,9 +137,7 @@ def test_today_totals_are_reported_to_one_decimal(tmp_path, monkeypatch):
 
 
 def test_a_zero_forecast_does_not_produce_a_percentage(tmp_path, monkeypatch):
-    html, _ = _render(tmp_path, monkeypatch,
-                      data=_data(solar_forecast={h: 0.0 for h in range(24)}),
-                      live=_live())
+    html, _ = _render(tmp_path, monkeypatch, data=_data(solar_forecast={h: 0.0 for h in range(24)}), live=_live())
 
     assert "inf" not in html.lower()
     assert "nan" not in html.lower()
@@ -154,17 +154,19 @@ def test_now_tiles_come_from_the_live_states(tmp_path, monkeypatch):
 
 
 def test_grid_import_is_labelled_in(tmp_path, monkeypatch):
-    html, _ = _render(tmp_path, monkeypatch, data=_data(),
-                      live=_live(grid_import_w=1234.0, grid_export_w=0.0))
+    html, _ = _render(tmp_path, monkeypatch, data=_data(), live=_live(grid_import_w=1234.0, grid_export_w=0.0))
 
     assert "1234 W in" in html
     assert "W out" not in html
 
 
 def test_a_missing_live_reading_is_a_dash_not_a_zero(tmp_path, monkeypatch):
-    html, _ = _render(tmp_path, monkeypatch, data=_data(),
-                      live=_live(solar_now_w=None, load_now_w=None,
-                                 grid_import_w=None, grid_export_w=None))
+    html, _ = _render(
+        tmp_path,
+        monkeypatch,
+        data=_data(),
+        live=_live(solar_now_w=None, load_now_w=None, grid_import_w=None, grid_export_w=None),
+    )
 
     assert "—" in html, "an unreachable sensor must not read as 0 W"
     assert ">0 W<" not in html
@@ -188,10 +190,12 @@ def test_soc_falls_back_to_the_last_measured_hour(tmp_path, monkeypatch):
 def test_soc_with_no_data_at_all_is_a_dash(tmp_path, monkeypatch):
     # forecast total 24.0 against 6.0 actual -> 25% of forecast, so a stray "50%"
     # below can only be a fabricated battery midpoint
-    html, _ = _render(tmp_path, monkeypatch,
-                      data=_data(solar_forecast={h: 1.0 for h in range(24)},
-                                 actual_soc={h: None for h in range(24)}),
-                      live=_live(soc_now=None))
+    html, _ = _render(
+        tmp_path,
+        monkeypatch,
+        data=_data(solar_forecast={h: 1.0 for h in range(24)}, actual_soc={h: None for h in range(24)}),
+        live=_live(soc_now=None),
+    )
 
     assert "—" in html
     assert "25%" in html, "the page still reports the forecast shortfall"
@@ -199,6 +203,7 @@ def test_soc_with_no_data_at_all_is_a_dash(tmp_path, monkeypatch):
 
 
 # --- the chart --------------------------------------------------------------
+
 
 def test_the_chart_covers_the_generating_day(tmp_path, monkeypatch):
     html, _ = _render(tmp_path, monkeypatch, data=_data(), live=_live())
@@ -216,14 +221,15 @@ def test_the_chart_marks_the_current_hour_once(tmp_path, monkeypatch):
 
 
 def test_the_chart_draws_no_soc_line_without_soc_data(tmp_path, monkeypatch):
-    html, _ = _render(tmp_path, monkeypatch,
-                      data=_data(actual_soc={h: None for h in range(24)}),
-                      live=_live(soc_now=None))
+    html, _ = _render(
+        tmp_path, monkeypatch, data=_data(actual_soc={h: None for h in range(24)}), live=_live(soc_now=None)
+    )
 
     assert 'class="soc-line"' not in html
 
 
 # --- the stamp --------------------------------------------------------------
+
 
 def test_the_stamp_comes_from_the_shared_label(tmp_path, monkeypatch):
     monkeypatch.setattr(gsc, "generated_at_label", lambda *a, **k: "STAMP-UNDER-TEST")
@@ -233,6 +239,7 @@ def test_the_stamp_comes_from_the_shared_label(tmp_path, monkeypatch):
 
 
 # --- live states ------------------------------------------------------------
+
 
 def test_live_states_tolerate_one_failing_entity(monkeypatch):
     import urllib.error
@@ -274,9 +281,11 @@ PAGE = "<!DOCTYPE html>\n<html><body>kiosk</body></html>\n"
 def _kiosk_env(tmp_path, **overrides):
     key = tmp_path / "id_ed25519"
     key.write_text("PRIVATE KEY\n")
-    values = {"KIOSK_SSH_HOST": "hermes@192.168.178.56",
-              "KIOSK_SSH_KEY": str(key),
-              "KIOSK_REMOTE_PATH": ".local/share/kitchen-display/solar.html"}
+    values = {
+        "KIOSK_SSH_HOST": "hermes@192.168.178.56",
+        "KIOSK_SSH_KEY": str(key),
+        "KIOSK_REMOTE_PATH": ".local/share/kitchen-display/solar.html",
+    }
     values.update(overrides)
     path = tmp_path / "kiosk.env"
     path.write_text("".join(f"{k}={v}\n" for k, v in values.items()))
@@ -385,14 +394,14 @@ def test_a_timeout_is_a_failed_publish_not_a_crash(tmp_path, monkeypatch, capsys
 
 # --- main -------------------------------------------------------------------
 
+
 def test_main_renders_and_publishes(tmp_path, monkeypatch):
     out = tmp_path / "solar_kiosk.html"
     monkeypatch.setattr(sp, "SOLAR_PAGE_FILE", str(out))
     monkeypatch.setattr(sp, "fetch_data", lambda: _data())
     monkeypatch.setattr(sp, "fetch_live_states", lambda env: _live())
     published = {}
-    monkeypatch.setattr(sp, "publish_solar_page",
-                        lambda html: published.setdefault("html", html) and True)
+    monkeypatch.setattr(sp, "publish_solar_page", lambda html: published.setdefault("html", html) and True)
 
     assert sp.main() == 0
 
@@ -412,6 +421,7 @@ def test_main_survives_a_failed_publish(tmp_path, monkeypatch):
 
 
 # --- edge-triggered alerting & state machine (P-69) -------------------------
+
 
 def _setup_main_ssh(tmp_path, monkeypatch, *, returncode=0, stderr=""):
     """Configure main() offline with real publish_solar_page() and a stubbed ssh call."""
@@ -571,8 +581,7 @@ def test_corrupt_state_file_warns_and_starts_fresh_at_one(tmp_path, monkeypatch,
     assert state["first_failure_at"] == "2026-11-16T20:20:00Z"
 
     warnings = [
-        r for r in _read_log_events()
-        if r["level"] == "WARNING" and r["event"] == "solar_publish_state_unreadable"
+        r for r in _read_log_events() if r["level"] == "WARNING" and r["event"] == "solar_publish_state_unreadable"
     ]
     assert len(warnings) == 1
     assert warnings[0]["error"]
@@ -642,8 +651,8 @@ def test_subprocess_exit_codes_for_publish_failure_vs_unable_to_run(tmp_path):
 import sys, types
 from luxpower import charts as gsc, solar_page as sp
 sp.SOLAR_PAGE_FILE = {str(page_file)!r}
-sp.KIOSK_ENV_FILE = {str(tmp_path / 'absent_kiosk.env')!r}
-gsc.HA_ENV_FILE = {str(tmp_path / 'absent_ha.env')!r}
+sp.KIOSK_ENV_FILE = {str(tmp_path / "absent_kiosk.env")!r}
+gsc.HA_ENV_FILE = {str(tmp_path / "absent_ha.env")!r}
 sp.fetch_data = lambda: {{
     "solar_forecast": {{h: 0.5 for h in range(24)}},
     "actual_solar": {{h: 0.25 for h in range(24)}},
@@ -682,8 +691,9 @@ sys.exit(sp.main())
         text=True,
     )
     assert res_boom.returncode != 0
-    assert _read_json(state_file)["consecutive_failures"] == 1, \
+    assert _read_json(state_file)["consecutive_failures"] == 1, (
         "a check failure (fetch_data raising) must not fold into publish failure state"
+    )
 
     res_cli_bad = subprocess.run(
         [sys.executable, str(REPO_ROOT / "bin" / "solar_page.py"), "--bogus"],
@@ -706,6 +716,7 @@ def test_kitchen_solar_publish_wrapper_delegation_contract():
 
 
 # --- Issue #17: Tier 4 atomic cleanup, credential & state error-path tests ------
+
 
 def test_atomic_write_cleanup_on_oserror_and_base_exception(tmp_path, monkeypatch):
     # 1. solar_page._atomic_write_text cleans up temp file on OSError and KeyboardInterrupt

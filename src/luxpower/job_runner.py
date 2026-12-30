@@ -516,10 +516,7 @@ def _maybe_emit_alert_and_refresh_status(
             decision = _alerts.evaluate_job_alert_state(job_id, status, now=finished_dt)
             if decision["action"] == "emit":
                 count = int(decision.get("count", _alerts.SKIPPED_LOCKED_ALERT_THRESHOLD))
-                body = (
-                    f"job {job_id} skipped_locked for {count} consecutive ticks "
-                    "(previous run still holding lock)"
-                )
+                body = f"job {job_id} skipped_locked for {count} consecutive ticks (previous run still holding lock)"
                 _alerts.emit_alert(
                     job_id=job_id,
                     severity="WARNING",
@@ -926,8 +923,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--db", default=None, help="Override path to luxpower.db")
     ap.add_argument("--locks-dir", default=None, help="Override directory for per-job lock files")
     ap.add_argument("--render-crontab", action="store_true", help="Print supercronic crontab to stdout")
-    ap.add_argument("--check-crontab", default=None, nargs="?", const=DEFAULT_CRONTAB_FILE,
-                    help="Verify crontab file matches config/schedule.json")
+    ap.add_argument(
+        "--check-crontab",
+        default=None,
+        nargs="?",
+        const=DEFAULT_CRONTAB_FILE,
+        help="Verify crontab file matches config/schedule.json",
+    )
     ap.add_argument("--list", action="store_true", help="List effective jobs as JSON")
     ap.add_argument("--prune", action="store_true", help="Prune aged job_runs rows per retention policy")
     args = ap.parse_args(argv)

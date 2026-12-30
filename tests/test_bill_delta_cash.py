@@ -93,6 +93,7 @@ def test_flux_rates_for_hour_covers_all_24_hours_consistently():
 # 2. PASS_2 arbitrage_savings_gbp DC/AC alignment
 # ---------------------------------------------------------------------------
 
+
 def test_pass2_arbitrage_savings_uses_ac_side_charge_units_matching_expected_arbitrage():
     day = datetime.date(2026, 10, 15)  # pre-Oct 19
     ts = datetime.datetime(2026, 10, 15, 15, 30, tzinfo=LONDON).isoformat()
@@ -103,7 +104,10 @@ def test_pass2_arbitrage_savings_uses_ac_side_charge_units_matching_expected_arb
         "timestamp": ts,
         "code_version": "test",
         "physical_soc": 92.0,
-        "virtual_state": {"virtual_soc_1530": 90.0, "last_update": datetime.datetime(2026, 10, 15, 2, 0, tzinfo=LONDON).isoformat()},
+        "virtual_state": {
+            "virtual_soc_1530": 90.0,
+            "last_update": datetime.datetime(2026, 10, 15, 2, 0, tzinfo=LONDON).isoformat(),
+        },
         "previous_virtual_end_of_day": 30.0,
         **EXPECTED_PRE,
         "load_profile": {h: 0.3 for h in range(24)},
@@ -148,7 +152,10 @@ def test_pass2_arbitrage_savings_uses_ac_side_charge_units_matching_expected_arb
 # 3. Observed Option A operating-day bill-delta (including DST & edge cases)
 # ---------------------------------------------------------------------------
 
-def _hourly_series(day: datetime.date, watts_by_hour: dict[int, float], *, extra_next_day_hours: dict[int, float] | None = None):
+
+def _hourly_series(
+    day: datetime.date, watts_by_hour: dict[int, float], *, extra_next_day_hours: dict[int, float] | None = None
+):
     """Build HA-style W samples starting at 00:00 D through 02:00 D+1."""
     start, _ = lpc.window_bounds(day, 0, 24, tz=LONDON)
     _, end = lpc.window_bounds(day, lpc.DAY_START_HOUR, lpc.DAY_START_HOUR + 24, tz=LONDON)
@@ -239,7 +246,8 @@ def test_observed_bill_delta_handles_uk_dst_spring_forward_23h_and_fall_back_25h
         exp_hist=zero_spring,
     )
     expected_spring_base = round(
-        (3 * EXPECTED_PRE["import_offpeak_p"] + 3 * EXPECTED_PRE["import_peak_p"] + 17 * EXPECTED_PRE["import_day_p"]) / 100.0,
+        (3 * EXPECTED_PRE["import_offpeak_p"] + 3 * EXPECTED_PRE["import_peak_p"] + 17 * EXPECTED_PRE["import_day_p"])
+        / 100.0,
         2,
     )
     assert actual_s == 0.0
@@ -260,7 +268,12 @@ def test_observed_bill_delta_handles_uk_dst_spring_forward_23h_and_fall_back_25h
         exp_hist=zero_fall,
     )
     expected_fall_base = round(
-        (3 * EXPECTED_POST["import_offpeak_p"] + 3 * EXPECTED_POST["import_peak_p"] + 19 * EXPECTED_POST["import_day_p"]) / 100.0,
+        (
+            3 * EXPECTED_POST["import_offpeak_p"]
+            + 3 * EXPECTED_POST["import_peak_p"]
+            + 19 * EXPECTED_POST["import_day_p"]
+        )
+        / 100.0,
         2,
     )
     assert actual_f == 0.0
@@ -290,6 +303,7 @@ def test_observed_bill_delta_missing_series_returns_none_honestly():
 # ---------------------------------------------------------------------------
 # 4. Planner expected_bill_delta_gbp (Option A apples-to-apples)
 # ---------------------------------------------------------------------------
+
 
 def test_planner_expected_bill_delta_zero_when_battery_idle_at_floor():
     planned, baseline, delta = planner.estimate_operating_day_bill(
@@ -344,6 +358,7 @@ def test_plan_pass1_emits_expected_bill_delta_in_record_and_plan():
 # ---------------------------------------------------------------------------
 # 5. Schema v8 migration & frozen views
 # ---------------------------------------------------------------------------
+
 
 def _cols(con, name):
     return [r[1] for r in con.execute(f"pragma table_info({name})")]
@@ -407,6 +422,7 @@ def test_schema_v8_migration_idempotent_preserves_v2_rows_and_freezes_csv_views(
 # 6. End-to-end parity (trial_log + post_analysis + GRADING_VERSION == 3)
 # ---------------------------------------------------------------------------
 
+
 def test_end_to_end_bill_delta_parity_and_grading_v3_cohort_isolation(tmp_path, monkeypatch):
     assert lpc.GRADING_VERSION == 3
 
@@ -415,17 +431,20 @@ def test_end_to_end_bill_delta_parity_and_grading_v3_cohort_isolation(tmp_path, 
     try:
         ldb.ensure_schema(con)
         # Seed a legacy grading_version=2 row to confirm v3 gate excludes it.
-        ldb.upsert_trial(con, {
-            "operating_day": "2026-11-09",
-            "logged_at": "2026-11-10T02:30:00+00:00",
-            "expected_soc_1530": 60.0,
-            "actual_soc_1530": 60.0,
-            "soc_err_pts": 0.0,
-            "forecast_ok": True,
-            "forecast_parser_version": str(lpc.FORECAST_PARSER_VERSION),
-            "grading_version": 2,
-            "data_quality": "MEASURED",
-        })
+        ldb.upsert_trial(
+            con,
+            {
+                "operating_day": "2026-11-09",
+                "logged_at": "2026-11-10T02:30:00+00:00",
+                "expected_soc_1530": 60.0,
+                "actual_soc_1530": 60.0,
+                "soc_err_pts": 0.0,
+                "forecast_ok": True,
+                "forecast_parser_version": str(lpc.FORECAST_PARSER_VERSION),
+                "grading_version": 2,
+                "data_quality": "MEASURED",
+            },
+        )
         con.commit()
     finally:
         con.close()
@@ -433,42 +452,50 @@ def test_end_to_end_bill_delta_parity_and_grading_v3_cohort_isolation(tmp_path, 
     monkeypatch.setenv("LUXPOWER_DB", db_file)
 
     day = datetime.date(2026, 11, 15)
-    ldb.write("history", {
-        "timestamp": datetime.datetime(2026, 11, 15, 2, 0, tzinfo=LONDON).isoformat(),
-        "execution_pass": "PASS_1_MORNING",
-        "physical_soc": 40.0,
-        "virtual_soc": 40.0,
-        "expected_soc_1530": 60.0,
-        "solar_forecast_today_kwh": 10.0,
-        "solar_calibration_factor": 1.0,
-        "target_cutoff_soc": 50.0,
-        "ac_charge_action": "ENABLED",
-        "exportable_surplus_kwh": 0.0,
-        "export_target_watts": 0,
-        "arbitrage_viable": True,
-        "estimated_savings_gbp": 0.15,
-        "expected_bill_delta_gbp": 1.50,
-        "status": "DRY_RUN_SUCCESS",
-        "forecast_parser_version": str(lpc.FORECAST_PARSER_VERSION),
-        "load_profile_source": "ha_history",
-    }, path=db_file)
-    ldb.write("history", {
-        "timestamp": datetime.datetime(2026, 11, 15, 15, 30, tzinfo=LONDON).isoformat(),
-        "execution_pass": "PASS_2_EVENING",
-        "physical_soc": 61.0,
-        "virtual_soc": 60.0,
-        "solar_forecast_today_kwh": 10.0,
-        "target_cutoff_soc": None,
-        "ac_charge_action": "DISABLED",
-        "exportable_surplus_kwh": 2.0,
-        "export_target_watts": 666,
-        "arbitrage_viable": True,
-        "estimated_savings_gbp": 0.21,
-        "expected_bill_delta_gbp": None,
-        "status": "DRY_RUN_SUCCESS",
-        "forecast_parser_version": str(lpc.FORECAST_PARSER_VERSION),
-        "load_profile_source": "ha_history",
-    }, path=db_file)
+    ldb.write(
+        "history",
+        {
+            "timestamp": datetime.datetime(2026, 11, 15, 2, 0, tzinfo=LONDON).isoformat(),
+            "execution_pass": "PASS_1_MORNING",
+            "physical_soc": 40.0,
+            "virtual_soc": 40.0,
+            "expected_soc_1530": 60.0,
+            "solar_forecast_today_kwh": 10.0,
+            "solar_calibration_factor": 1.0,
+            "target_cutoff_soc": 50.0,
+            "ac_charge_action": "ENABLED",
+            "exportable_surplus_kwh": 0.0,
+            "export_target_watts": 0,
+            "arbitrage_viable": True,
+            "estimated_savings_gbp": 0.15,
+            "expected_bill_delta_gbp": 1.50,
+            "status": "DRY_RUN_SUCCESS",
+            "forecast_parser_version": str(lpc.FORECAST_PARSER_VERSION),
+            "load_profile_source": "ha_history",
+        },
+        path=db_file,
+    )
+    ldb.write(
+        "history",
+        {
+            "timestamp": datetime.datetime(2026, 11, 15, 15, 30, tzinfo=LONDON).isoformat(),
+            "execution_pass": "PASS_2_EVENING",
+            "physical_soc": 61.0,
+            "virtual_soc": 60.0,
+            "solar_forecast_today_kwh": 10.0,
+            "target_cutoff_soc": None,
+            "ac_charge_action": "DISABLED",
+            "exportable_surplus_kwh": 2.0,
+            "export_target_watts": 666,
+            "arbitrage_viable": True,
+            "estimated_savings_gbp": 0.21,
+            "expected_bill_delta_gbp": None,
+            "status": "DRY_RUN_SUCCESS",
+            "forecast_parser_version": str(lpc.FORECAST_PARSER_VERSION),
+            "load_profile_source": "ha_history",
+        },
+        path=db_file,
+    )
 
     # Dense healthy consumption + known solar/import/export.
     start_d, end_d = lpc.window_bounds(day, 0, 24, tz=LONDON)
@@ -543,20 +570,24 @@ def test_legacy_history_without_expected_bill_delta_does_not_mix_arbitrage_into_
     monkeypatch.setenv("LUXPOWER_DB", db_file)
 
     day = datetime.date(2026, 11, 16)
-    ldb.write("history", {
-        "timestamp": datetime.datetime(2026, 11, 16, 2, 0, tzinfo=LONDON).isoformat(),
-        "execution_pass": "PASS_1_MORNING",
-        "physical_soc": 40.0,
-        "virtual_soc": 40.0,
-        "expected_soc_1530": 60.0,
-        "solar_forecast_today_kwh": 10.0,
-        "solar_calibration_factor": 1.0,
-        "target_cutoff_soc": 50.0,
-        "ac_charge_action": "ENABLED",
-        "estimated_savings_gbp": 0.30,
-        "status": "DRY_RUN_SUCCESS",
-        "forecast_parser_version": str(lpc.FORECAST_PARSER_VERSION),
-    }, path=db_file)
+    ldb.write(
+        "history",
+        {
+            "timestamp": datetime.datetime(2026, 11, 16, 2, 0, tzinfo=LONDON).isoformat(),
+            "execution_pass": "PASS_1_MORNING",
+            "physical_soc": 40.0,
+            "virtual_soc": 40.0,
+            "expected_soc_1530": 60.0,
+            "solar_forecast_today_kwh": 10.0,
+            "solar_calibration_factor": 1.0,
+            "target_cutoff_soc": 50.0,
+            "ac_charge_action": "ENABLED",
+            "estimated_savings_gbp": 0.30,
+            "status": "DRY_RUN_SUCCESS",
+            "forecast_parser_version": str(lpc.FORECAST_PARSER_VERSION),
+        },
+        path=db_file,
+    )
 
     start_d, _ = lpc.window_bounds(day, 0, 24, tz=LONDON)
     _, end_op = lpc.window_bounds(day, 2, 26, tz=LONDON)
@@ -617,4 +648,3 @@ def test_upsert_post_analysis_refuses_v7_store_cleanly(tmp_path):
             {"day": "2026-11-16", "data_quality": "MEASURED", "realized_gbp": 0.5},
             db_path=db_file,
         )
-

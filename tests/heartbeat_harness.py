@@ -14,6 +14,7 @@ heartbeat state file to prove `--no-state` did not touch it - a read, by design.
 Keep the labels in the test files byte-identical to the originals: they are the
 failure messages and the parity evidence (TASK-37).
 """
+
 import csv
 import datetime
 import json
@@ -23,10 +24,20 @@ from luxpower import watch as w
 
 # The history schema the heartbeat reads: timestamp + execution_pass are the two it
 # parses, the rest is the real producer's shape so a schema change is visible here.
-HISTORY_FIELDS = ["timestamp", "execution_pass", "physical_soc", "virtual_soc",
-                  "solar_forecast_today_kwh", "target_cutoff_soc", "ac_charge_action",
-                  "exportable_surplus_kwh", "export_target_watts", "arbitrage_viable",
-                  "estimated_savings_gbp", "status"]
+HISTORY_FIELDS = [
+    "timestamp",
+    "execution_pass",
+    "physical_soc",
+    "virtual_soc",
+    "solar_forecast_today_kwh",
+    "target_cutoff_soc",
+    "ac_charge_action",
+    "exportable_surplus_kwh",
+    "export_target_watts",
+    "arbitrage_viable",
+    "estimated_savings_gbp",
+    "status",
+]
 
 DAY = datetime.date(2026, 10, 19)
 DAY1 = DAY + datetime.timedelta(days=1)
@@ -35,8 +46,10 @@ NOON = datetime.datetime.combine(DAY, datetime.time(12, 0))
 EVENING = datetime.datetime.combine(DAY, datetime.time(18, 0))
 
 
-PAUSED_JOBS = [{"name": "LuxPower Optimizer Simulation - Pass 1 Morning", "enabled": False},
-               {"name": "LuxPower active-event alert", "enabled": True}]
+PAUSED_JOBS = [
+    {"name": "LuxPower Optimizer Simulation - Pass 1 Morning", "enabled": False},
+    {"name": "LuxPower active-event alert", "enabled": True},
+]
 HEALTHY_JOBS = [{"name": "LuxPower Optimizer Simulation - Pass 1 Morning", "enabled": True}]
 
 
@@ -61,6 +74,7 @@ def both(day=DAY):
 
 
 # --- SoC readers: the only live call is the SoC probe, so it is always injected ----
+
 
 def healthy_soc(env):
     return 55.0, 0.2, None
@@ -88,10 +102,18 @@ def portal(*rows):
 
 def fault_open(*_args, **_kw):
     """The BMS comms failure is active on the portal."""
-    return portal({"event": "W000", "eventText": "Communication failure with battery",
-                   "status": "OPEN", "renormalTime": "", "startTime": W000_START,
-                   "eventTypeText": "Notice", "plantName": "Home",
-                   "serialNum": "2232005016"})
+    return portal(
+        {
+            "event": "W000",
+            "eventText": "Communication failure with battery",
+            "status": "OPEN",
+            "renormalTime": "",
+            "startTime": W000_START,
+            "eventTypeText": "Notice",
+            "plantName": "Home",
+            "serialNum": "2232005016",
+        }
+    )
 
 
 def fault_closed(*_args, **_kw):
@@ -101,10 +123,18 @@ def fault_closed(*_args, **_kw):
 
 def fault_other(*_args, **_kw):
     """A different fault is active - it must not suppress the expected-state alerts."""
-    return portal({"event": "W004", "eventText": "Mains failure", "status": "OPEN",
-                   "renormalTime": "", "startTime": "2026-10-19 10:00:00",
-                   "eventTypeText": "Fault", "plantName": "Home",
-                   "serialNum": "2232005016"})
+    return portal(
+        {
+            "event": "W004",
+            "eventText": "Mains failure",
+            "status": "OPEN",
+            "renormalTime": "",
+            "startTime": "2026-10-19 10:00:00",
+            "eventTypeText": "Fault",
+            "plantName": "Home",
+            "serialNum": "2232005016",
+        }
+    )
 
 
 def fault_unreadable(*_args, **_kw):
@@ -126,6 +156,7 @@ class HeartbeatHarness:
         # input now, not a switch consulted inside the readers - a case that never
         # points LUXPOWER_DB at a tmp file would write the deployment store.
         from luxpower import db as ldb
+
         self.db = str(tmp_path / "harness.db")
         con = ldb.connect(self.db)
         ldb.ensure_schema(con)
@@ -152,6 +183,7 @@ class HeartbeatHarness:
     # read, write or remove, so these go through the same functions the module uses.
     def reset_state(self):
         from luxpower import db as ldb
+
         con = ldb.connect(self.db)
         try:
             con.execute("delete from heartbeat_alert_state")
@@ -162,6 +194,7 @@ class HeartbeatHarness:
 
     def read_state(self):
         from luxpower import db as ldb
+
         return ldb.heartbeat_state() or {}
 
     def write_state(self, state):
@@ -181,5 +214,4 @@ class HeartbeatHarness:
         return hb.main(list(argv) + ["--offline"])
 
     def argv(self, now):
-        return ["--now", now.isoformat(), "--data-dir", str(self.data),
-                "--jobs-file", str(self.jobs)]
+        return ["--now", now.isoformat(), "--data-dir", str(self.data), "--jobs-file", str(self.jobs)]

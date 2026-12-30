@@ -489,11 +489,7 @@ def _evaluate_cooldown_episode(
 ) -> dict[str, Any]:
     """Update an already-alerted episode and decide whether push dispatch is suppressed."""
     last_notified_dt = ldb.parse_ts(ep.get("last_notified_at"))
-    elapsed = (
-        (now_dt - last_notified_dt).total_seconds()
-        if last_notified_dt is not None
-        else effective_cooldown
-    )
+    elapsed = (now_dt - last_notified_dt).total_seconds() if last_notified_dt is not None else effective_cooldown
     if elapsed < effective_cooldown:
         ep["suppressed_count"] = int(ep.get("suppressed_count", 0)) + 1
         return {
@@ -542,9 +538,7 @@ def evaluate_job_alert_state(
     parent = os.path.dirname(os.path.abspath(target)) or "."
     now_dt = _utc_now(now)
     now_iso = _utc_z(now_dt)
-    effective_cooldown = (
-        _cfg.alert_cooldown_seconds() if cooldown_s is None else max(0.0, float(cooldown_s))
-    )
+    effective_cooldown = _cfg.alert_cooldown_seconds() if cooldown_s is None else max(0.0, float(cooldown_s))
 
     os.makedirs(parent, exist_ok=True)
     with lpc._file_lock(target + ".lock"):
@@ -751,9 +745,7 @@ def _read_db_status_ro(db_file: str) -> dict[str, Any]:
                 out["sync_state"] = dict(sync_row)
 
         with contextlib.suppress(sqlite3.Error):
-            has_jr = con.execute(
-                "select 1 from sqlite_master where type='table' and name='job_runs'"
-            ).fetchone()
+            has_jr = con.execute("select 1 from sqlite_master where type='table' and name='job_runs'").fetchone()
             if has_jr:
                 latest_rows = con.execute(
                     "select jr.job_id, jr.started_at, jr.finished_at, jr.duration_ms,"

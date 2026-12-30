@@ -1,4 +1,5 @@
 """Offline error/absence branches: a failed source must not become a valid forecast."""
+
 import datetime as dt
 import io
 import json
@@ -15,9 +16,12 @@ DAY = dt.date(2026, 11, 8)
 
 @pytest.mark.parametrize("bad", [-1, float("nan"), float("inf"), None, "bad"])
 def test_invalid_radiation_never_becomes_a_forecast(bad):
-    data = {"hourly": {"time": [(s + dt.timedelta(hours=1)).isoformat()
-                                for s in shadow.operating_slots(DAY)],
-                       "shortwave_radiation": [100.0] * 24}}
+    data = {
+        "hourly": {
+            "time": [(s + dt.timedelta(hours=1)).isoformat() for s in shadow.operating_slots(DAY)],
+            "shortwave_radiation": [100.0] * 24,
+        }
+    }
     data["hourly"]["shortwave_radiation"][3] = bad
     with pytest.raises(ValueError, match="invalid Open-Meteo"):
         shadow.parse_openmeteo(data, DAY)
@@ -42,8 +46,8 @@ def test_duplicate_plane_responses_are_refused(monkeypatch):
 def test_missing_or_already_scored_capture_never_fetches_history(captures, scores):
     def forbidden(*a):
         pytest.fail("no history read should occur")
-    assert shadow.score_day(DAY, {}, captures=captures, scores=scores,
-                            history_fn=forbidden, dry_run=True) is None
+
+    assert shadow.score_day(DAY, {}, captures=captures, scores=scores, history_fn=forbidden, dry_run=True) is None
 
 
 class JsonResponse(io.BytesIO):
@@ -62,12 +66,15 @@ class EventPortal:
 
 
 def test_event_pagination_preserves_rows_and_posts_incrementing_pages():
-    portal = EventPortal([{"success": True, "rows": [{"event": "W000"}], "total": 2},
-                          {"success": True, "rows": [{"event": "W005"}], "total": 2}])
+    portal = EventPortal(
+        [
+            {"success": True, "rows": [{"event": "W000"}], "total": 2},
+            {"success": True, "rows": [{"event": "W005"}], "total": 2},
+        ]
+    )
     assert watch.fetch_events(portal) == [{"event": "W000"}, {"event": "W005"}]
     assert [parse_qs(req.data.decode())["page"] for req, _ in portal.requests] == [["1"], ["2"]]
-    assert all(req.get_method() == "POST" and timeout == watch.TIMEOUT
-               for req, timeout in portal.requests)
+    assert all(req.get_method() == "POST" and timeout == watch.TIMEOUT for req, timeout in portal.requests)
 
 
 def test_failed_portal_page_is_not_an_empty_event_list():
@@ -87,16 +94,17 @@ def test_plane_diagnostics_accepts_both_ha_shapes(monkeypatch, subentries):
     entry = {"options": {"damping_morning": 0.2, "inverter_size": 3600}}
     entry.update({"subentries": [{"data": plane}]} if subentries else {"data": plane})
     monkeypatch.setattr(probe, "_entries", lambda env: [("east", {})])
-    monkeypatch.setattr(probe.urllib.request, "urlopen",
-                        lambda req, timeout: JsonResponse({"data": {"entry": entry}}))
+    monkeypatch.setattr(probe.urllib.request, "urlopen", lambda req, timeout: JsonResponse({"data": {"entry": entry}}))
     result = probe.entry_planes({"HA_URL": "http://fake.invalid/", "HA_TOKEN": "test"})["east"]
     assert result == dict(plane, damping_morning=0.2, damping_evening=0.0, inverter_size=3600)
 
 
 def test_unavailable_diagnostics_is_explicit_not_an_invented_plane(monkeypatch):
     monkeypatch.setattr(probe, "_entries", lambda env: [("east", {})])
+
     def down(*a, **kw):
         raise OSError("diagnostics unavailable")
+
     monkeypatch.setattr(probe.urllib.request, "urlopen", down)
     result = probe.entry_planes({"HA_URL": "http://fake.invalid", "HA_TOKEN": "test"})
     assert result == {"east": {"error": "diagnostics unavailable"}}
@@ -107,9 +115,12 @@ def test_probe_group_files_missing_invalid_and_both_supported_shapes(tmp_path):
     assert probe.load_groups(path) == {}
     path.write_text("not json")
     assert probe.load_groups(path) == {}
-    path.write_text(json.dumps({"EW": ["east", "west"],
-                                "scaled": {"entries": ["south"], "scales": [1, 2], "cap_w": 3600},
-                                "ignored": 42}))
+    path.write_text(
+        json.dumps(
+            {"EW": ["east", "west"], "scaled": {"entries": ["south"], "scales": [1, 2], "cap_w": 3600}, "ignored": 42}
+        )
+    )
     assert probe.load_groups(path) == {
         "EW": {"entries": ["east", "west"], "scales": [1.0], "cap_w": None},
-        "scaled": {"entries": ["south"], "scales": [1, 2], "cap_w": 3600}}
+        "scaled": {"entries": ["south"], "scales": [1, 2], "cap_w": 3600},
+    }

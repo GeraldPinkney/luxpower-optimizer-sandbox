@@ -5,6 +5,7 @@ Contains zero network, subprocess, environment, or filesystem I/O imports so the
 core financial and safety math can be audited, type-checked, and unit-tested
 without mocks or external state. I/O orchestration lives in ``luxpower.optimizer``.
 """
+
 from __future__ import annotations
 
 import datetime
@@ -28,11 +29,14 @@ FORECAST_GROUP_NAME: str = "EW"
 # that can silently diverge from the config. cap_w is the physical AC ceiling,
 # not a fitted value, so it is mirrored. If this list is ever emptied,
 # load_forecast_group() raises: no forecast beats the P-46 all-entries doubling.
-FORECAST_FALLBACK_GROUP: tuple[str, dict[str, Any]] = ("EW", {
-    "entries": ["01M5F9K2EB0JZNVT7YCVQAZV0M", "01M5F9K4DDRXFCVGXQK06D3G5B"],
-    "forecast_scale": 1.0,
-    "cap_w": 3600.0,
-})
+FORECAST_FALLBACK_GROUP: tuple[str, dict[str, Any]] = (
+    "EW",
+    {
+        "entries": ["01M5F9K2EB0JZNVT7YCVQAZV0M", "01M5F9K4DDRXFCVGXQK06D3G5B"],
+        "forecast_scale": 1.0,
+        "cap_w": 3600.0,
+    },
+)
 
 
 class ForecastGroupConfigError(RuntimeError):
@@ -111,16 +115,37 @@ EXPORT_TARIFF_PEAK_P: float = 30.16  # Peak export rate (p/kWh)
 
 # Fallback Baseload (kWh per hour)
 DEFAULT_HOURLY_LOAD_KWH: dict[int, float] = {
-    0: 0.35, 1: 0.35, 2: 0.35, 3: 0.35, 4: 0.35, 5: 0.40,
-    6: 0.60, 7: 0.80, 8: 0.70, 9: 0.50, 10: 0.45, 11: 0.45,
-    12: 0.50, 13: 0.50, 14: 0.50, 15: 0.60, 16: 0.80, 17: 1.20,
-    18: 1.50, 19: 1.20, 20: 0.90, 21: 0.70, 22: 0.50, 23: 0.40,
+    0: 0.35,
+    1: 0.35,
+    2: 0.35,
+    3: 0.35,
+    4: 0.35,
+    5: 0.40,
+    6: 0.60,
+    7: 0.80,
+    8: 0.70,
+    9: 0.50,
+    10: 0.45,
+    11: 0.45,
+    12: 0.50,
+    13: 0.50,
+    14: 0.50,
+    15: 0.60,
+    16: 0.80,
+    17: 1.20,
+    18: 1.50,
+    19: 1.20,
+    20: 0.90,
+    21: 0.70,
+    22: 0.50,
+    23: 0.40,
 }
 
 
 # ---------------------------------------------------------------------------
 # Typed structures
 # ---------------------------------------------------------------------------
+
 
 class TariffSchedule(TypedDict):
     """Resolved Octopus Flux tariff rates and active tier name."""
@@ -147,6 +172,7 @@ class PassOutcome:
 # ---------------------------------------------------------------------------
 # Pure internal helpers
 # ---------------------------------------------------------------------------
+
 
 def _local_hour(ts_iso: str) -> int:
     """Hour-of-day in the timestamp's own offset (Forecast.Solar stamps local)."""
@@ -224,6 +250,7 @@ def _is_current_forecast_parser(value: Any, current_version: int) -> bool:
 # Pure financial, reserve, tariff, and trajectory calculations
 # ---------------------------------------------------------------------------
 
+
 def arbitrage_savings_gbp(
     energy_kwh: float,
     export_peak_p: float,
@@ -298,10 +325,7 @@ def forced_discharge_reserve_soc(
     hours = list(range(start_hour, 24)) + list(range(0, end_hour))
     demand_kwh = 0.0
     for h in hours:
-        net = (
-            load_profile.get(h, DEFAULT_HOUR_FALLBACK_LOAD_KWH)
-            - solar_forecast.get(h, 0.0) * solar_factor
-        )
+        net = load_profile.get(h, DEFAULT_HOUR_FALLBACK_LOAD_KWH) - solar_forecast.get(h, 0.0) * solar_factor
         if net > 0:
             demand_kwh += net / ETA_DISCHARGE
     reserve_kwh = demand_kwh + (BATTERY_CAPACITY_KWH * floor_percent / 100.0)
@@ -326,35 +350,15 @@ def resolve_tariffs(
     schedule = OCTOPUS_FLUX_SCHEDULE[tier]
     return {
         "import_offpeak_p": (
-            import_offpeak_override
-            if import_offpeak_override is not None
-            else schedule["import_offpeak_p"]
+            import_offpeak_override if import_offpeak_override is not None else schedule["import_offpeak_p"]
         ),
-        "import_day_p": (
-            import_day_override
-            if import_day_override is not None
-            else schedule["import_day_p"]
-        ),
-        "import_peak_p": (
-            import_peak_override
-            if import_peak_override is not None
-            else schedule["import_peak_p"]
-        ),
+        "import_day_p": (import_day_override if import_day_override is not None else schedule["import_day_p"]),
+        "import_peak_p": (import_peak_override if import_peak_override is not None else schedule["import_peak_p"]),
         "export_offpeak_p": (
-            export_offpeak_override
-            if export_offpeak_override is not None
-            else schedule["export_offpeak_p"]
+            export_offpeak_override if export_offpeak_override is not None else schedule["export_offpeak_p"]
         ),
-        "export_day_p": (
-            export_day_override
-            if export_day_override is not None
-            else schedule["export_day_p"]
-        ),
-        "export_peak_p": (
-            export_peak_override
-            if export_peak_override is not None
-            else schedule["export_peak_p"]
-        ),
+        "export_day_p": (export_day_override if export_day_override is not None else schedule["export_day_p"]),
+        "export_peak_p": (export_peak_override if export_peak_override is not None else schedule["export_peak_p"]),
         "schedule_tier": tier,
     }
 
@@ -452,16 +456,13 @@ def estimate_operating_day_bill(
             net_demand_16_to_02 = sum(
                 max(
                     0.0,
-                    load_profile.get(eh, DEFAULT_HOUR_FALLBACK_LOAD_KWH)
-                    - (solar_forecast.get(eh, 0.0) * solar_factor),
+                    load_profile.get(eh, DEFAULT_HOUR_FALLBACK_LOAD_KWH) - (solar_forecast.get(eh, 0.0) * solar_factor),
                 )
                 for eh in list(range(peak_window[0], 24)) + [0, 1]
             )
             evening_dc_demand = net_demand_16_to_02 / ETA_DISCHARGE
             exportable_dc = max(0.0, e_bat - evening_dc_demand - min_buffer_kwh)
-            profitable = is_arbitrage_profitable(
-                float(tariffs["export_peak_p"]), float(tariffs["import_offpeak_p"])
-            )
+            profitable = is_arbitrage_profitable(float(tariffs["export_peak_p"]), float(tariffs["import_offpeak_p"]))
             export_floor_pct = (
                 max(float(forced_discharge_reserve), DEVICE_FORCED_DISCHARGE_SOC_LIMIT)
                 if dry_run
@@ -490,11 +491,7 @@ def estimate_operating_day_bill(
 def _tariffs_from_ctx(ctx: Mapping[str, Any]) -> dict[str, float]:
     """Extract all 6 Flux tariff rates from `ctx`, falling back to `resolve_tariffs`."""
     op_day = ctx["operating_day"]
-    day = (
-        op_day
-        if isinstance(op_day, datetime.date)
-        else datetime.date.fromisoformat(str(op_day))
-    )
+    day = op_day if isinstance(op_day, datetime.date) else datetime.date.fromisoformat(str(op_day))
     defaults = resolve_tariffs(day)
     return {
         "import_offpeak_p": float(ctx.get("import_offpeak_p", defaults["import_offpeak_p"])),
@@ -519,9 +516,7 @@ def resolve_forecast_fallback_group(
     that over-forecast by 40-80% by adding the south baseline to both EW planes).
     """
     spec: dict[str, Any] = (
-        dict(fallback_group[1])
-        if fallback_group and len(fallback_group) > 1 and fallback_group[1]
-        else {}
+        dict(fallback_group[1]) if fallback_group and len(fallback_group) > 1 and fallback_group[1] else {}
     )
     entries = [e for e in (spec.get("entries") or []) if e]
     if not entries:
@@ -584,11 +579,7 @@ def parse_forecast_entries(
                 continue
             # wh_period is integrated Wh for the bucket; when falling back to watts
             # (instantaneous/average W), multiply by derived interval width (#119).
-            raw_wh = (
-                float(wh[ts])
-                if ts in wh
-                else float(watts.get(ts, 0.0)) * watts_dt.get(ts, 1.0)
-            )
+            raw_wh = float(wh[ts]) if ts in wh else float(watts.get(ts, 0.0)) * watts_dt.get(ts, 1.0)
             kwh = raw_wh / 1000.0
             h = _local_hour(ts)
             hourly[h] = hourly.get(h, 0.0) + kwh
@@ -712,11 +703,7 @@ def _evaluate_pass1_trajectory(
         solar_kwh = solar_forecast.get(h, 0.0) * solar_factor
         load_kwh = load_profile.get(h, DEFAULT_HOUR_FALLBACK_LOAD_KWH)
         net = solar_kwh - load_kwh
-        e_bat = (
-            min(BATTERY_CAPACITY_KWH, e_bat + (net * ETA_CHARGE))
-            if net >= 0
-            else e_bat + (net / ETA_DISCHARGE)
-        )
+        e_bat = min(BATTERY_CAPACITY_KWH, e_bat + (net * ETA_CHARGE)) if net >= 0 else e_bat + (net / ETA_DISCHARGE)
         if e_bat < min_e:
             min_e = e_bat
         if e_bat < min_buffer_kwh:
@@ -1016,9 +1003,7 @@ def plan_pass1(
     }
 
     is_profitable = is_arbitrage_profitable(ctx["export_peak_p"], ctx["import_offpeak_p"])
-    est_savings = arbitrage_savings_gbp(
-        required_grid_charge, ctx["export_peak_p"], ctx["import_offpeak_p"]
-    )
+    est_savings = arbitrage_savings_gbp(required_grid_charge, ctx["export_peak_p"], ctx["import_offpeak_p"])
     _, _, expected_bill_delta = estimate_operating_day_bill(
         start_soc=start_soc,
         required_grid_charge=required_grid_charge,
@@ -1105,11 +1090,7 @@ def plan_pass2(
     timestamp: str = ctx["timestamp"]
 
     op_day = ctx["operating_day"]
-    expected_op_day = (
-        op_day
-        if isinstance(op_day, datetime.date)
-        else datetime.date.fromisoformat(str(op_day))
-    )
+    expected_op_day = op_day if isinstance(op_day, datetime.date) else datetime.date.fromisoformat(str(op_day))
     raw_virtual_soc = ctx["virtual_state"].get("virtual_soc_1530")
     virtual_soc_1530: float | None = None
     if raw_virtual_soc is not None and not isinstance(raw_virtual_soc, bool):
@@ -1144,9 +1125,7 @@ def plan_pass2(
             "leaving drift_percent=None while preserving evening export reserve."
         )
         if soc_is_estimated:
-            warnings.append(
-                f"DEGRADED SOC ANCHOR ({anchor_source}): reported SoC ({physical_soc}%) is estimated/held."
-            )
+            warnings.append(f"DEGRADED SOC ANCHOR ({anchor_source}): reported SoC ({physical_soc}%) is estimated/held.")
     elif soc_is_estimated:
         assert virtual_soc_1530 is not None
         expected_soc_1530 = virtual_soc_1530
@@ -1177,8 +1156,7 @@ def plan_pass2(
     net_demand_16_to_02 = sum(
         max(
             0.0,
-            load_profile.get(h, DEFAULT_HOUR_FALLBACK_LOAD_KWH)
-            - (solar_forecast.get(h, 0.0) * solar_factor),
+            load_profile.get(h, DEFAULT_HOUR_FALLBACK_LOAD_KWH) - (solar_forecast.get(h, 0.0) * solar_factor),
         )
         for h in list(range(16, 24)) + [0, 1]
     )

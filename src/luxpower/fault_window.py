@@ -3,6 +3,7 @@
 No I/O and no imports from other luxpower modules so callers (trial_log,
 trial_heartbeat) can share one definition without import cycles.
 """
+
 from __future__ import annotations
 
 import datetime

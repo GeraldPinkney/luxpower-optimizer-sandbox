@@ -265,12 +265,21 @@ def test_guard_covers_multi_replace_apply_patch_and_delete_file(monkeypatch):
     monkeypatch.delenv("LUXPOWER_ALLOW_FIXTURE_EDIT", raising=False)
     guard = _load_guard_module()
 
-    assert guard.evaluate(
-        {"toolCall": {"name": "multi_replace_file_content", "args": {"TargetFile": "tests/fixtures/planner_golden.json"}}}
-    )["decision"] == "deny"
-    assert guard.evaluate(
-        {"toolCall": {"name": "multi_replace_file_content", "args": {"TargetFile": ".env"}}}
-    )["decision"] == "deny"
+    assert (
+        guard.evaluate(
+            {
+                "toolCall": {
+                    "name": "multi_replace_file_content",
+                    "args": {"TargetFile": "tests/fixtures/planner_golden.json"},
+                }
+            }
+        )["decision"]
+        == "deny"
+    )
+    assert (
+        guard.evaluate({"toolCall": {"name": "multi_replace_file_content", "args": {"TargetFile": ".env"}}})["decision"]
+        == "deny"
+    )
     assert guard.evaluate(
         {"toolCall": {"name": "multi_replace_file_content", "args": {"TargetFile": "src/luxpower/alerts.py"}}}
     ) == {"decision": "allow"}
@@ -284,15 +293,19 @@ def test_guard_covers_multi_replace_apply_patch_and_delete_file(monkeypatch):
     safe_patch = "*** Begin Patch\n*** Update File: src/luxpower/alerts.py\n@@\n-a\n+b\n*** End Patch\n"
     assert guard.evaluate({"toolCall": {"name": "apply_patch", "args": {"Patch": safe_patch}}}) == {"decision": "allow"}
 
-    assert guard.evaluate(
-        {"toolCall": {"name": "delete_file", "args": {"Path": "/opt/data/.luxpower.env"}}}
-    )["decision"] == "deny"
+    assert (
+        guard.evaluate({"toolCall": {"name": "delete_file", "args": {"Path": "/opt/data/.luxpower.env"}}})["decision"]
+        == "deny"
+    )
 
 
 def test_guard_fails_closed_on_unknown_tool_or_missing_edit_path():
     guard = _load_guard_module()
 
-    assert guard.evaluate({"toolCall": {"name": "mystery_mutator", "args": {"Path": "src/a.py"}}})["decision"] == "force_ask"
+    assert (
+        guard.evaluate({"toolCall": {"name": "mystery_mutator", "args": {"Path": "src/a.py"}}})["decision"]
+        == "force_ask"
+    )
     assert guard.evaluate({"toolCall": {"name": "apply_patch", "args": {}}})["decision"] == "force_ask"
     assert guard.evaluate({"toolCall": {"name": "write_file", "args": {}}})["decision"] == "force_ask"
     assert guard.evaluate({})["decision"] == "force_ask"
@@ -325,9 +338,12 @@ def test_guard_protects_checksum_manifest_and_gates_sandbox_gh_mutations(monkeyp
     monkeypatch.delenv("LUXPOWER_ALLOW_FIXTURE_EDIT", raising=False)
     guard = _load_guard_module()
 
-    assert guard.evaluate(
-        {"toolCall": {"name": "write_file", "args": {"Path": "tests/fixture_checksums.sha256"}}}
-    )["decision"] == "deny"
+    assert (
+        guard.evaluate({"toolCall": {"name": "write_file", "args": {"Path": "tests/fixture_checksums.sha256"}}})[
+            "decision"
+        ]
+        == "deny"
+    )
 
     for cmd in (
         "gh pr ready 10 -R GeraldPinkney/luxpower-optimizer-sandbox",
@@ -340,7 +356,11 @@ def test_guard_protects_checksum_manifest_and_gates_sandbox_gh_mutations(monkeyp
 
     # Read-only gh api GET remains allowed.
     get_res = guard.evaluate(
-        {"toolCall": {"name": "run_command", "args": {"CommandLine": "gh api repos/GeraldPinkney/luxpower-optimizer/issues"}}}
+        {
+            "toolCall": {
+                "name": "run_command",
+                "args": {"CommandLine": "gh api repos/GeraldPinkney/luxpower-optimizer/issues"},
+            }
+        }
     )
     assert get_res["decision"] == "allow"
-

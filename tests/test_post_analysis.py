@@ -721,6 +721,7 @@ def test_post_analysis_and_trial_log_agree_on_fault_verdict(monkeypatch):
 
 # --- Issue #17: Comprehensive post_analysis coverage hardening ------------------
 
+
 def test_rolling_24h_formatting_and_publish_performance_page(monkeypatch):
     from luxpower import post_analysis as pa
     from luxpower.clients import kiosk_ssh as _kiosk
@@ -743,7 +744,9 @@ def test_rolling_24h_formatting_and_publish_performance_page(monkeypatch):
             (start + datetime.timedelta(minutes=55), 999999.0),  # glitch dropped
         ],
     )
-    buckets = pa.compute_rolling_24h_usage({"HA_URL": "http://ha", "HA_TOKEN": "t"}, load_profile={12: 0.4}, now=now_naive)
+    buckets = pa.compute_rolling_24h_usage(
+        {"HA_URL": "http://ha", "HA_TOKEN": "t"}, load_profile={12: 0.4}, now=now_naive
+    )
     assert len(buckets) == 24
     assert buckets[0]["actual_kwh"] > 0.0
 
@@ -828,14 +831,20 @@ def test_post_analysis_main_happy_fallback_and_error_paths(tmp_path, monkeypatch
     )
 
     # 1. Happy path with rolling 24h fallback + successful publish
-    monkeypatch.setattr(pa.opt, "get_historical_load_profile", lambda env: (_ for _ in ()).throw(RuntimeError("load fail")))
+    monkeypatch.setattr(
+        pa.opt, "get_historical_load_profile", lambda env: (_ for _ in ()).throw(RuntimeError("load fail"))
+    )
     monkeypatch.setattr(pa, "publish_performance_page", lambda html: True)
     assert pa.main(day="2026-11-18", ha_env_file=str(env_file), db_path=db_file) == 0
     assert capsys.readouterr().out == ""
 
     # 2. Page publish hook error is non-fatal (still exits 0)
     monkeypatch.setattr(pa.opt, "get_historical_load_profile", lambda env: {h: 0.4 for h in range(24)})
-    monkeypatch.setattr(pa, "compute_rolling_24h_usage", lambda env, load_profile=None: [{"hour": "00", "expected_kwh": 0.4, "actual_kwh": 0.3}])
+    monkeypatch.setattr(
+        pa,
+        "compute_rolling_24h_usage",
+        lambda env, load_profile=None: [{"hour": "00", "expected_kwh": 0.4, "actual_kwh": 0.3}],
+    )
     monkeypatch.setattr(pa, "publish_performance_page", lambda html: (_ for _ in ()).throw(RuntimeError("ssh down")))
     assert pa.main(day="2026-11-18", ha_env_file=str(env_file), db_path=db_file) == 0
 
@@ -854,49 +863,61 @@ def test_post_analysis_excludes_api_timeout_fallback_and_grades_fallback_only_fa
     con = ldb.connect(db_file)
     try:
         # Day 1: PASS_1 has ONLY API_TIMEOUT_FALLBACK -> must be FAULTED with note.
-        ldb.upsert_history(con, {
-            "timestamp": "2026-11-21T02:00:00+00:00",
-            "execution_pass": "PASS_1_MORNING",
-            "physical_soc": None,
-            "virtual_soc": None,
-            "solar_forecast_today_kwh": None,
-            "target_cutoff_soc": None,
-            "ac_charge_action": None,
-            "estimated_savings_gbp": None,
-            "status": "API_TIMEOUT_FALLBACK",
-        })
-        ldb.upsert_history(con, {
-            "timestamp": "2026-11-21T15:30:00+00:00",
-            "execution_pass": "PASS_2_EVENING",
-            "physical_soc": 55.0,
-            "virtual_soc": 55.0,
-            "solar_forecast_today_kwh": 6.0,
-            "exportable_surplus_kwh": 2.0,
-            "estimated_savings_gbp": 0.4,
-            "status": "DRY_RUN_SUCCESS",
-        })
+        ldb.upsert_history(
+            con,
+            {
+                "timestamp": "2026-11-21T02:00:00+00:00",
+                "execution_pass": "PASS_1_MORNING",
+                "physical_soc": None,
+                "virtual_soc": None,
+                "solar_forecast_today_kwh": None,
+                "target_cutoff_soc": None,
+                "ac_charge_action": None,
+                "estimated_savings_gbp": None,
+                "status": "API_TIMEOUT_FALLBACK",
+            },
+        )
+        ldb.upsert_history(
+            con,
+            {
+                "timestamp": "2026-11-21T15:30:00+00:00",
+                "execution_pass": "PASS_2_EVENING",
+                "physical_soc": 55.0,
+                "virtual_soc": 55.0,
+                "solar_forecast_today_kwh": 6.0,
+                "exportable_surplus_kwh": 2.0,
+                "estimated_savings_gbp": 0.4,
+                "status": "DRY_RUN_SUCCESS",
+            },
+        )
         # Day 2: PASS_1 timed out at 02:00, then retried with INFEASIBLE_FORECAST_DRY_RUN at 02:15 -> MEASURED.
-        ldb.upsert_history(con, {
-            "timestamp": "2026-11-22T02:00:00+00:00",
-            "execution_pass": "PASS_1_MORNING",
-            "physical_soc": None,
-            "virtual_soc": None,
-            "solar_forecast_today_kwh": None,
-            "target_cutoff_soc": None,
-            "ac_charge_action": None,
-            "estimated_savings_gbp": None,
-            "status": "API_TIMEOUT_FALLBACK",
-        })
-        ldb.upsert_history(con, {
-            "timestamp": "2026-11-22T02:15:00+00:00",
-            "execution_pass": "PASS_1_MORNING",
-            "physical_soc": 40.0,
-            "virtual_soc": 40.0,
-            "expected_soc_1530": 58.0,
-            "solar_forecast_today_kwh": 5.5,
-            "estimated_savings_gbp": 0.3,
-            "status": "INFEASIBLE_FORECAST_DRY_RUN",
-        })
+        ldb.upsert_history(
+            con,
+            {
+                "timestamp": "2026-11-22T02:00:00+00:00",
+                "execution_pass": "PASS_1_MORNING",
+                "physical_soc": None,
+                "virtual_soc": None,
+                "solar_forecast_today_kwh": None,
+                "target_cutoff_soc": None,
+                "ac_charge_action": None,
+                "estimated_savings_gbp": None,
+                "status": "API_TIMEOUT_FALLBACK",
+            },
+        )
+        ldb.upsert_history(
+            con,
+            {
+                "timestamp": "2026-11-22T02:15:00+00:00",
+                "execution_pass": "PASS_1_MORNING",
+                "physical_soc": 40.0,
+                "virtual_soc": 40.0,
+                "expected_soc_1530": 58.0,
+                "solar_forecast_today_kwh": 5.5,
+                "estimated_savings_gbp": 0.3,
+                "status": "INFEASIBLE_FORECAST_DRY_RUN",
+            },
+        )
         con.commit()
     finally:
         con.close()
@@ -939,9 +960,7 @@ def test_post_analysis_excludes_api_timeout_fallback_and_grades_fallback_only_fa
         "ENTITY_IMPORT",
     ],
 )
-def test_post_analysis_empty_energy_series_grades_faulted(
-    tmp_path, monkeypatch, empty_attr
-):
+def test_post_analysis_empty_energy_series_grades_faulted(tmp_path, monkeypatch, empty_attr):
     from luxpower import post_analysis as pa
     from luxpower import trial_log as tl
 
@@ -971,9 +990,7 @@ def test_post_analysis_empty_energy_series_grades_faulted(
     assert "FAULTED" in html
 
 
-def test_post_analysis_held_consumption_faults_while_held_solar_export_import_stay_measured(
-    tmp_path, monkeypatch
-):
+def test_post_analysis_held_consumption_faults_while_held_solar_export_import_stay_measured(tmp_path, monkeypatch):
     from luxpower import post_analysis as pa
     from luxpower import trial_log as tl
 
@@ -994,7 +1011,9 @@ def test_post_analysis_held_consumption_faults_while_held_solar_export_import_st
     monkeypatch.setattr(
         pa.lpc,
         "fetch_history",
-        lambda env, entity, start, end: stuck if entity == tl.ENTITY_CONSUMPTION else base_fetch(env, entity, start, end),
+        lambda env, entity, start, end: (
+            stuck if entity == tl.ENTITY_CONSUMPTION else base_fetch(env, entity, start, end)
+        ),
     )
     row_held = pa.evaluate_day({"HA_URL": "http://ha.test", "HA_TOKEN": "tok"}, day, db_path=db_file, events=[])
     assert row_held["data_quality"] == "FAULTED"
@@ -1039,15 +1058,17 @@ def test_post_analysis_1530_checkpoint_freshness_via_soc_history(tmp_path, monke
         rows = []
         for hh, mm, soc, quality, is_held in polls:
             ts = datetime.datetime.combine(day, datetime.time(hh, mm), tzinfo=london).astimezone(datetime.UTC)
-            rows.append({
-                "timestamp": ts.isoformat(timespec="seconds"),
-                "sample_source": "ha_sync",
-                "operating_day": day.isoformat(),
-                "inverter_sn": "2232005016",
-                "physical_soc": soc,
-                "is_held": is_held,
-                "data_quality": quality,
-            })
+            rows.append(
+                {
+                    "timestamp": ts.isoformat(timespec="seconds"),
+                    "sample_source": "ha_sync",
+                    "operating_day": day.isoformat(),
+                    "inverter_sn": "2232005016",
+                    "physical_soc": soc,
+                    "is_held": is_held,
+                    "data_quality": quality,
+                }
+            )
         ldb.write("soc_history", rows, path=db_file)
 
     # 1. Healthy 100% plateau: HA last changed at 13:00, fresh OK soc_history poll at 15:28 -> MEASURED.
@@ -1055,7 +1076,8 @@ def test_post_analysis_1530_checkpoint_freshness_via_soc_history(tmp_path, monke
     _seed_post_analysis_expectations(db_file, day_ok)
     seed_polls(day_ok, [(13, 0, 100.0, "OK", 0), (15, 28, 100.0, "OK", 0)])
     monkeypatch.setattr(
-        pa.lpc, "fetch_history",
+        pa.lpc,
+        "fetch_history",
         _mock_pa_ha_history(day_ok, [(2, 0, 41.0), (13, 0, 100.0), (17, 0, 60.0)]),
     )
     row_ok = pa.evaluate_day({"HA_URL": "http://ha.test", "HA_TOKEN": "tok"}, day_ok, db_path=db_file, events=[])
@@ -1067,7 +1089,8 @@ def test_post_analysis_1530_checkpoint_freshness_via_soc_history(tmp_path, monke
     _seed_post_analysis_expectations(db_file, day_stale)
     seed_polls(day_stale, [(2, 0, 41.0, "OK", 0), (14, 0, 88.0, "OK", 0)])
     monkeypatch.setattr(
-        pa.lpc, "fetch_history",
+        pa.lpc,
+        "fetch_history",
         _mock_pa_ha_history(day_stale, [(2, 0, 41.0), (13, 0, 80.0), (14, 0, 88.0)]),
     )
     row_stale = pa.evaluate_day({"HA_URL": "http://ha.test", "HA_TOKEN": "tok"}, day_stale, db_path=db_file, events=[])

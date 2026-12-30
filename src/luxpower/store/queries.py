@@ -80,10 +80,7 @@ def phase2_rows_safe(
     """phase2_rows with a CSV fallback: None means "read the file instead"."""
     expected_ver = _mig.SCHEMA_VERSION if schema_version_expected is None else schema_version_expected
     if not phase2_available(table, path, min_schema_version=min_schema_version):
-        _conn.warn_once(
-            f"db read: {table} not in the store yet (schema v{expected_ver} "
-            "pending); using the CSV"
-        )
+        _conn.warn_once(f"db read: {table} not in the store yet (schema v{expected_ver} pending); using the CSV")
         return None
     return phase2_rows(table, path, min_schema_version=min_schema_version)
 
@@ -380,9 +377,7 @@ def post_analysis_rows(
     """Return all post_analysis rows ordered by day ASC."""
 
     def run(con: sqlite3.Connection) -> list[dict[str, Any]]:
-        has_table = con.execute(
-            "select 1 from sqlite_master where type='table' and name='post_analysis'"
-        ).fetchone()
+        has_table = con.execute("select 1 from sqlite_master where type='table' and name='post_analysis'").fetchone()
         if not has_table:
             return []
         return _conn._rows(con, "select * from post_analysis order by day asc")
@@ -407,9 +402,7 @@ def soc_history_rows(
     )
 
     def run(con: sqlite3.Connection) -> list[dict[str, Any]]:
-        has_table = con.execute(
-            "select 1 from sqlite_master where type='table' and name='soc_history'"
-        ).fetchone()
+        has_table = con.execute("select 1 from sqlite_master where type='table' and name='soc_history'").fetchone()
         if not has_table:
             return []
         if day_text is not None:
@@ -437,9 +430,7 @@ def recent_job_runs(
         return []
 
     def run(con: sqlite3.Connection) -> list[dict[str, Any]]:
-        has_table = con.execute(
-            "select 1 from sqlite_master where type='table' and name='job_runs'"
-        ).fetchone()
+        has_table = con.execute("select 1 from sqlite_master where type='table' and name='job_runs'").fetchone()
         if not has_table:
             return []
         clauses: list[str] = []

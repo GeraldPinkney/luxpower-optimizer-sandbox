@@ -136,14 +136,10 @@ def _validate_allowlist(plan: Mapping[str, Any]) -> set[str]:
     if raw is None:
         return set(_ALLOWLIST_ORDER)
     if not isinstance(raw, (list, tuple, set, frozenset)):
-        raise AllowlistViolationError(
-            f"plan allowlist must be a sequence, got {type(raw).__name__}"
-        )
+        raise AllowlistViolationError(f"plan allowlist must be a sequence, got {type(raw).__name__}")
     disallowed = [cat for cat in raw if cat not in _ALLOWLIST_SET]
     if disallowed:
-        raise AllowlistViolationError(
-            f"plan allowlist contains unapproved categories: {disallowed}"
-        )
+        raise AllowlistViolationError(f"plan allowlist contains unapproved categories: {disallowed}")
     return set(raw)
 
 
@@ -190,18 +186,12 @@ def _coerce_soc_percent(
     if not math.isfinite(numeric):
         raise Stage2ExecutorError(f"{field_name} must be finite, got {value!r}")
     if numeric < minimum:
-        raise SafetyPolicyError(
-            f"refusing {field_name}={numeric}% below safety floor {minimum}%"
-        )
+        raise SafetyPolicyError(f"refusing {field_name}={numeric}% below safety floor {minimum}%")
     if numeric > maximum:
-        raise Stage2ExecutorError(
-            f"{field_name}={numeric}% exceeds maximum {maximum}%"
-        )
+        raise Stage2ExecutorError(f"{field_name}={numeric}% exceeds maximum {maximum}%")
     rounded = int(round(numeric))
     if rounded < minimum:
-        raise SafetyPolicyError(
-            f"refusing rounded {field_name}={rounded}% below safety floor {minimum}%"
-        )
+        raise SafetyPolicyError(f"refusing rounded {field_name}={rounded}% below safety floor {minimum}%")
     return rounded
 
 
@@ -247,9 +237,7 @@ def _desired_targets_pass1(
     if isinstance(anchor_soc, bool) or anchor_soc is None:
         raise Stage2ExecutorError(f"PASS_1_MORNING requires numeric anchor_soc, got {anchor_soc!r}")
     if isinstance(target_soc, bool) or target_soc is None:
-        raise Stage2ExecutorError(
-            f"PASS_1_MORNING requires numeric target_cutoff_soc, got {target_soc!r}"
-        )
+        raise Stage2ExecutorError(f"PASS_1_MORNING requires numeric target_cutoff_soc, got {target_soc!r}")
     try:
         anchor_f = float(anchor_soc)
         target_f = float(target_soc)
@@ -266,12 +254,14 @@ def _desired_targets_pass1(
     if ac_enable:
         if "ac_charge_window" in allowed:
             sh, sm, eh, em = _parse_window(charge_window, field_name="charge_window")
-            targets.extend([
-                ("ac_charge_window", "HOLD_AC_CHARGE_START_HOUR", sh),
-                ("ac_charge_window", "HOLD_AC_CHARGE_START_MINUTE", sm),
-                ("ac_charge_window", "HOLD_AC_CHARGE_END_HOUR", eh),
-                ("ac_charge_window", "HOLD_AC_CHARGE_END_MINUTE", em),
-            ])
+            targets.extend(
+                [
+                    ("ac_charge_window", "HOLD_AC_CHARGE_START_HOUR", sh),
+                    ("ac_charge_window", "HOLD_AC_CHARGE_START_MINUTE", sm),
+                    ("ac_charge_window", "HOLD_AC_CHARGE_END_HOUR", eh),
+                    ("ac_charge_window", "HOLD_AC_CHARGE_END_MINUTE", em),
+                ]
+            )
         if "ac_charge_soc_limit" in allowed:
             soc_limit = _coerce_soc_percent(
                 target_f,
@@ -299,26 +289,18 @@ def _desired_targets_pass2(
         try:
             surplus_kwh = float(raw_surplus)
         except (TypeError, ValueError) as exc:
-            raise Stage2ExecutorError(
-                f"exportable_surplus_kwh must be numeric, got {raw_surplus!r}"
-            ) from exc
+            raise Stage2ExecutorError(f"exportable_surplus_kwh must be numeric, got {raw_surplus!r}") from exc
 
     if "export_worthwhile" in plan:
         raw_worthwhile = plan["export_worthwhile"]
         if not isinstance(raw_worthwhile, bool):
-            raise Stage2ExecutorError(
-                f"export_worthwhile must be boolean, got {raw_worthwhile!r}"
-            )
+            raise Stage2ExecutorError(f"export_worthwhile must be boolean, got {raw_worthwhile!r}")
         export_worthwhile: bool = raw_worthwhile
     else:
         # Backward compatibility for legacy plan artifacts without export_worthwhile (#69).
         export_worthwhile = True
 
-    fd_enable = bool(
-        export_worthwhile
-        and export_window is not None
-        and surplus_kwh > lpo.MIN_EXPORTABLE_KWH
-    )
+    fd_enable = bool(export_worthwhile and export_window is not None and surplus_kwh > lpo.MIN_EXPORTABLE_KWH)
 
     targets: list[tuple[str, str, Any]] = []
     if "forced_discharge_enable" in allowed:
@@ -336,12 +318,14 @@ def _desired_targets_pass2(
             targets.append(("forced_discharge_soc_limit", "HOLD_FORCED_DISCHG_SOC_LIMIT", soc_limit))
         if "forced_discharge_window" in allowed:
             sh, sm, eh, em = _parse_window(export_window, field_name="export_window")
-            targets.extend([
-                ("forced_discharge_window", "HOLD_FORCED_DISCHARGE_START_HOUR", sh),
-                ("forced_discharge_window", "HOLD_FORCED_DISCHARGE_START_MINUTE", sm),
-                ("forced_discharge_window", "HOLD_FORCED_DISCHARGE_END_HOUR", eh),
-                ("forced_discharge_window", "HOLD_FORCED_DISCHARGE_END_MINUTE", em),
-            ])
+            targets.extend(
+                [
+                    ("forced_discharge_window", "HOLD_FORCED_DISCHARGE_START_HOUR", sh),
+                    ("forced_discharge_window", "HOLD_FORCED_DISCHARGE_START_MINUTE", sm),
+                    ("forced_discharge_window", "HOLD_FORCED_DISCHARGE_END_HOUR", eh),
+                    ("forced_discharge_window", "HOLD_FORCED_DISCHARGE_END_MINUTE", em),
+                ]
+            )
 
     return targets
 
@@ -375,13 +359,9 @@ def build_change_set(
 
     for category, param, target_value in desired:
         if category not in _ALLOWLIST_SET or param not in CATEGORY_PARAMETERS.get(category, ()):
-            raise AllowlistViolationError(
-                f"refusing unallowlisted target {category!r} -> {param!r}"
-            )
+            raise AllowlistViolationError(f"refusing unallowlisted target {category!r} -> {param!r}")
         if param not in params or params[param] is None:
-            raise MissingParameterError(
-                f"required parameter {param!r} (category {category!r}) missing from snapshot"
-            )
+            raise MissingParameterError(f"required parameter {param!r} (category {category!r}) missing from snapshot")
         current_value = params[param]
         is_changed = not _values_equal(param, current_value, target_value)
         entry = ParameterChange(

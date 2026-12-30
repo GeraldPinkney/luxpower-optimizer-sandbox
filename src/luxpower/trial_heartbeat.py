@@ -92,8 +92,7 @@ STATE_ONLY_KEYS = ("pass_missing", "known_fault")
 
 STALE_HOURS = 2.0
 # When each pass should already have written a row, as local time.
-EXPECTED_PASSES = (("PASS_1_MORNING", datetime.time(4, 0)),
-                   ("PASS_2_EVENING", datetime.time(17, 0)))
+EXPECTED_PASSES = (("PASS_1_MORNING", datetime.time(4, 0)), ("PASS_2_EVENING", datetime.time(17, 0)))
 # The trial day rolls over at 02:00 local, not at midnight: Pass 1 for a day
 # starts at 02:00, so a 00:30 run is still looking at the previous day.
 DAY_START = datetime.time(2, 0)
@@ -212,10 +211,12 @@ def _earlier_from_state(raw):
         count = 0
     if count <= 0:
         return {}
-    return {"count": count,
-            "first": str(raw.get("first") or ""),
-            "last": str(raw.get("last") or ""),
-            "names": sorted({str(n) for n in (raw.get("names") or []) if str(n)})}
+    return {
+        "count": count,
+        "first": str(raw.get("first") or ""),
+        "last": str(raw.get("last") or ""),
+        "names": sorted({str(n) for n in (raw.get("names") or []) if str(n)}),
+    }
 
 
 def tracked_misses(state, now):
@@ -246,11 +247,13 @@ def tracked_misses(state, now):
     passes, err = read_passes(alerted_day)
     if err:
         # No CSV to reason from: treat the old alert as unverified, not resolved.
-        earlier = {"count": 1, "first": str(alerted_day), "last": str(alerted_day),
-                   "names": []}
+        earlier = {"count": 1, "first": str(alerted_day), "last": str(alerted_day), "names": []}
         return rows, earlier
-    names = [name for name, after in EXPECTED_PASSES
-             if alerted_at >= due_at(alerted_day, after, alerted_at) and name not in passes]
+    names = [
+        name
+        for name, after in EXPECTED_PASSES
+        if alerted_at >= due_at(alerted_day, after, alerted_at) and name not in passes
+    ]
     if names:
         rows[alerted_day] = names
     return rows, earlier
@@ -274,7 +277,7 @@ def review_misses(rows, earlier, day, passes_today, now):
         else:
             present, err = read_passes(d)
             if err:
-                continue                       # cannot verify: keep the miss
+                continue  # cannot verify: keep the miss
         keep = [n for n in rows[d] if n not in present]
         if keep:
             rows[d] = keep
@@ -308,8 +311,7 @@ def unresolved_notice(earlier):
     if earlier.get("last") and earlier["last"] != span:
         span = f"{span} to {earlier['last']}"
     return [
-        f"TRIAL HEARTBEAT [pass_missing_unresolved]: earlier missing pass "
-        f"records need verification ({names}; {span})",
+        f"TRIAL HEARTBEAT [pass_missing_unresolved]: earlier missing pass records need verification ({names}; {span})",
         "no pass row is missing for the current operating day, so the current "
         "check is clear - but the earlier row(s) are not verified since "
         "their recheck window ended",
@@ -343,11 +345,7 @@ def paused_optimizer_jobs(path, override_path=None):
         out = []
         for job in jobs:
             name = str(job.get("name") or job.get("id") or "")
-            is_trial_job = (
-                job.get("tier") == 4
-                or "optimizer" in name.lower()
-                or "trial log" in name.lower()
-            )
+            is_trial_job = job.get("tier") == 4 or "optimizer" in name.lower() or "trial log" in name.lower()
             if not is_trial_job:
                 continue
             if not job.get("enabled", True) or job.get("state") == "paused":
@@ -380,12 +378,14 @@ def soc_state(env, entity=SOC_ENTITY):
     token = env.get("HA_TOKEN")
     if not base or not token:
         return None, None, "HA_URL/HA_TOKEN not configured"
-    req = urllib.request.Request(f"{base}/api/states/{entity}",  # noqa: S310  # http/https URL from config or fixed endpoint
-                                 headers={"Authorization": f"Bearer {token}"})
+    req = urllib.request.Request(  # noqa: S310  # http/https URL from config or fixed endpoint
+        f"{base}/api/states/{entity}",
+        headers={"Authorization": f"Bearer {token}"},
+    )
     try:
         with urllib.request.urlopen(req, timeout=15) as res:  # noqa: S310  # http/https URL from config or fixed endpoint
             payload = json.loads(res.read().decode("utf-8"))
-    except Exception as exc:                          # noqa: BLE001 - reported, not raised
+    except Exception as exc:  # noqa: BLE001 - reported, not raised
         return None, None, f"cannot read {entity}: {exc}"
     last = payload.get("last_reported") or payload.get("last_changed") or payload.get("last_updated")
     age = None
@@ -408,7 +408,7 @@ def sync_age_hours(now, db_path=None):
     """Hours since `sync_state.last_good_at` in SQLite, or None if unavailable (#81)."""
     try:
         sync = ldb.sync_state(path=db_path) or {}
-    except Exception:                                 # noqa: BLE001 - falls back to HA timestamp
+    except Exception:  # noqa: BLE001 - falls back to HA timestamp
         return None
     raw = sync.get("last_good_at")
     if not raw:
@@ -424,7 +424,7 @@ def bms_held_state(env, *, db_path=None, day=None):
     """Return (is_held, reason) from `soc_history.is_held` and HA `battery_comms` (#81)."""
     try:
         rows = ldb.soc_history_rows(operating_day=day, path=db_path)
-    except Exception:                                 # noqa: BLE001 - best-effort check
+    except Exception:  # noqa: BLE001 - best-effort check
         rows = []
     if rows:
         latest = rows[-1]
@@ -442,7 +442,7 @@ def bms_held_state(env, *, db_path=None, day=None):
         try:
             with urllib.request.urlopen(req, timeout=15) as res:  # noqa: S310  # http/https URL from config or fixed endpoint
                 payload = json.loads(res.read().decode("utf-8"))
-        except Exception:                             # noqa: BLE001 - optional HA sensor
+        except Exception:  # noqa: BLE001 - optional HA sensor
             payload = None
         if isinstance(payload, dict):
             state_txt = str(payload.get("state") or "").strip().lower()
@@ -464,10 +464,13 @@ def fault_state_from_events(active, now):
         if not code:
             code = str(e.get("key") or "").split("|", 1)[0].strip()
         if code in KNOWN_FAULT_CODES:
-            return {"open": True, "code": code,
-                    "message": str(e.get("message") or "").strip(),
-                    "start": str(e.get("start") or "").strip(),
-                    "observed_at": stamp}
+            return {
+                "open": True,
+                "code": code,
+                "message": str(e.get("message") or "").strip(),
+                "start": str(e.get("start") or "").strip(),
+                "observed_at": stamp,
+            }
     return {"open": False, "code": "", "message": "", "start": "", "observed_at": stamp}
 
 
@@ -475,7 +478,7 @@ def read_fault_state(reader, now):
     """(state, events, error). state and events are None when the portal was unreadable."""
     try:
         events = reader()
-    except Exception as exc:                      # noqa: BLE001 - reported, not raised
+    except Exception as exc:  # noqa: BLE001 - reported, not raised
         return None, None, f"cannot read portal events: {type(exc).__name__}: {exc}"
     if events is None:
         return None, None, "portal event read returned nothing"
@@ -517,13 +520,24 @@ def cleared_notice(previous):
     """One line for the open -> closed transition, with the evidence for it."""
     code = previous.get("code") or "known fault"
     start = previous.get("start") or "unknown start"
-    return ("TRIAL HEARTBEAT: known fault cleared - "
-            f"{code} since {start} is no longer active on the portal, "
-            "normal alerting resumed")
+    return (
+        "TRIAL HEARTBEAT: known fault cleared - "
+        f"{code} since {start} is no longer active on the portal, "
+        "normal alerting resumed"
+    )
 
 
-def check(now=None, env=None, paths=None, soc_reader=None, data_dir=None, jobs_file=None,
-          fault_reader=None, use_state=True, bms_reader=None):
+def check(
+    now=None,
+    env=None,
+    paths=None,
+    soc_reader=None,
+    data_dir=None,
+    jobs_file=None,
+    fault_reader=None,
+    use_state=True,
+    bms_reader=None,
+):
     """Return (alert_lines, conditions, state). The SoC and portal reads hit the network."""
     now = _as_london(now) if now is not None else datetime.datetime.now(lpc.LONDON_TZ)
     env = env if env is not None else load_ha_env()
@@ -538,19 +552,23 @@ def check(now=None, env=None, paths=None, soc_reader=None, data_dir=None, jobs_f
     # date needs no re-declaration. A failed read may reuse the last fresh
     # observation for FAULT_STATE_HOURS; past that, suppression stops and the
     # failure is reported rather than being allowed to keep the alerts quiet.
-    fresh, faults_live, fault_err = read_fault_state(
-        fault_reader or luxpower_watch.portal_active_events, now)
+    fresh, faults_live, fault_err = read_fault_state(fault_reader or luxpower_watch.portal_active_events, now)
     fault = fresh if fresh is not None else cached_fault(state, now)
     if fresh is not None:
         state["known_fault"] = fresh
     outage_open = bool(fault and fault.get("open"))
     suppressed = set(OUTAGE_SUPPRESSED) if outage_open else set()
     if fault_err and fault is None:
-        conditions.append(("fault_state_unreadable", [
-            fault_err,
-            "suppression is not applied: a portal read that cannot be verified must not "
-            "silence the expected-state alerts",
-        ]))
+        conditions.append(
+            (
+                "fault_state_unreadable",
+                [
+                    fault_err,
+                    "suppression is not applied: a portal read that cannot be verified must not "
+                    "silence the expected-state alerts",
+                ],
+            )
+        )
 
     lines = []
     # The transition is only claimable from a fresh read - a failed one proves nothing.
@@ -561,9 +579,15 @@ def check(now=None, env=None, paths=None, soc_reader=None, data_dir=None, jobs_f
     if job_err:
         conditions.append(("jobs_unreadable", [job_err]))
     elif paused:
-        conditions.append(("jobs_paused", [
-            "paused optimizer job(s): " + ", ".join(paused),
-            "the trial is not accruing days while these are paused"]))
+        conditions.append(
+            (
+                "jobs_paused",
+                [
+                    "paused optimizer job(s): " + ", ".join(paused),
+                    "the trial is not accruing days while these are paused",
+                ],
+            )
+        )
 
     day = operating_day(now)
     rows, earlier = {}, {}
@@ -584,18 +608,18 @@ def check(now=None, env=None, paths=None, soc_reader=None, data_dir=None, jobs_f
         rows, earlier = tracked_misses(state, now)
         passes_today, hist_err = read_passes(day)
         if not hist_err:
-            rows, earlier, current = review_misses(
-                rows, earlier, day, passes_today, now)
+            rows, earlier, current = review_misses(rows, earlier, day, passes_today, now)
 
     if hist_err:
         # never suppressed: a missing data path is a surprise even mid-outage
-        conditions.append(("history_unreadable", [
-            hist_err, f"data dir in use: {paths['data_dir']}"]))
+        conditions.append(("history_unreadable", [hist_err, f"data dir in use: {paths['data_dir']}"]))
     elif rows:
         msgs = [miss_line(d, name) for d in sorted(rows) for name in rows[d]]
         if not current:
-            msgs.append("no pass row is missing for the current operating day, but "
-                        "the row(s) above were not verified and are still absent")
+            msgs.append(
+                "no pass row is missing for the current operating day, but "
+                "the row(s) above were not verified and are still absent"
+            )
         conditions.append(("pass_missing", msgs))
     elif current:
         conditions.append(("pass_missing", [miss_line(d, name) for d, name, _ in current]))
@@ -613,24 +637,35 @@ def check(now=None, env=None, paths=None, soc_reader=None, data_dir=None, jobs_f
     elif value is None:
         conditions.append(("soc_unreadable", [f"{SOC_ENTITY} has no numeric state"]))
     elif age is not None and age > STALE_HOURS:
-        conditions.append(("soc_stale", [
-            f"sync telemetry stale for {age:.1f}h "
-            f"(currently {value:.0f}%, alert threshold {STALE_HOURS:.0f}h)",
-            "no fresh telemetry poll has landed; check ha_sync or the portal/HA link"]))
+        conditions.append(
+            (
+                "soc_stale",
+                [
+                    f"sync telemetry stale for {age:.1f}h (currently {value:.0f}%, alert threshold {STALE_HOURS:.0f}h)",
+                    "no fresh telemetry poll has landed; check ha_sync or the portal/HA link",
+                ],
+            )
+        )
     elif bms_held:
-        conditions.append(("soc_stale", [
-            f"battery SoC is held / BMS comms failed (currently {value:.0f}%): {bms_reason}",
-            "sync telemetry is polling, but the BMS link is reporting held/frozen SoC"]))
+        conditions.append(
+            (
+                "soc_stale",
+                [
+                    f"battery SoC is held / BMS comms failed (currently {value:.0f}%): {bms_reason}",
+                    "sync telemetry is polling, but the BMS link is reporting held/frozen SoC",
+                ],
+            )
+        )
 
     faults = fault_context(faults_live)
 
     for key, msgs in conditions:
         expected = key in suppressed
         if expected:
-            state.pop(key, None)      # expected while the fault is open: keep no alert history
+            state.pop(key, None)  # expected while the fault is open: keep no alert history
             continue
         if state.get(key):
-            continue                                   # already alerted
+            continue  # already alerted
         state[key] = now.isoformat(timespec="seconds")
         lines.append(f"TRIAL HEARTBEAT [{key}]: " + msgs[0])
         lines.extend("  " + m for m in msgs[1:])
@@ -639,7 +674,7 @@ def check(now=None, env=None, paths=None, soc_reader=None, data_dir=None, jobs_f
     active_keys = {k for k, _ in conditions if k not in suppressed}
     for key in list(state.keys()):
         if key in META_KEYS or key in STATE_ONLY_KEYS:
-            continue            # handled below: needs row evidence, not absence
+            continue  # handled below: needs row evidence, not absence
         if key not in active_keys:
             lines.append(f"TRIAL HEARTBEAT: recovered - {key}")
             del state[key]
@@ -656,8 +691,7 @@ def check(now=None, env=None, paths=None, soc_reader=None, data_dir=None, jobs_f
         elif hist_err and state.get("pass_missing"):
             # The CSV cannot be read, so nothing about the open alert can be
             # verified: keep it carried rather than calling it recovered.
-            state["pass_missing_earlier"] = earlier or {
-                "count": 1, "first": "", "last": "", "names": []}
+            state["pass_missing_earlier"] = earlier or {"count": 1, "first": "", "last": "", "names": []}
         elif earlier:
             if passes_today:
                 lines.extend(unresolved_notice(earlier))
@@ -679,8 +713,9 @@ def offline_fault_reader():
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--no-state", action="store_true", help="report without reading/writing state")
-    ap.add_argument("--offline", action="store_true",
-                    help="skip the portal read; known-fault state is unavailable (testing)")
+    ap.add_argument(
+        "--offline", action="store_true", help="skip the portal read; known-fault state is unavailable (testing)"
+    )
     ap.add_argument("--now", help="ISO timestamp to evaluate against (testing)")
     ap.add_argument("--data-dir", help=f"data root (default {_cfg.DEFAULT_DATA_DIR})")
     ap.add_argument("--jobs-file", help=f"schedule manifest (default {CANONICAL_JOBS})")
@@ -690,9 +725,9 @@ def main(argv=None):
     now = datetime.datetime.fromisoformat(args.now) if args.now else None
     paths = resolve_paths(args.data_dir, args.jobs_file, args.override_file)
     before = None if args.no_state else load_state()
-    lines, _, state = check(now=now, paths=paths,
-                            fault_reader=offline_fault_reader if args.offline else None,
-                            use_state=not args.no_state)
+    lines, _, state = check(
+        now=now, paths=paths, fault_reader=offline_fault_reader if args.offline else None, use_state=not args.no_state
+    )
     # Save when the state changed, not only when something was printed: a run
     # that is silent because the alert was already delivered still has to
     # persist the dated miss evidence the next run will re-check.
@@ -700,7 +735,5 @@ def main(argv=None):
         save_state(state)
     if lines:
         print("\n".join(lines))
-    lpc.log_event("WARNING" if lines else "INFO", "heartbeat_run",
-                  alerts=len(lines) or None)
+    lpc.log_event("WARNING" if lines else "INFO", "heartbeat_run", alerts=len(lines) or None)
     return 0
-

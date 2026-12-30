@@ -111,7 +111,15 @@ def test_all_six_endpoints_get_and_head_and_readonly_proof(tmp_path, monkeypatch
     log_file.write_text(
         "\n".join(
             [
-                json.dumps({"ts": "2026-11-29T08:50:00Z", "level": "INFO", "script": "ha_sync", "event": "sync_run", "soc": 62.0}),
+                json.dumps(
+                    {
+                        "ts": "2026-11-29T08:50:00Z",
+                        "level": "INFO",
+                        "script": "ha_sync",
+                        "event": "sync_run",
+                        "soc": 62.0,
+                    }
+                ),
                 "{corrupt log line",
                 json.dumps({"ts": "2026-11-29T08:55:00Z", "level": "WARNING", "script": "watch", "event": "warn_test"}),
                 json.dumps({"ts": "2026-11-29T08:58:00Z", "level": "ERROR", "script": "charts", "event": "err_test"}),
@@ -339,9 +347,8 @@ def test_cli_port_validation_and_sigterm_shutdown(tmp_path):
                 proc.stderr.close()
 
 
-
-
 # --- Issue #17: Comprehensive status_server coverage hardening -------------------
+
 
 def test_status_server_error_degraded_and_main_lifecycle(tmp_path, monkeypatch):
     from luxpower import status_server as ss
@@ -406,6 +413,7 @@ def test_status_server_error_degraded_and_main_lifecycle(tmp_path, monkeypatch):
 
 # --- Issue #89: backward chunked tail reading & bounded concurrency -------------
 
+
 def test_logs_and_alerts_tail_backwards_with_parity_utf8_and_early_stop(tmp_path, monkeypatch):
     """#89: backward chunked reads match full scan on dense/sparse/UTF-8 and stop early."""
     import builtins
@@ -421,12 +429,14 @@ def test_logs_and_alerts_tail_backwards_with_parity_utf8_and_early_stop(tmp_path
     for i in range(1500):
         lvl = "ERROR" if i == 1495 else "INFO"
         lines.append(
-            json.dumps({
-                "ts": f"2026-11-20T01:{i // 60:02d}:{i % 60:02d}Z",
-                "level": lvl,
-                "event": f"ev_{i}",
-                "pad": "£°" + ("x" * 90),
-            })
+            json.dumps(
+                {
+                    "ts": f"2026-11-20T01:{i // 60:02d}:{i % 60:02d}Z",
+                    "level": lvl,
+                    "event": f"ev_{i}",
+                    "pad": "£°" + ("x" * 90),
+                }
+            )
         )
     raw_bytes = ("\r\n".join(lines)).encode("utf-8")  # intentionally no trailing newline
     log_file.write_bytes(raw_bytes)
@@ -483,12 +493,14 @@ def test_logs_and_alerts_tail_backwards_with_parity_utf8_and_early_stop(tmp_path
     ]
     for i in range(1200):
         alert_lines.append(
-            json.dumps({
-                "ts": f"2026-11-20T{(i // 3600):02d}:{(i // 60) % 60:02d}:{i % 60:02d}Z",
-                "severity": "INFO",
-                "source": "s",
-                "message": f"a_{i} £ " + ("y" * 90),
-            })
+            json.dumps(
+                {
+                    "ts": f"2026-11-20T{(i // 3600):02d}:{(i // 60) % 60:02d}:{i % 60:02d}Z",
+                    "severity": "INFO",
+                    "source": "s",
+                    "message": f"a_{i} £ " + ("y" * 90),
+                }
+            )
         )
     alerts_bytes = ("\n".join(alert_lines) + "\n").encode("utf-8")
     alerts_file.write_bytes(alerts_bytes)
@@ -567,6 +579,7 @@ def test_status_server_bounds_concurrency_and_returns_503_when_saturated(monkeyp
 
 # --- Issue #111: reject future last_good_at in /health --------------------------
 
+
 def test_health_rejects_future_last_good_at_beyond_tolerance_and_allows_minor_skew(tmp_path):
     """#111: last_good_at > 2m in the future returns 503; minor NTP skew (<=2m) stays 200."""
     from luxpower import db as ldb
@@ -582,24 +595,32 @@ def test_health_rejects_future_last_good_at_beyond_tolerance_and_allows_minor_sk
     now = dt.datetime(2026, 11, 20, 12, 0, tzinfo=dt.UTC)
 
     # 5 minutes in the future -> 503 unhealthy
-    ldb.write("sync_state", {
-        "last_good_at": (now + dt.timedelta(minutes=5)).isoformat(),
-        "last_good_soc": 60.0,
-        "consecutive_rejections": 0,
-        "alert_sent": False,
-    }, path=db_file)
+    ldb.write(
+        "sync_state",
+        {
+            "last_good_at": (now + dt.timedelta(minutes=5)).isoformat(),
+            "last_good_soc": 60.0,
+            "consecutive_rejections": 0,
+            "alert_sent": False,
+        },
+        path=db_file,
+    )
     code_fut, body_fut = ss.health_payload(db_path=db_file, now=now)
     assert code_fut == 503
     assert body_fut["ok"] is False
     assert any("future" in r.lower() for r in body_fut["reasons"])
 
     # 1 minute in the future (within 2m NTP skew tolerance) -> 200 healthy
-    ldb.write("sync_state", {
-        "last_good_at": (now + dt.timedelta(minutes=1)).isoformat(),
-        "last_good_soc": 60.0,
-        "consecutive_rejections": 0,
-        "alert_sent": False,
-    }, path=db_file)
+    ldb.write(
+        "sync_state",
+        {
+            "last_good_at": (now + dt.timedelta(minutes=1)).isoformat(),
+            "last_good_soc": 60.0,
+            "consecutive_rejections": 0,
+            "alert_sent": False,
+        },
+        path=db_file,
+    )
     code_skew, body_skew = ss.health_payload(db_path=db_file, now=now)
     assert code_skew == 200
     assert body_skew["ok"] is True
@@ -628,4 +649,3 @@ def test_trial_and_logs_return_503_on_read_errors(tmp_path, monkeypatch):
     assert code_l == 503
     assert "error" in body_l
     assert "/secret/path" not in body_l["error"]
-

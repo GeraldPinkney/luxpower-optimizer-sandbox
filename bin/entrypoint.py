@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Container entry point: fail-loud DB gate, process supervisor, and operational subcommands."""
+
 import pathlib
 import sys
 

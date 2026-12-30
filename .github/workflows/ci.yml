@@ -46,6 +46,9 @@ jobs:
       - name: Lint (ruff)
         run: uv run ruff check src tests bin .agents/hooks
 
+      - name: Format check (ruff)
+        run: uv run ruff format --check src tests bin .agents/hooks
+
       - name: Type check (mypy)
         run: uv run mypy src/luxpower
 
