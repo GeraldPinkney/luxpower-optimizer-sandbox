@@ -9,7 +9,10 @@ import os
 import sqlite3
 import subprocess
 import sys
+import time
 from pathlib import Path
+
+import pytest
 
 from luxpower import db as ldb
 
@@ -64,6 +67,39 @@ def _connect_inspect(path: str, *, readonly: bool = True) -> sqlite3.Connection:
     return ldb.connect(path)
 
 
+def _wait_for_wal_recovery(
+    path: str,
+    *,
+    max_attempts: int = 20,
+    delay_s: float = 0.05,
+    connect_fn=None,
+    sleep_fn=time.sleep,
+) -> int:
+    """Retry transient post-kill WAL recovery errors on Windows (`disk I/O error`).
+
+    After `TerminateProcess` on Windows, OS/filter handles on `-wal`/`-shm` can
+    linger briefly and cause an immediate read-write open to raise
+    `sqlite3.OperationalError: disk I/O error` before SQLite can recover the WAL.
+    """
+    opener = ldb.connect if connect_fn is None else connect_fn
+    attempts = max(1, int(max_attempts))
+    for attempt in range(1, attempts + 1):
+        con = None
+        try:
+            con = opener(path)
+            return int(con.execute("pragma user_version").fetchone()[0])
+        except sqlite3.OperationalError as exc:
+            msg = str(exc).lower()
+            transient = "disk i/o error" in msg or "database is locked" in msg
+            if not transient or attempt == attempts:
+                raise
+            sleep_fn(delay_s)
+        finally:
+            if con is not None:
+                con.close()
+    raise AssertionError("unreachable")
+
+
 def _version(path, *, readonly: bool = True):
     con = _connect_inspect(path, readonly=readonly)
     try:
@@ -103,8 +139,6 @@ def test_migrate_brings_a_v3_store_forward(tmp_path):
     assert res.returncode == 0, res.stderr
     assert _version(path) == ldb.SCHEMA_VERSION
 
-
-import pytest  # noqa: E402
 
 
 @pytest.mark.parametrize("start_version", [2, 3, 4, 5, 6, 7])
@@ -291,6 +325,8 @@ db.migrate_v4(con)
                 stream.close()
     # After TerminateProcess/SIGKILL mid-write, the WAL is hot and requires a
     # read-write open to perform SQLite WAL crash recovery before ?mode=ro reads.
+    # Use bounded retry for transient Windows handle-release `disk I/O error` (#191).
+    assert _wait_for_wal_recovery(path) == 3
     assert _version(path, readonly=False) == 3
     assert _view_columns(path, readonly=False) == []
     res = _run('migrate', '--db', path)
@@ -299,6 +335,59 @@ db.migrate_v4(con)
     rows = ldb.history_rows(path)
     assert len(rows) == 1 and rows[0]['physical_soc'] == 68
     assert rows[0]['expected_soc_1530'] is None
+
+
+def test_wait_for_wal_recovery_retries_transient_disk_io_error_and_closes_handles(tmp_path):
+    """#191: transient disk I/O error is retried cleanly; non-transient errors fail fast."""
+    path = _store_at(tmp_path, 3)
+    calls = []
+    sleeps = []
+    closed = []
+
+    class _FakeCon:
+        def __init__(self, fail_exc):
+            self._fail_exc = fail_exc
+
+        def execute(self, _sql):
+            if self._fail_exc is not None:
+                raise self._fail_exc
+            return type("_Cur", (), {"fetchone": staticmethod(lambda: (3,))})()
+
+        def close(self):
+            closed.append(True)
+
+    def flaky_connect(_p):
+        calls.append(1)
+        if len(calls) < 3:
+            return _FakeCon(sqlite3.OperationalError("disk I/O error"))
+        return _FakeCon(None)
+
+    assert _wait_for_wal_recovery(
+        path,
+        max_attempts=5,
+        delay_s=0.01,
+        connect_fn=flaky_connect,
+        sleep_fn=sleeps.append,
+    ) == 3
+    assert len(calls) == 3
+    assert sleeps == [0.01, 0.01]
+    assert len(closed) == 3
+
+    fatal_calls = []
+
+    def fatal_connect(_p):
+        fatal_calls.append(1)
+        raise sqlite3.OperationalError("database disk image is malformed")
+
+    with pytest.raises(sqlite3.OperationalError, match="malformed"):
+        _wait_for_wal_recovery(
+            path,
+            max_attempts=5,
+            delay_s=0.01,
+            connect_fn=fatal_connect,
+            sleep_fn=sleeps.append,
+        )
+    assert len(fatal_calls) == 1
 
 
 def test_the_cli_rejects_an_unknown_action(tmp_path):
