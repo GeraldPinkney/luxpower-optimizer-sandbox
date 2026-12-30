@@ -270,3 +270,83 @@ def test_malformed_capture_row_does_not_block_future_capture(tmp_path):
     assert 'invalid capture' in output.lower()
     assert '2026-11-11' in output
     assert len(shadow._read(shadow.CAPTURE_CSV)) == 2
+
+
+def test_run_retries_transient_capture_error_and_writes_target_day():
+    """#194: transient URLError/TimeoutError on capture_day recovers on retry with backoff."""
+    import urllib.error
+
+    now = datetime.datetime(2026, 11, 10, 9, tzinfo=datetime.UTC)
+    attempts = []
+    sleeps = []
+
+    def flaky_openmeteo(d):
+        attempts.append(d)
+        if len(attempts) == 1:
+            raise urllib.error.URLError(TimeoutError("The handshake operation timed out"))
+        return {x.isoformat(): 0.1 for x in shadow.operating_slots(d)}
+
+    output = shadow.run(
+        now=now,
+        env={'HA_URL': 'http://ha', 'HA_TOKEN': 'dummy'},
+        openmeteo_fn=flaky_openmeteo,
+        solar_fn=lambda _e, d: {x.isoformat(): 0.2 for x in shadow.operating_slots(d)},
+        capture_attempts=3,
+        retry_backoff_s=(2.0, 5.0),
+        sleep=sleeps.append,
+    )
+    assert len(attempts) == 2
+    assert sleeps == [2.0]
+    assert '2026-11-11' in output
+    rows = shadow._read(shadow.CAPTURE_CSV)
+    assert [r['operating_day'] for r in rows] == ['2026-11-11']
+
+
+def test_run_fails_fast_on_non_transient_capture_error():
+    """#194: non-transient ValueError/RuntimeError/HTTP 403 must not retry."""
+    import urllib.error
+
+    now = datetime.datetime(2026, 11, 10, 9, tzinfo=datetime.UTC)
+    calls = []
+    sleeps = []
+
+    def bad_http(_d):
+        calls.append(1)
+        raise urllib.error.HTTPError('https://api.open-meteo.com', 403, 'Forbidden', {}, None)
+
+    with pytest.raises(urllib.error.HTTPError):
+        shadow.run(
+            now=now,
+            env={'HA_URL': 'http://ha', 'HA_TOKEN': 'dummy'},
+            openmeteo_fn=bad_http,
+            solar_fn=lambda _e, d: {x.isoformat(): 0.2 for x in shadow.operating_slots(d)},
+            capture_attempts=3,
+            retry_backoff_s=(2.0, 5.0),
+            sleep=sleeps.append,
+        )
+    assert len(calls) == 1
+    assert sleeps == []
+
+
+def test_run_raises_after_exhausting_transient_retries():
+    """#194: exhausted transient retries raise so shadow_forecast exits non-zero."""
+    now = datetime.datetime(2026, 11, 10, 9, tzinfo=datetime.UTC)
+    calls = []
+    sleeps = []
+
+    def always_timeout(_d):
+        calls.append(1)
+        raise TimeoutError('handshake timed out')
+
+    with pytest.raises(TimeoutError):
+        shadow.run(
+            now=now,
+            env={'HA_URL': 'http://ha', 'HA_TOKEN': 'dummy'},
+            openmeteo_fn=always_timeout,
+            solar_fn=lambda _e, d: {x.isoformat(): 0.2 for x in shadow.operating_slots(d)},
+            capture_attempts=3,
+            retry_backoff_s=(2.0, 5.0),
+            sleep=sleeps.append,
+        )
+    assert len(calls) == 3
+    assert sleeps == [2.0, 5.0]

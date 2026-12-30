@@ -15,6 +15,8 @@ import json
 import math
 import os
 import statistics
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections import Counter
@@ -562,8 +564,60 @@ def score_day(day, env, captures=None, scores=None, history_fn=None, dry_run=Fal
 SOLAR_POWER_ENTITY = 'sensor.luxpower_solar_power'
 
 
+TRANSIENT_HTTP_CODES = frozenset({408, 425, 429, 500, 502, 503, 504, 522, 524})
+DEFAULT_CAPTURE_ATTEMPTS = 3
+DEFAULT_RETRY_BACKOFF_S = (2.0, 5.0)
+
+
+def _is_transient_capture_error(exc):
+    """Return True for transient network/TLS/HTTP failures worth retrying in-run."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code in TRANSIENT_HTTP_CODES
+    if isinstance(exc, urllib.error.URLError):
+        return True
+    return isinstance(exc, (TimeoutError, ConnectionError))
+
+
+def _capture_day_with_retry(
+    target_day,
+    env,
+    captures,
+    score_rows,
+    openmeteo_fn,
+    solar_fn,
+    dry_run,
+    *,
+    attempts=DEFAULT_CAPTURE_ATTEMPTS,
+    backoff_s=DEFAULT_RETRY_BACKOFF_S,
+    sleep=time.sleep,
+):
+    """Call `capture_day` with bounded retry/backoff for transient transport failures."""
+    max_attempts = max(1, int(attempts))
+    delays = tuple(backoff_s)
+    for attempt in range(1, max_attempts + 1):
+        try:
+            return capture_day(target_day, env, captures, score_rows, openmeteo_fn, solar_fn, dry_run)
+        except Exception as exc:
+            if not _is_transient_capture_error(exc) or attempt == max_attempts:
+                raise
+            delay = delays[min(attempt - 1, len(delays) - 1)] if delays else 0.0
+            lpc.log_event(
+                'WARNING',
+                'live_shadow_capture_retry',
+                operating_day=target_day.isoformat(),
+                attempt=attempt,
+                max_attempts=max_attempts,
+                backoff_s=delay,
+                error=f'{type(exc).__name__}: {exc}',
+            )
+            if delay > 0:
+                sleep(delay)
+    return None
+
+
 def run(now=None, env=None, openmeteo_fn=None, solar_fn=None, history_fn=None,
-        dry_run=False):
+        dry_run=False, *, capture_attempts=DEFAULT_CAPTURE_ATTEMPTS,
+        retry_backoff_s=DEFAULT_RETRY_BACKOFF_S, sleep=time.sleep):
     now = now or dt.datetime.now(LOCAL_TZ)
     if now.tzinfo is None:
         raise ValueError('now must carry an explicit timezone')
@@ -605,8 +659,18 @@ def run(now=None, env=None, openmeteo_fn=None, solar_fn=None, history_fn=None,
                 score_rows.append(result)
     today = now.astimezone(LOCAL_TZ).date()
     target_day = today + dt.timedelta(days=1)
-    captured = capture_day(target_day, env, captures, score_rows, openmeteo_fn,
-                           solar_fn, dry_run)
+    captured = _capture_day_with_retry(
+        target_day,
+        env,
+        captures,
+        score_rows,
+        openmeteo_fn,
+        solar_fn,
+        dry_run,
+        attempts=capture_attempts,
+        backoff_s=retry_backoff_s,
+        sleep=sleep,
+    )
     lines = warnings[:]
     if scored:
         for row in scored:

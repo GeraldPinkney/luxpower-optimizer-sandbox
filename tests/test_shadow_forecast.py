@@ -184,11 +184,19 @@ def test_the_scheduled_run_includes_the_live_comparison(scheduled, monkeypatch, 
     assert "LIVE OPENMETEO SHADOW" in out, "live comparison is included in scheduled output"
 
 
-def test_a_live_shadow_failure_does_not_fail_the_job(scheduled, monkeypatch, capsys):
+def test_a_live_shadow_failure_fails_the_job(scheduled, monkeypatch, capsys):
+    primary_calls = []
+    events = []
+    monkeypatch.setattr(sf, "capture", lambda *a, **k: primary_calls.append("capture"))
+    monkeypatch.setattr(sf, "score_pending", lambda *a, **k: primary_calls.append("score") or [])
+    monkeypatch.setattr(sf.lpc, "log_event", lambda lvl, ev, **kw: events.append((lvl, ev, kw)))
+
     def boom(*a, **k):
         raise RuntimeError("forecast unavailable")
     monkeypatch.setattr(live_shadow, "run", boom)
     rc = sf.main([])
     out = capsys.readouterr().out
-    assert rc == 0, "live shadow failure does not fail existing shadow job"
+    assert primary_calls == ["capture", "score"], "primary shadow capture/score still ran"
+    assert rc == 1, "live shadow failure fails the job so job_runs/alerts record it"
     assert "LIVE SHADOW FAILED" in out, "live shadow failure is distinctly reported"
+    assert any(lvl == "ERROR" and ev == "live_shadow_failed" for lvl, ev, _ in events)
