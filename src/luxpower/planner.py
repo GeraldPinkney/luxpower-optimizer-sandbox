@@ -75,6 +75,7 @@ MIN_EXPORTABLE_KWH: float = 0.5  # below this, exporting is not worth attempting
 # and the trial scoring read it to know whether an expectation was anchored on the
 # observed physical SoC or on the simulated twin state.
 ANCHOR_SOURCE_PHYSICAL: str = "physical"
+ANCHOR_SOURCE_ESTIMATED_BMS_DOWN: str = "estimated_bms_down"
 
 # Operating windows and local timezone
 OFFPEAK_WINDOW: tuple[int, int] = (2, 5)
@@ -879,13 +880,14 @@ def build_plan_artifact(
     """Construct the machine-readable plan artifact shared across Pass 1 and Pass 2."""
     op_day = ctx["operating_day"]
     load_profile_source = str(ctx.get("load_profile_source") or "ha_history")
+    anchor_source = str(ctx.get("anchor_source") or ANCHOR_SOURCE_PHYSICAL)
     plan: dict[str, Any] = {
         "operating_day": op_day.isoformat() if isinstance(op_day, datetime.date) else str(op_day),
         "generated_at": ctx["timestamp"],
         "mode": ctx["mode"],
         "dry_run": ctx["dry_run"],
         "anchor_soc": anchor_soc,
-        "anchor_source": ANCHOR_SOURCE_PHYSICAL,
+        "anchor_source": anchor_source,
         "load_profile_source": load_profile_source,
         "solar_forecast_kwh_raw": ctx["raw_forecast_kwh"],
         "solar_calibration_factor": ctx["solar_factor"],
@@ -940,7 +942,13 @@ def plan_pass1(
         offpeak_window=offpeak_window,
     )
     feasible = required_grid_charge is not None
+    anchor_source = str(ctx.get("anchor_source") or ANCHOR_SOURCE_PHYSICAL)
     warnings: list[str] = []
+    if anchor_source != ANCHOR_SOURCE_PHYSICAL:
+        warnings.append(
+            f"DEGRADED SOC ANCHOR ({anchor_source}): BMS communication failure / estimated SoC "
+            f"({physical_soc}%); keeping conservative charge sizing without marking anchor as physical."
+        )
 
     if required_grid_charge is not None:
         sim_start_soc = min(
@@ -1042,7 +1050,7 @@ def plan_pass1(
         "status": pass_status,
         "forecast_parser_version": forecast_parser_version,
         "anchor_soc": start_soc,
-        "anchor_source": ANCHOR_SOURCE_PHYSICAL,
+        "anchor_source": anchor_source,
         "solar_calibration_factor": solar_factor,
         "calibration_days": ctx["calibration_days"],
         "feasible": feasible,
@@ -1118,6 +1126,8 @@ def plan_pass2(
 
     drift_percent: float | None
     calibration_event = False
+    anchor_source = str(ctx.get("anchor_source") or ANCHOR_SOURCE_PHYSICAL)
+    soc_is_estimated = anchor_source != ANCHOR_SOURCE_PHYSICAL
     warnings: list[str] = []
 
     if not twin_valid:
@@ -1132,6 +1142,20 @@ def plan_pass2(
         warnings.append(
             f"MISSING/STALE PASS_1 TWIN ({reason}): degrading to Physical SoC ({physical_soc}%), "
             "leaving drift_percent=None while preserving evening export reserve."
+        )
+        if soc_is_estimated:
+            warnings.append(
+                f"DEGRADED SOC ANCHOR ({anchor_source}): reported SoC ({physical_soc}%) is estimated/held."
+            )
+    elif soc_is_estimated:
+        assert virtual_soc_1530 is not None
+        expected_soc_1530 = virtual_soc_1530
+        drift_percent = None
+        calibration_event = False
+        eval_soc = virtual_soc_1530
+        warnings.append(
+            f"DEGRADED SOC ANCHOR ({anchor_source}): reported SoC ({physical_soc}%) is estimated/held; "
+            f"skipping calibration re-base and retaining Virtual SoC ({virtual_soc_1530}%)."
         )
     else:
         assert virtual_soc_1530 is not None
@@ -1231,7 +1255,7 @@ def plan_pass2(
         "calibration_event": calibration_event,
         "forecast_parser_version": forecast_parser_version,
         "anchor_soc": physical_soc,
-        "anchor_source": ANCHOR_SOURCE_PHYSICAL,
+        "anchor_source": anchor_source,
         "solar_calibration_factor": solar_factor,
         "calibration_days": ctx["calibration_days"],
         "feasible": feasible,
